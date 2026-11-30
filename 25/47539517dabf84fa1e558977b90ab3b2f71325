@@ -1,0 +1,19 @@
+apps/dify-plugin/manifest.yaml
+  s_32721398bff64c::t_fa7889f1baa583 17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2547539517dabf84fa1e558977b90ab3b2f71325",
+  "prompts": {},
+  "sessions": {
+    "s_32721398bff64c": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_e622e1fdfffeEZnbDuYif6LqN9",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
