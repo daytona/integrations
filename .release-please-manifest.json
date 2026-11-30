@@ -8,5 +8,5 @@
   "packages/agentenv-daytona": "1.0.0",
   "packages/convex": "2.2.0",
   "packages/claude-toolsets/typescript": "2.0.2",
-  "packages/claude-toolsets/python": "1.0.0"
+  "packages/claude-toolsets/python": "1.0.1"
 }
