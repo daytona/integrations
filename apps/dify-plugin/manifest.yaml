@@ -14,6 +14,7 @@ description:
   pt_BR: Create and manage Daytona sandboxes — run code and shell commands, manage files, clone Git repositories, run background services, and expose preview URLs.
 icon: icon.png
 repo: https://github.com/daytona/integrations
+contact: support@daytona.io
 tags:
   - agent
 network:
