@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.2](https://github.com/daytona/integrations/compare/claude-toolsets-v2.0.1...claude-toolsets-v2.0.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **claude-toolsets-typescript:** always start Chromium with --no-sandbox ([#153](https://github.com/daytona/integrations/issues/153)) ([dfff9b2](https://github.com/daytona/integrations/commit/dfff9b2da9ebfbe0ded23dd9887ff8398fab0b22))
+
 ## [2.0.1](https://github.com/daytona/integrations/compare/claude-toolsets-v2.0.0...claude-toolsets-v2.0.1) (2026-11-26)
 
 
