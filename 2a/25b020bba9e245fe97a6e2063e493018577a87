@@ -1,0 +1,23 @@
+packages/claude-toolsets/python/README.md
+  s_b5260c658af8e5::t_e93f501a46829a 111
+packages/claude-toolsets/python/daytona_claude_toolsets/_chromium.py
+  s_b5260c658af8e5::t_e75b674939b457 57-60
+packages/claude-toolsets/python/tests/unit_tests/test_browser.py
+  s_b5260c658af8e5::t_23b0bb05223a57 1132-1134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2a25b020bba9e245fe97a6e2063e493018577a87",
+  "prompts": {},
+  "sessions": {
+    "s_b5260c658af8e5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_dd3326dd8ffeTO13EwJPYzGQC8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
