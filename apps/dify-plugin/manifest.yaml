@@ -13,6 +13,13 @@ description:
   ja_JP: Create and manage Daytona sandboxes — run code and shell commands, manage files, clone Git repositories, run background services, and expose preview URLs.
   pt_BR: Create and manage Daytona sandboxes — run code and shell commands, manage files, clone Git repositories, run background services, and expose preview URLs.
 icon: icon.png
+repo: https://github.com/daytona/integrations
+tags:
+  - agent
+network:
+  domains:
+    - app.daytona.io
+    - proxy.app.daytona.io
 resource:
   memory: 268435456
   permission: {}
