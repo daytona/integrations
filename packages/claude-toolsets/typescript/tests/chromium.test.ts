@@ -18,12 +18,9 @@ type FakeSandbox = ChromiumSandbox & {
   };
 };
 
-const fakeSandbox = (uid = "1000", activePort = "9222\n"): FakeSandbox => {
+const fakeSandbox = (activePort = "9222\n"): FakeSandbox => {
   const executeCommand = vi.fn<ChromiumSandbox["process"]["executeCommand"]>();
   executeCommand.mockImplementation(async (command) => {
-    if (command === "id -u") {
-      return { exitCode: 0, result: `${uid}\n` };
-    }
     if (command.startsWith("head -n 1 --")) {
       return { exitCode: 0, result: activePort };
     }
@@ -67,7 +64,7 @@ describe("Chromium launcher", () => {
   });
 
   it("quotes shell arguments and assembles the scrubbed headless command", async () => {
-    // Given: a non-root sandbox and paths containing a shell metacharacter.
+    // Given: paths containing a shell metacharacter.
     const sandbox = fakeSandbox();
 
     // When: Chromium is launched.
@@ -98,6 +95,7 @@ describe("Chromium launcher", () => {
       "--password-store=basic",
       "--enable-features=LocalNetworkAccessChecks",
       "--disable-features=BackForwardCache",
+      "--no-sandbox",
       "about:blank",
     ]) {
       expect(request?.command).toContain(shellQuote(flag));
@@ -106,7 +104,7 @@ describe("Chromium launcher", () => {
     expect(request?.command).toContain(
       `>${shellQuote(`${launchOptions.profile}/chromium.log`)} 2>&1`,
     );
-    expect(sandbox.process.executeCommand.mock.calls[1]?.[0]).toBe(
+    expect(sandbox.process.executeCommand.mock.calls[0]?.[0]).toBe(
       `mkdir -p -m 700 ${shellQuote(launchOptions.profile)} ${shellQuote(launchOptions.downloadDir)} && rm -f -- ${shellQuote(`${launchOptions.profile}/DevToolsActivePort`)}`,
     );
     // `toContain` never unwraps an asymmetric matcher, so the matcher form of this
@@ -116,14 +114,14 @@ describe("Chromium launcher", () => {
     );
   });
 
-  it("adds the no-sandbox flag for a root sandbox and keeps DISPLAY for headed mode", async () => {
-    // Given: a root sandbox running a headed browser.
-    const sandbox = fakeSandbox("0");
+  it("keeps the no-sandbox flag and adds DISPLAY for headed mode", async () => {
+    // Given: a headed browser.
+    const sandbox = fakeSandbox();
 
     // When: Chromium is launched without headless mode.
     await launch(sandbox, { ...launchOptions, headless: false });
 
-    // Then: root isolation and the display environment are explicit.
+    // Then: Chromium's own sandbox stays off and the display environment is explicit.
     const request = sandbox.process.executeSessionCommand.mock.calls[0]?.[1];
     expect(request?.command).toContain(shellQuote("--no-sandbox"));
     expect(request?.command).toContain(shellQuote("DISPLAY=:0"));
@@ -158,7 +156,7 @@ describe("Chromium launcher", () => {
 
   it("rejects malformed DevToolsActivePort content without probing a false port", async () => {
     // Given: Chromium wrote non-numeric content while the file is incomplete.
-    const sandbox = fakeSandbox("1000", "not-a-port\n");
+    const sandbox = fakeSandbox("not-a-port\n");
 
     // When: readiness is checked.
     const port = await boundPort(sandbox, "/tmp/daytona-claude-toolsets-ts-profile/DevToolsActivePort");

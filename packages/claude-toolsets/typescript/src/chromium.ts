@@ -95,7 +95,6 @@ const launchCommand = (
   headless: boolean,
   profile: string,
   viewport: readonly [number, number],
-  isRoot: boolean,
 ): string => {
   const [width, height] = viewport;
   const flags: readonly string[] = [
@@ -113,7 +112,10 @@ const launchCommand = (
     "--password-store=basic",
     "--enable-features=LocalNetworkAccessChecks",
     "--disable-features=BackForwardCache",
-    ...(isRoot ? ["--no-sandbox"] : []),
+    // Chromium's own sandbox cannot start as root, and as a regular user it needs user
+    // namespaces that Daytona sandboxes don't let it create; the Daytona sandbox is the
+    // isolation either way.
+    "--no-sandbox",
     "about:blank",
   ];
   const env = [
@@ -129,8 +131,6 @@ export const launch = async (
   sandbox: ChromiumSandbox,
   options: ChromiumLaunchOptions,
 ): Promise<number> => {
-  const root = await sandbox.process.executeCommand("id -u");
-  const isRoot = root.result.trim() === "0";
   const active = activePortPath(options.profile);
   const directories = [options.profile, options.downloadDir].map(shellQuote).join(" ");
   await sandbox.process.executeCommand(
@@ -143,7 +143,6 @@ export const launch = async (
     options.headless,
     options.profile,
     options.viewport,
-    isRoot,
   );
   const request = { command, runAsync: true } satisfies SessionExecuteRequest;
   await sandbox.process.executeSessionCommand(options.sessionId, request);
