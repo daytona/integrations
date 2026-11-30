@@ -36,7 +36,6 @@ def launch(
     as long as the browser lives.
     """
     width, height = viewport
-    is_root = sandbox.process.exec("id -u").result.strip() == "0"
     flags = [
         *(["--headless=new"] if headless else []),
         # Port 0: the kernel picks one that is free, so a sandbox that already runs a browser of
@@ -55,8 +54,10 @@ def launch(
         "--enable-features=LocalNetworkAccessChecks",
         # Pages restored from the back-forward cache fire no load events to wait for.
         "--disable-features=BackForwardCache",
-        # Chromium's sandbox cannot start as root; the Daytona sandbox is then the isolation.
-        *(["--no-sandbox"] if is_root else []),
+        # Chromium's own sandbox cannot start as root, and as a regular user it needs user
+        # namespaces that Daytona sandboxes don't let it create; the Daytona sandbox is the
+        # isolation either way.
+        "--no-sandbox",
         "about:blank",
     ]
     env = ["HOME=" + profile, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"]

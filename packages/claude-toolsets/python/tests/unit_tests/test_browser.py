@@ -1129,6 +1129,9 @@ def test_launch_takes_the_port_chromium_bound(monkeypatch: pytest.MonkeyPatch) -
     started = sandbox.process.execute_session_command.call_args.args[1].command
     # The kernel picks the port, so nothing can collide with a browser already in the sandbox.
     assert "--remote-debugging-port=0" in started
+    # Chromium's own sandbox cannot start in a Daytona sandbox (no user namespaces for a regular
+    # user, and never as root), so it is off whoever the sandbox user is.
+    assert "--no-sandbox" in started
     assert any("rm -f --" in c and "DevToolsActivePort" in c for c in commands)
     assert any("127.0.0.1:45725/json/version" in c for c in commands)
 
