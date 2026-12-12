@@ -3,8 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { PluginInput } from '@opencode-ai/plugin'
-import type { ToolContext } from '@opencode-ai/plugin/tool'
+import type { ToolContext } from './context'
 import type { DaytonaSessionManager } from '../core/session-manager'
 import type { GitReturnStatus } from '../core/types'
 import { SessionGitManager } from '../git/session-git-manager'
@@ -13,7 +12,6 @@ export const gitSyncTool = (
   sessionManager: DaytonaSessionManager,
   projectId: string,
   worktree: string,
-  pluginCtx: PluginInput,
 ) => ({
   description:
     'Commits pending changes in the Daytona sandbox and pulls them into the local opencode/N branch. Returns only after the changes are in the local repository, and fails with the git error otherwise. Use as the final step when the user asks to sync, hand off, or finalize sandbox changes.',
@@ -24,7 +22,7 @@ export const gitSyncTool = (
       return 'No sandbox exists for this session; nothing to sync.'
     }
     try {
-      const sandbox = await sessionManager.getSandbox(sessionId, projectId, worktree, pluginCtx)
+      const sandbox = await sessionManager.getSandbox(sessionId, projectId, worktree)
       const branchNumber = sessionManager.getBranchNumberForSandbox(projectId, sandbox.id)
       if (!branchNumber) {
         // A missing branch number means "no repo, syncing intentionally off" ONLY when
@@ -54,7 +52,7 @@ export const gitSyncTool = (
       let previous: GitReturnStatus | undefined
       const didSync = await SessionGitManager.enqueueSessionSync(sessionId, () => {
         previous = sessionManager.getGitReturn(sessionId)
-        return sessionGit.autoCommitAndPull(pluginCtx)
+        return sessionGit.autoCommitAndPull()
       })
       const note =
         previous?.state === 'setup-failed'

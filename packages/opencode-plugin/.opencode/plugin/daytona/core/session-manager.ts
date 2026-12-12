@@ -21,7 +21,6 @@ import type { GitReturnState, GitReturnStatus, SessionSandboxMap, SandboxInfo, S
 import { SessionGitManager } from '../git/session-git-manager'
 import { DaytonaSandboxGitManager } from '../git/sandbox-git-manager'
 import { ProjectDataStorage } from './project-data-storage'
-import type { PluginInput } from '@opencode-ai/plugin'
 import { toast } from './toast'
 
 export class DaytonaSessionManager {
@@ -94,10 +93,7 @@ export class DaytonaSessionManager {
   /**
    * Get or create a sandbox for the given session ID
    */
-  async getSandbox(sessionId: string, projectId: string, worktree: string, pluginCtx?: PluginInput): Promise<Sandbox> {
-    if (pluginCtx?.client?.tui) {
-      toast.initialize(pluginCtx.client.tui)
-    }
+  async getSandbox(sessionId: string, projectId: string, worktree: string): Promise<Sandbox> {
     if (this.deletingSessions.has(sessionId)) {
       throw new Error(`Session ${sessionId} is deleted; not creating a new sandbox for it.`)
     }
@@ -193,7 +189,7 @@ export class DaytonaSessionManager {
         logger.info(`Recovered session ${sessionId} for project ${projectId} (migrated from another project)`)
         this.sessionSandboxes.set(sessionId, { id: migrated.sandboxId })
         // Re-run getSandbox to go through the normal reconnect path.
-        return this.getSandbox(sessionId, projectId, worktree, pluginCtx)
+        return this.getSandbox(sessionId, projectId, worktree)
       }
     }
 
@@ -269,7 +265,7 @@ export class DaytonaSessionManager {
         // of an absent record that hosts cannot tell apart from an unobserved session.
         this.recordGitReturn(sessionId, 'pending', 'establishing the return path', projectId)
         const sessionGit = new SessionGitManager(sandbox, this.repoPath, worktree, branchNumber)
-        await sessionGit.initializeAndSync(pluginCtx)
+        await sessionGit.initializeAndSync()
         this.recordGitReturn(sessionId, 'pending', 'return path established; no sync has run yet', projectId)
       } else {
         // Git disabled; still ensure the directory exists so tools can operate.
@@ -347,7 +343,7 @@ export class DaytonaSessionManager {
             logger.warn(`Sandbox ${stored.session.sandboxId} no longer exists; clearing stale mapping.`)
           } else {
             // Non-404: we cannot confirm the sandbox is gone. Surface the error so the
-            // event handler shows a "Delete failed" toast instead of silently reporting
+            // event handler reports a "Delete failed" notification instead of silently reporting
             // success while leaving a running sandbox on the Daytona account.
             logger.error(`Failed to reconnect to sandbox ${stored.session.sandboxId}: ${err}`)
             throw err

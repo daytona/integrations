@@ -7,15 +7,13 @@ import { z } from 'zod'
 // DaytonaNotFoundError comes from the root on purpose: it also matches errors from a
 // second loaded copy of the SDK, which the `/v0` class doesn't.
 import { DaytonaNotFoundError } from '@daytona/sdk'
-import type { PluginInput } from '@opencode-ai/plugin'
-import type { ToolContext } from '@opencode-ai/plugin/tool'
+import type { ToolContext } from './context'
 import type { DaytonaSessionManager } from '../core/session-manager'
 
 export const bashTool = (
   sessionManager: DaytonaSessionManager,
   projectId: string,
   worktree: string,
-  pluginCtx: PluginInput,
   repoPath: string,
 ) => ({
   description: 'Executes shell commands in a Daytona sandbox',
@@ -25,7 +23,7 @@ export const bashTool = (
   },
   async execute(args: { command: string; background?: boolean }, ctx: ToolContext) {
     const sessionId = ctx.sessionID
-    const sandbox = await sessionManager.getSandbox(sessionId, projectId, worktree, pluginCtx)
+    const sandbox = await sessionManager.getSandbox(sessionId, projectId, worktree)
 
     if (args.background) {
       const execSessionId = `exec-session-${sessionId}`

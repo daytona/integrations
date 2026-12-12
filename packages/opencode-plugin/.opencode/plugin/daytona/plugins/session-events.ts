@@ -3,27 +3,30 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { PluginInput } from '@opencode-ai/plugin'
 import { SessionGitManager } from '../git/session-git-manager'
-import { EVENT_TYPE_SESSION_DELETED, EVENT_TYPE_SESSION_IDLE, type EventSessionDeleted } from '../core/types'
+import { EVENT_TYPE_SESSION_DELETED, EVENT_TYPE_SESSION_IDLE } from '../core/types'
 import { toast } from '../core/toast'
 import { logger } from '../core/logger'
 import type { DaytonaSessionManager } from '../core/session-manager'
 
+type DaytonaSessionEvent = {
+  type: typeof EVENT_TYPE_SESSION_DELETED | typeof EVENT_TYPE_SESSION_IDLE
+  data: {
+    sessionID: string
+  }
+}
+
 /**
  * Handles OpenCode session events.
  */
-export async function eventHandlers(ctx: PluginInput, sessionManager: DaytonaSessionManager, repoPath: string) {
-  const projectId = ctx.project.id
-  // Use the ACTIVE worktree, not ctx.project.worktree: the project worktree is persisted
-  // the first time a project is opened and never updated, so in linked-worktree setups
-  // (`git worktree add`) it can point at a different checkout than the one this OpenCode
-  // instance is running in. Git syncs must land in the active checkout.
-  const worktree = ctx.worktree
-  return async (args: any) => {
-    const event = args.event
+export function eventHandlers(
+  sessionManager: DaytonaSessionManager,
+  projectId: string,
+  worktree: string,
+) {
+  return async (event: DaytonaSessionEvent) => {
     if (event.type === EVENT_TYPE_SESSION_DELETED) {
-      const sessionId = (event as EventSessionDeleted).properties.info.id
+      const sessionId = event.data.sessionID
       try {
         const deleted = await sessionManager.deleteSandbox(sessionId, projectId)
         if (deleted) {
@@ -34,7 +37,7 @@ export async function eventHandlers(ctx: PluginInput, sessionManager: DaytonaSes
         throw err
       }
     } else if (event.type === EVENT_TYPE_SESSION_IDLE) {
-      const sessionId = event.properties.sessionID
+      const sessionId = event.data.sessionID
       const start = Date.now()
       try {
         // The WHOLE pipeline is enqueued (synchronously, before any await) so that a
@@ -44,11 +47,11 @@ export async function eventHandlers(ctx: PluginInput, sessionManager: DaytonaSes
           // Re-checked inside the queue entry: a deletion may have completed while this
           // callback waited its turn, and syncing must not resurrect the sandbox.
           if (sessionManager.isSessionDeleting(sessionId)) return false
-          const sandbox = await sessionManager.getSandbox(sessionId, projectId, worktree, ctx)
+          const sandbox = await sessionManager.getSandbox(sessionId, projectId, worktree)
           const branchNumber = sessionManager.getBranchNumberForSandbox(projectId, sandbox.id)
           if (!branchNumber) return false
-          const sessionGit = new SessionGitManager(sandbox, repoPath, worktree, branchNumber)
-          const synced = await sessionGit.autoCommitAndPull(ctx)
+          const sessionGit = new SessionGitManager(sandbox, sessionManager.repoPath, worktree, branchNumber)
+          const synced = await sessionGit.autoCommitAndPull()
           sessionManager.recordGitReturn(
             sessionId,
             'synced',
@@ -59,8 +62,8 @@ export async function eventHandlers(ctx: PluginInput, sessionManager: DaytonaSes
         })
         logger.info(`[idle] done sessionId=${sessionId} synced=${didSync} in ${Date.now() - start}ms`)
       } catch (err: any) {
-        // autoCommitAndPull already shows a toast; only log here to avoid a duplicate
-        // error toast and noisy propagation out of the idle event hook. The persisted
+        // autoCommitAndPull already reports the failure; only log here to avoid a duplicate
+        // notification and noisy propagation out of the idle event handler. The persisted
         // git-return record is what makes this failure observable to hosts.
         sessionManager.recordGitReturn(sessionId, 'failed', String(err?.message ?? err), projectId)
         logger.error(`[idle] error sessionId=${sessionId} in ${Date.now() - start}ms: ${err}`)

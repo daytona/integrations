@@ -7,6 +7,7 @@
  * Tool implementations for Daytona sandbox integration
  */
 
+import { z } from 'zod'
 import { bashTool } from './tools/bash'
 import { readTool } from './tools/read'
 import { writeTool } from './tools/write'
@@ -17,27 +18,47 @@ import { globTool } from './tools/glob'
 import { grepTool } from './tools/grep'
 import { getPreviewURLTool } from './tools/get-preview-url'
 import { gitSyncTool } from './tools/git-sync'
+import type { ToolContext } from './tools/context'
 
 import type { DaytonaSessionManager } from './core/session-manager'
-import type { PluginInput } from '@opencode-ai/plugin'
+
+type ToolDefinition = {
+  description: string
+  args: Record<string, z.ZodType>
+  execute(args: any, ctx: ToolContext): Promise<string>
+}
+
+/**
+ * Convert the plugin's internal tool definitions into OpenCode V2 tools.
+ * V2 tools expose a single input schema and return structured content.
+ */
+function defineTool(name: string, tool: ToolDefinition) {
+  return {
+    name,
+    description: tool.description,
+    input: z.object(tool.args),
+    async execute(args: unknown, ctx: ToolContext) {
+      return { content: await tool.execute(args, ctx) }
+    },
+  }
+}
 
 export function createDaytonaTools(
   sessionManager: DaytonaSessionManager,
   projectId: string,
   worktree: string,
-  pluginCtx: PluginInput,
 ) {
   const repoPath = sessionManager.repoPath
-  return {
-    bash: bashTool(sessionManager, projectId, worktree, pluginCtx, repoPath),
-    read: readTool(sessionManager, projectId, worktree, pluginCtx),
-    write: writeTool(sessionManager, projectId, worktree, pluginCtx),
-    edit: editTool(sessionManager, projectId, worktree, pluginCtx),
-    multiedit: multieditTool(sessionManager, projectId, worktree, pluginCtx),
-    ls: lsTool(sessionManager, projectId, worktree, pluginCtx),
-    glob: globTool(sessionManager, projectId, worktree, pluginCtx),
-    grep: grepTool(sessionManager, projectId, worktree, pluginCtx),
-    getPreviewURL: getPreviewURLTool(sessionManager, projectId, worktree, pluginCtx),
-    gitSync: gitSyncTool(sessionManager, projectId, worktree, pluginCtx),
-  }
+  return [
+    defineTool('bash', bashTool(sessionManager, projectId, worktree, repoPath)),
+    defineTool('read', readTool(sessionManager, projectId, worktree)),
+    defineTool('write', writeTool(sessionManager, projectId, worktree)),
+    defineTool('edit', editTool(sessionManager, projectId, worktree)),
+    defineTool('multiedit', multieditTool(sessionManager, projectId, worktree)),
+    defineTool('ls', lsTool(sessionManager, projectId, worktree)),
+    defineTool('glob', globTool(sessionManager, projectId, worktree)),
+    defineTool('grep', grepTool(sessionManager, projectId, worktree)),
+    defineTool('getPreviewURL', getPreviewURLTool(sessionManager, projectId, worktree)),
+    defineTool('gitSync', gitSyncTool(sessionManager, projectId, worktree)),
+  ]
 }

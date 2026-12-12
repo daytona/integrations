@@ -13,25 +13,16 @@ import type { Sandbox } from '@daytona/sdk/v0'
 
 export type EventSessionDeleted = {
   type: 'session.deleted'
-  properties: {
-    info: { id: string }
+  data: {
+    sessionID: string
   }
 }
 
 export type EventSessionIdle = {
   type: 'session.idle'
-  properties: {
+  data: {
     sessionID: string
   }
-}
-
-export type ExperimentalChatSystemTransformInput = {
-  sessionID?: string
-  model: any
-}
-
-export type ExperimentalChatSystemTransformOutput = {
-  system: string[]
 }
 
 // OpenCode constants

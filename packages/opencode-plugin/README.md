@@ -1,6 +1,6 @@
 # Daytona Sandbox Plugin for OpenCode
 
-This is an OpenCode plugin that automatically runs OpenCode sessions in Daytona sandboxes. Each session has its own remote sandbox which is automatically synced to a local git branch.
+This is an OpenCode V2 plugin that automatically runs OpenCode sessions in Daytona sandboxes. Each session has its own remote sandbox which is automatically synced to a local git branch.
 
 ## Features
 
@@ -18,7 +18,7 @@ To add the plugin to a project, edit `opencode.json` in the project directory:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["@daytona/opencode"]
+  "plugins": ["@daytona/opencode"]
 }
 ```
 
@@ -28,6 +28,7 @@ To install the plugin globally, edit `~/.config/opencode/opencode.json`.
 
 #### Requirements
 
+- OpenCode 2.x with V2 plugin support.
 - Node.js 22.15 or newer.
 - The plugin uses the Daytona SDK 2.x (`@daytona/sdk` `^2.0.0`) through its `v0` namespace (`@daytona/sdk/v0`).
 - Self-hosted / custom API URL: SDK 2.x targets Daytona Cloud only. If you need a custom API URL (self-hosted Daytona), stay on the last release built on Daytona SDK 0.x: list `@daytona/opencode@0.193.0` in `opencode.json`.
@@ -113,7 +114,7 @@ Now start OpenCode in your project using the OpenCode command:
 opencode
 ```
 
-To check that the plugin is working, type `pwd` in the chat. You should see a response like `/home/daytona/project`, and a toast notification that a new sandbox was created.
+To check that the plugin is working, type `pwd` in the chat. You should see a response like `/home/daytona/project`. Sandbox lifecycle notifications are written to the plugin log described below.
 
 OpenCode will create new branches using the format `opencode/1`, `opencode/2`, etc. To work with these changes, use normal git commands in a separate terminal window. List branches:
 

@@ -8,7 +8,6 @@ import { logger } from '../core/logger'
 import { toast } from '../core/toast'
 import { DaytonaSandboxGitManager } from './sandbox-git-manager'
 import { HostGitManager } from './host-git-manager'
-import type { PluginInput } from '@opencode-ai/plugin'
 import type { GatewayHostKeyPin, HostKeyVerification } from './gateway-host-key'
 import { knownHostsHost } from './gateway-host-key'
 
@@ -183,10 +182,7 @@ export class SessionGitManager {
    * Initialize git in the sandbox and sync with host
    * Used when a new sandbox is created for a session
    */
-  async initializeAndSync(pluginCtx?: PluginInput) {
-    if (pluginCtx?.client?.tui) {
-      toast.initialize(pluginCtx.client.tui)
-    }
+  async initializeAndSync() {
     try {
       // Check if local git repo exists before initializing sandbox repo
       if (!this.hostGit.hasRepo(this.worktree)) {
@@ -225,10 +221,7 @@ export class SessionGitManager {
    * Returns true when commits were pulled, false when both sides already match.
    * Throws when the local repository is inaccessible or any git step fails.
    */
-  async autoCommitAndPull(pluginCtx?: PluginInput): Promise<boolean> {
-    if (pluginCtx?.client?.tui) {
-      toast.initialize(pluginCtx.client.tui)
-    }
+  async autoCommitAndPull(): Promise<boolean> {
     try {
       // Sessions without a local repo never get a branch number, so no caller reaches
       // this with syncing legitimately disabled. A missing repo here means the worktree
