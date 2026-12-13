@@ -13,7 +13,15 @@ test('exports an OpenCode V2 plugin definition', () => {
   assert.equal(plugin.effect, undefined)
 })
 
-test('registers sandbox tools and session hooks during setup', async () => {
+test('registers sandbox tools and session hooks during setup', async (t) => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => {
+    throw new Error('network access is disabled in tests')
+  }
+  t.after(() => {
+    globalThis.fetch = originalFetch
+  })
+
   const tools = []
   const hooks = []
 

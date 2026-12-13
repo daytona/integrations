@@ -43,6 +43,16 @@ const sessionManager = new DaytonaSessionManager(
   process.env.DAYTONA_SNAPSHOT,
 )
 
+function waitFor(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+  return Promise.race([
+    promise.then(() => true),
+    new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), timeoutMs)
+      timer.unref()
+    }),
+  ])
+}
+
 const daytonaPlugin = {
   id: 'daytona',
   async setup(ctx: Plugin.Context) {
@@ -64,13 +74,18 @@ const daytonaPlugin = {
 
     const abort = new AbortController()
     const handleEvent = eventHandlers(sessionManager, projectId, worktree)
-    void (async () => {
+    const eventLoop = (async () => {
       try {
         for await (const event of ctx.event.subscribe({
           types: [EVENT_TYPE_SESSION_DELETED, EVENT_TYPE_SESSION_IDLE],
           signal: abort.signal,
         })) {
-          await handleEvent(event)
+          try {
+            await handleEvent(event)
+          } catch (err) {
+            // A failed handler must not tear down the stream for every later session.
+            logger.error(`[event] handler failed: ${err}`)
+          }
         }
       } catch (err) {
         if (!abort.signal.aborted) {
@@ -80,11 +95,17 @@ const daytonaPlugin = {
     })()
 
     // Awaited by OpenCode when the plugin scope closes. Stop the event stream first,
-    // then drain in-flight syncs so graceful shutdown cannot abandon a git transfer.
-    // Bounded so a sync stalled on an unreachable sandbox cannot wedge process exit.
+    // then wait for an in-flight handler and drain pending syncs so graceful shutdown
+    // cannot abandon a git transfer or sandbox deletion. The shared deadline bounds
+    // shutdown when a handler or sync is stalled on an unreachable sandbox.
     return async () => {
       abort.abort()
-      const drained = await SessionGitManager.waitForAllPendingSyncs(60_000)
+      const deadline = Date.now() + 60_000
+      const eventsStopped = await waitFor(eventLoop, Math.max(0, deadline - Date.now()))
+      if (!eventsStopped) {
+        logger.warn('[dispose] event handler still running after 60s; shutdown will proceed')
+      }
+      const drained = await SessionGitManager.waitForAllPendingSyncs(Math.max(0, deadline - Date.now()))
       if (!drained) {
         for (const sessionId of SessionGitManager.pendingSessionIds()) {
           sessionManager.recordGitReturn(sessionId, 'failed', 'shutdown proceeded before the sync completed')

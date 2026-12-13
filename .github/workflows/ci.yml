@@ -227,6 +227,10 @@ jobs:
         if: steps.guard.outputs.ready == 'true'
         working-directory: packages/opencode-plugin
         run: npm run build --if-present
+      - name: Test
+        if: steps.guard.outputs.ready == 'true'
+        working-directory: packages/opencode-plugin
+        run: npm test --if-present
 
   pydantic-ai:
     needs: changes
