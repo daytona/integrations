@@ -23,7 +23,12 @@ import { logger, setLogFilePath } from './core/logger'
 import { DaytonaSessionManager } from './core/session-manager'
 import { SessionGitManager } from './git/session-git-manager'
 import { GatewayHostKeyPin } from './git/gateway-host-key'
-import { EVENT_TYPE_SESSION_DELETED, EVENT_TYPE_SESSION_IDLE } from './core/types'
+import {
+  EVENT_TYPE_SESSION_DELETED,
+  EVENT_TYPE_SESSION_EXECUTION_FAILED,
+  EVENT_TYPE_SESSION_EXECUTION_INTERRUPTED,
+  EVENT_TYPE_SESSION_EXECUTION_SUCCEEDED,
+} from './core/types'
 import { customTools } from './plugins/custom-tools'
 import { eventHandlers } from './plugins/session-events'
 import { systemPromptTransform } from './plugins/system-transform'
@@ -77,7 +82,12 @@ const daytonaPlugin = {
     const eventLoop = (async () => {
       try {
         for await (const event of ctx.event.subscribe({
-          types: [EVENT_TYPE_SESSION_DELETED, EVENT_TYPE_SESSION_IDLE],
+          types: [
+            EVENT_TYPE_SESSION_DELETED,
+            EVENT_TYPE_SESSION_EXECUTION_SUCCEEDED,
+            EVENT_TYPE_SESSION_EXECUTION_FAILED,
+            EVENT_TYPE_SESSION_EXECUTION_INTERRUPTED,
+          ],
           signal: abort.signal,
         })) {
           try {

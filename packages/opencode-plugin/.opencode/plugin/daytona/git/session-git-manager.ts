@@ -45,8 +45,8 @@ export class SessionGitManager {
     return new HostGitManager().allocateAndReserveBranchNumber(worktree, prefix)
   }
 
-  // In-flight syncs per session. OpenCode dispatches the `event` hook without awaiting it,
-  // so syncs started on session.idle are invisible to callers; tracking them here lets the
+  // In-flight syncs per session. OpenCode dispatches execution events without awaiting them,
+  // so syncs started when a session finishes are invisible to callers; tracking them here lets the
   // delete path and plugin shutdown wait instead of destroying a sandbox mid-sync.
   private static pendingSyncs = new Map<string, Promise<void>>()
 

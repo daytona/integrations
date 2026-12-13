@@ -8,6 +8,9 @@ const plugin = require('../.opencode/plugin/index.js').default
 const {
   eventHandlers,
 } = require('../.opencode/plugin/daytona/plugins/session-events.js')
+const {
+  SessionGitManager,
+} = require('../.opencode/plugin/daytona/git/session-git-manager.js')
 
 test('exports an OpenCode V2 plugin definition', () => {
   assert.equal(plugin.id, 'daytona')
@@ -27,6 +30,7 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
 
   const tools = []
   const hooks = []
+  const subscriptions = []
 
   const cleanup = await plugin.setup({
     location: {
@@ -44,7 +48,9 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
       },
     },
     event: {
-      async *subscribe() {},
+      async *subscribe(options) {
+        subscriptions.push(options)
+      },
     },
   })
 
@@ -56,6 +62,12 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
     hooks.map((hook) => hook.name),
     ['context'],
   )
+  assert.deepEqual(subscriptions[0].types, [
+    'session.deleted',
+    'session.execution.succeeded',
+    'session.execution.failed',
+    'session.execution.interrupted',
+  ])
   assert.equal(typeof cleanup, 'function')
 
   await cleanup()
@@ -81,12 +93,10 @@ test('ignores session events from other locations', async () => {
     data: { sessionID: 'session-b' },
   })
   await handler({
-    type: 'session.idle',
+    type: 'session.execution.succeeded',
     location: { directory: '/worktrees/b' },
     data: { sessionID: 'session-b' },
   })
-
-  assert.deepEqual(calls, [])
 })
 
 test('ignores session events without a location', async () => {
@@ -126,4 +136,81 @@ test('handles session events for its own location', async () => {
   assert.deepEqual(calls, [
     { method: 'deleteSandbox', sessionId: 'session-a', projectId: 'project-a' },
   ])
+})
+
+test('handles every terminal execution event as an idle sync', async (t) => {
+  const calls = []
+  const manager = {
+    repoPath: '/home/daytona/project',
+    isSessionDeleting() {
+      return false
+    },
+    async getSandbox(sessionId, projectId, worktree) {
+      calls.push({ method: 'getSandbox', sessionId, projectId, worktree })
+      return { id: 'sandbox-1' }
+    },
+    getBranchNumberForSandbox(projectId, sandboxId) {
+      calls.push({ method: 'getBranchNumberForSandbox', projectId, sandboxId })
+      return 1
+    },
+    recordGitReturn(sessionId, state, message, projectId) {
+      calls.push({ method: 'recordGitReturn', sessionId, state, message, projectId })
+    },
+  }
+  const original = SessionGitManager.prototype.autoCommitAndPull
+  SessionGitManager.prototype.autoCommitAndPull = async () => {
+    calls.push({ method: 'autoCommitAndPull' })
+    return true
+  }
+  t.after(() => {
+    SessionGitManager.prototype.autoCommitAndPull = original
+  })
+
+  const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
+  for (const type of [
+    'session.execution.succeeded',
+    'session.execution.failed',
+    'session.execution.interrupted',
+  ]) {
+    await handler({
+      type,
+      location: { directory: '/worktrees/a' },
+      data: { sessionID: 'session-a' },
+    })
+  }
+
+  assert.deepEqual(
+    calls.filter((call) => call.method === 'autoCommitAndPull'),
+    [
+      { method: 'autoCommitAndPull' },
+      { method: 'autoCommitAndPull' },
+      { method: 'autoCommitAndPull' },
+    ],
+  )
+  assert.deepEqual(
+    calls.filter((call) => call.method === 'recordGitReturn'),
+    [
+      {
+        method: 'recordGitReturn',
+        sessionId: 'session-a',
+        state: 'synced',
+        message: 'changes pulled into the local repository',
+        projectId: 'project-a',
+      },
+      {
+        method: 'recordGitReturn',
+        sessionId: 'session-a',
+        state: 'synced',
+        message: 'changes pulled into the local repository',
+        projectId: 'project-a',
+      },
+      {
+        method: 'recordGitReturn',
+        sessionId: 'session-a',
+        state: 'synced',
+        message: 'changes pulled into the local repository',
+        projectId: 'project-a',
+      },
+    ],
+  )
 })

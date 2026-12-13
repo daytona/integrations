@@ -13,13 +13,33 @@ import type { Sandbox } from '@daytona/sdk/v0'
 
 export type EventSessionDeleted = {
   type: 'session.deleted'
+  location?: {
+    directory: string
+  }
   data: {
     sessionID: string
   }
 }
 
+/** @deprecated OpenCode V2 no longer publishes `session.idle`; subscribe to the terminal execution events below. */
 export type EventSessionIdle = {
   type: 'session.idle'
+  location?: {
+    directory: string
+  }
+  data: {
+    sessionID: string
+  }
+}
+
+export type EventSessionExecution = {
+  type:
+    | 'session.execution.succeeded'
+    | 'session.execution.failed'
+    | 'session.execution.interrupted'
+  location?: {
+    directory: string
+  }
   data: {
     sessionID: string
   }
@@ -28,7 +48,11 @@ export type EventSessionIdle = {
 // OpenCode constants
 
 export const EVENT_TYPE_SESSION_DELETED = 'session.deleted'
+/** @deprecated OpenCode V2 no longer publishes `session.idle`. */
 export const EVENT_TYPE_SESSION_IDLE = 'session.idle'
+export const EVENT_TYPE_SESSION_EXECUTION_SUCCEEDED = 'session.execution.succeeded'
+export const EVENT_TYPE_SESSION_EXECUTION_FAILED = 'session.execution.failed'
+export const EVENT_TYPE_SESSION_EXECUTION_INTERRUPTED = 'session.execution.interrupted'
 
 // Daytona plugin types
 

@@ -4,20 +4,22 @@
  */
 
 import { SessionGitManager } from '../git/session-git-manager'
-import { EVENT_TYPE_SESSION_DELETED, EVENT_TYPE_SESSION_IDLE } from '../core/types'
+import { EVENT_TYPE_SESSION_DELETED, type EventSessionExecution } from '../core/types'
 import { toast } from '../core/toast'
 import { logger } from '../core/logger'
 import type { DaytonaSessionManager } from '../core/session-manager'
 
-type DaytonaSessionEvent = {
-  type: typeof EVENT_TYPE_SESSION_DELETED | typeof EVENT_TYPE_SESSION_IDLE
-  location?: {
-    directory: string
-  }
-  data: {
-    sessionID: string
-  }
-}
+type DaytonaSessionEvent =
+  | {
+      type: typeof EVENT_TYPE_SESSION_DELETED
+      location?: {
+        directory: string
+      }
+      data: {
+        sessionID: string
+      }
+    }
+  | EventSessionExecution
 
 /**
  * Handles OpenCode session events.
@@ -45,7 +47,7 @@ export function eventHandlers(
         toast.show({ title: 'Delete failed', message: err?.message || 'Failed to delete sandbox.', variant: 'error' })
         throw err
       }
-    } else if (event.type === EVENT_TYPE_SESSION_IDLE) {
+    } else {
       const sessionId = event.data.sessionID
       const start = Date.now()
       try {
