@@ -5,6 +5,9 @@ process.env.DAYTONA_API_KEY = ''
 process.env.DAYTONA_SSH_AUTO_PIN = 'false'
 
 const plugin = require('../.opencode/plugin/index.js').default
+const {
+  eventHandlers,
+} = require('../.opencode/plugin/daytona/plugins/session-events.js')
 
 test('exports an OpenCode V2 plugin definition', () => {
   assert.equal(plugin.id, 'daytona')
@@ -56,4 +59,71 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
   assert.equal(typeof cleanup, 'function')
 
   await cleanup()
+})
+
+test('ignores session events from other locations', async () => {
+  const calls = []
+  const manager = {
+    async deleteSandbox(sessionId, projectId) {
+      calls.push({ method: 'deleteSandbox', sessionId, projectId })
+      return true
+    },
+    async getSandbox(sessionId, projectId, worktree) {
+      calls.push({ method: 'getSandbox', sessionId, projectId, worktree })
+      throw new Error('unexpected getSandbox call')
+    },
+  }
+  const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
+
+  await handler({
+    type: 'session.deleted',
+    location: { directory: '/worktrees/b' },
+    data: { sessionID: 'session-b' },
+  })
+  await handler({
+    type: 'session.idle',
+    location: { directory: '/worktrees/b' },
+    data: { sessionID: 'session-b' },
+  })
+
+  assert.deepEqual(calls, [])
+})
+
+test('ignores session events without a location', async () => {
+  const calls = []
+  const manager = {
+    async deleteSandbox(sessionId, projectId) {
+      calls.push({ method: 'deleteSandbox', sessionId, projectId })
+      return true
+    },
+  }
+  const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
+
+  await handler({
+    type: 'session.deleted',
+    data: { sessionID: 'session-a' },
+  })
+
+  assert.deepEqual(calls, [])
+})
+
+test('handles session events for its own location', async () => {
+  const calls = []
+  const manager = {
+    async deleteSandbox(sessionId, projectId) {
+      calls.push({ method: 'deleteSandbox', sessionId, projectId })
+      return true
+    },
+  }
+  const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
+
+  await handler({
+    type: 'session.deleted',
+    location: { directory: '/worktrees/a' },
+    data: { sessionID: 'session-a' },
+  })
+
+  assert.deepEqual(calls, [
+    { method: 'deleteSandbox', sessionId: 'session-a', projectId: 'project-a' },
+  ])
 })

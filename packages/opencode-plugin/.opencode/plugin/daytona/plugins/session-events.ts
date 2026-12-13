@@ -11,6 +11,9 @@ import type { DaytonaSessionManager } from '../core/session-manager'
 
 type DaytonaSessionEvent = {
   type: typeof EVENT_TYPE_SESSION_DELETED | typeof EVENT_TYPE_SESSION_IDLE
+  location?: {
+    directory: string
+  }
   data: {
     sessionID: string
   }
@@ -25,6 +28,12 @@ export function eventHandlers(
   worktree: string,
 ) {
   return async (event: DaytonaSessionEvent) => {
+    // V2's event stream is server-wide, so one plugin instance can observe events for
+    // every location. Acting on another worktree's event would use this project's
+    // storage and git checkout and could migrate or create a sandbox for the wrong
+    // session. Each location's own plugin instance handles its own events.
+    if (event.location?.directory !== worktree) return
+
     if (event.type === EVENT_TYPE_SESSION_DELETED) {
       const sessionId = event.data.sessionID
       try {
