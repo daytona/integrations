@@ -10,7 +10,7 @@ import { DaytonaNotFoundError } from '@daytona/sdk'
 import type { ToolContext } from './context'
 import type { DaytonaSessionManager } from '../core/session-manager'
 
-export const bashTool = (
+export const shellTool = (
   sessionManager: DaytonaSessionManager,
   projectId: string,
   worktree: string,
