@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
+const { mkdtempSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join } = require('node:path')
 
 process.env.DAYTONA_API_KEY = ''
 process.env.DAYTONA_SSH_AUTO_PIN = 'false'
@@ -11,28 +14,24 @@ const {
 const {
   SessionGitManager,
 } = require('../.opencode/plugin/daytona/git/session-git-manager.js')
+const {
+  DaytonaSessionManager,
+} = require('../.opencode/plugin/daytona/core/session-manager.js')
+const {
+  ProjectDataStorage,
+} = require('../.opencode/plugin/daytona/core/project-data-storage.js')
 
-test('exports an OpenCode V2 plugin definition', () => {
-  assert.equal(plugin.id, 'daytona')
-  assert.equal(typeof plugin.setup, 'function')
-  assert.equal(plugin.setup.length, 1)
-  assert.equal(plugin.effect, undefined)
-})
+const REPO_PATH = '/home/daytona/project'
 
-test('registers sandbox tools and session hooks during setup', async (t) => {
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = async () => {
-    throw new Error('network access is disabled in tests')
-  }
-  t.after(() => {
-    globalThis.fetch = originalFetch
-  })
-
+/**
+ * A setup context whose event stream stays open until the plugin aborts it, so
+ * cleanup() can be observed waiting on an in-flight handler.
+ */
+function setupCtx({ events = [] } = {}) {
   const tools = []
   const hooks = []
   const subscriptions = []
-
-  const cleanup = await plugin.setup({
+  const ctx = {
     location: {
       directory: process.cwd(),
       project: { id: 'test-project' },
@@ -50,18 +49,86 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
     event: {
       async *subscribe(options) {
         subscriptions.push(options)
+        for (const event of events) yield event
+        await new Promise((resolve) => {
+          if (options.signal.aborted) return resolve()
+          options.signal.addEventListener('abort', resolve, { once: true })
+        })
       },
     },
+  }
+  return { ctx, tools, hooks, subscriptions }
+}
+
+/** All methods used by the event handler, so a mock cannot pass by crashing. */
+function makeManager(overrides = {}) {
+  return {
+    repoPath: REPO_PATH,
+    isSessionDeleting: () => false,
+    hasSandbox: () => false,
+    hasSandboxForWorktree: () => false,
+    async deleteSandbox() {
+      return true
+    },
+    async getSandbox() {
+      return { id: 'sandbox-1' }
+    },
+    getBranchNumberForSandbox: () => 1,
+    recordGitReturn() {},
+    ...overrides,
+  }
+}
+
+test('exports an OpenCode V2 plugin definition', () => {
+  assert.equal(plugin.id, 'daytona')
+  assert.equal(typeof plugin.setup, 'function')
+  assert.equal(plugin.setup.length, 1)
+  assert.equal(plugin.effect, undefined)
+})
+
+test('registers sandbox tools and session hooks during setup', async (t) => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => {
+    throw new Error('network access is disabled in tests')
+  }
+  t.after(() => {
+    globalThis.fetch = originalFetch
   })
 
+  const { ctx, tools, hooks, subscriptions } = setupCtx()
+  const cleanup = await plugin.setup(ctx)
+
+  assert.deepEqual(tools.map((tool) => tool.name), [
+    'shell', 'read', 'write', 'edit', 'multiedit', 'ls', 'glob', 'grep', 'getPreviewURL', 'gitSync',
+  ])
+  // Code Mode is on by default and only exposes tools with codemode: false.
   assert.deepEqual(
-    tools.map((tool) => tool.name),
-    ['shell', 'read', 'write', 'edit', 'multiedit', 'ls', 'glob', 'grep', 'getPreviewURL', 'gitSync'],
+    tools.map((tool) => [tool.name, tool.options]),
+    [
+      ['shell', { codemode: false }],
+      ['read', { codemode: false }],
+      ['write', { codemode: false, permission: 'edit' }],
+      ['edit', { codemode: false, permission: 'edit' }],
+      ['multiedit', { codemode: false, permission: 'edit' }],
+      ['ls', { codemode: false }],
+      ['glob', { codemode: false }],
+      ['grep', { codemode: false }],
+      ['getPreviewURL', { codemode: false }],
+      ['gitSync', { codemode: false }],
+    ],
   )
   assert.deepEqual(
     hooks.map((hook) => hook.name),
     ['context'],
   )
+
+  const context = { system: [] }
+  hooks[0].callback(context)
+  assert.equal(context.system.length, 1)
+  assert.equal(context.system[0].type, 'text')
+  assert.match(context.system[0].text, /## Daytona Sandbox Integration/)
+  assert.match(context.system[0].text, new RegExp(REPO_PATH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+
   assert.deepEqual(subscriptions[0].types, [
     'session.deleted',
     'session.execution.succeeded',
@@ -73,9 +140,123 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
   await cleanup()
 })
 
+test('wraps tool execution with the session ID and structured content', async (t) => {
+  const { ctx, tools } = setupCtx()
+  const calls = []
+  const original = DaytonaSessionManager.prototype.getSandbox
+  DaytonaSessionManager.prototype.getSandbox = async (sessionId, projectId, worktree) => {
+    calls.push({ sessionId, projectId, worktree })
+    return {
+      process: {
+        async executeCommand(command, cwd, env, timeout) {
+          calls.push({ command, cwd, timeout })
+          return { exitCode: 0, result: 'daytona-ok' }
+        },
+      },
+    }
+  }
+  t.after(() => {
+    DaytonaSessionManager.prototype.getSandbox = original
+  })
+
+  const cleanup = await plugin.setup(ctx)
+  const result = await tools.find((tool) => tool.name === 'shell').execute(
+    { command: 'echo daytona-ok' },
+    { sessionID: 'session-1' },
+  )
+
+  assert.deepEqual(result, { content: 'Exit code: 0\ndaytona-ok' })
+  assert.deepEqual(calls, [
+    { sessionId: 'session-1', projectId: 'test-project', worktree: process.cwd() },
+    { command: 'echo daytona-ok', cwd: REPO_PATH, timeout: 120 },
+  ])
+  await cleanup()
+})
+
+test('shell tool forwards workdir and timeout to the sandbox', async (t) => {
+  const { ctx, tools } = setupCtx()
+  const calls = []
+  const original = DaytonaSessionManager.prototype.getSandbox
+  DaytonaSessionManager.prototype.getSandbox = async () => ({
+    process: {
+      async executeCommand(command, cwd, env, timeout) {
+        calls.push({ command, cwd, timeout })
+        return { exitCode: 0, result: 'ok' }
+      },
+      async getSession() {
+        return {}
+      },
+      async executeSessionCommand(sessionId, req, timeout) {
+        calls.push({ sessionId, req, timeout })
+        return { cmdId: 'cmd-1' }
+      },
+    },
+  })
+  t.after(() => {
+    DaytonaSessionManager.prototype.getSandbox = original
+  })
+
+  const cleanup = await plugin.setup(ctx)
+  const shell = tools.find((tool) => tool.name === 'shell')
+
+  await shell.execute({ command: 'pwd', workdir: 'src', timeout: 5000 }, { sessionID: 's-1' })
+  await shell.execute({ command: 'pwd', workdir: '/tmp', timeout: 0 }, { sessionID: 's-1' })
+  assert.deepEqual(
+    await shell.execute(
+      { command: 'npm run dev', workdir: '/work dir', background: true },
+      { sessionID: 's-1' },
+    ),
+    { content: 'Command started in background (cmdId: cmd-1)' },
+  )
+  // An explicit timeout must not become a finite wait bound for a background command.
+  await shell.execute(
+    { command: 'npm run build', workdir: '/tmp', timeout: 5000, background: true },
+    { sessionID: 's-1' },
+  )
+
+  assert.deepEqual(calls, [
+    { command: 'pwd', cwd: `${REPO_PATH}/src`, timeout: 5 },
+    { command: 'pwd', cwd: '/tmp', timeout: 0 },
+    { sessionId: 'exec-session-s-1', req: { command: `cd '/work dir'` }, timeout: undefined },
+    { sessionId: 'exec-session-s-1', req: { command: 'npm run dev', runAsync: true }, timeout: 0 },
+    { sessionId: 'exec-session-s-1', req: { command: `cd '/tmp'` }, timeout: undefined },
+    { sessionId: 'exec-session-s-1', req: { command: 'npm run build', runAsync: true }, timeout: 0 },
+  ])
+  await cleanup()
+})
+
+test('shell tool quotes a workdir containing a single quote', async (t) => {
+  const calls = []
+  const original = DaytonaSessionManager.prototype.getSandbox
+  DaytonaSessionManager.prototype.getSandbox = async () => ({
+    process: {
+      async getSession() {
+        return {}
+      },
+      async executeSessionCommand(sessionId, req) {
+        calls.push(req)
+        return { cmdId: 'cmd-2' }
+      },
+    },
+  })
+  t.after(() => {
+    DaytonaSessionManager.prototype.getSandbox = original
+  })
+
+  const { ctx, tools } = setupCtx()
+  const cleanup = await plugin.setup(ctx)
+  await tools.find((tool) => tool.name === 'shell').execute(
+    { command: 'pwd', workdir: "/w'o rk", background: true },
+    { sessionID: 's-1' },
+  )
+
+  assert.deepEqual(calls[0], { command: `cd '/w'\\''o rk'` })
+  await cleanup()
+})
+
 test('ignores session events from other locations', async () => {
   const calls = []
-  const manager = {
+  const manager = makeManager({
     async deleteSandbox(sessionId, projectId) {
       calls.push({ method: 'deleteSandbox', sessionId, projectId })
       return true
@@ -84,7 +265,10 @@ test('ignores session events from other locations', async () => {
       calls.push({ method: 'getSandbox', sessionId, projectId, worktree })
       throw new Error('unexpected getSandbox call')
     },
-  }
+    hasSandboxForWorktree() {
+      throw new Error('unexpected hasSandboxForWorktree call')
+    },
+  })
   const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
 
   await handler({
@@ -97,16 +281,51 @@ test('ignores session events from other locations', async () => {
     location: { directory: '/worktrees/b' },
     data: { sessionID: 'session-b' },
   })
+
+  assert.deepEqual(calls, [])
 })
 
-test('ignores session events without a location', async () => {
+test('ignores locationless events for sessions outside this worktree', async () => {
   const calls = []
-  const manager = {
+  const manager = makeManager({
     async deleteSandbox(sessionId, projectId) {
       calls.push({ method: 'deleteSandbox', sessionId, projectId })
       return true
     },
-  }
+    hasSandboxForWorktree(sessionId, projectId, worktree) {
+      calls.push({ method: 'hasSandboxForWorktree', sessionId, projectId, worktree })
+      return false
+    },
+  })
+  const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
+
+  await handler({
+    type: 'session.deleted',
+    data: { sessionID: 'session-elsewhere' },
+  })
+  await handler({
+    type: 'session.execution.succeeded',
+    data: { sessionID: 'session-elsewhere' },
+  })
+
+  assert.deepEqual(calls, [
+    { method: 'hasSandboxForWorktree', sessionId: 'session-elsewhere', projectId: 'project-a', worktree: '/worktrees/a' },
+    { method: 'hasSandboxForWorktree', sessionId: 'session-elsewhere', projectId: 'project-a', worktree: '/worktrees/a' },
+  ])
+})
+
+test('handles locationless events for sessions mapped to this worktree', async () => {
+  const calls = []
+  const manager = makeManager({
+    hasSandboxForWorktree(sessionId, projectId, worktree) {
+      calls.push({ method: 'hasSandboxForWorktree', sessionId, projectId, worktree })
+      return true
+    },
+    async deleteSandbox(sessionId, projectId) {
+      calls.push({ method: 'deleteSandbox', sessionId, projectId })
+      return true
+    },
+  })
   const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
 
   await handler({
@@ -114,17 +333,69 @@ test('ignores session events without a location', async () => {
     data: { sessionID: 'session-a' },
   })
 
-  assert.deepEqual(calls, [])
+  assert.deepEqual(calls, [
+    { method: 'hasSandboxForWorktree', sessionId: 'session-a', projectId: 'project-a', worktree: '/worktrees/a' },
+    { method: 'deleteSandbox', sessionId: 'session-a', projectId: 'project-a' },
+  ])
+})
+
+test('syncs a locationless execution event for a session in this worktree', async (t) => {
+  const calls = []
+  const manager = makeManager({
+    isSessionDeleting: () => false,
+    hasSandboxForWorktree(sessionId, projectId, worktree) {
+      calls.push({ method: 'hasSandboxForWorktree', sessionId, projectId, worktree })
+      return true
+    },
+    async getSandbox(sessionId, projectId, worktree) {
+      calls.push({ method: 'getSandbox', sessionId, projectId, worktree })
+      return { id: 'sandbox-1' }
+    },
+    getBranchNumberForSandbox: () => 1,
+    recordGitReturn(sessionId, state, message, projectId) {
+      calls.push({ method: 'recordGitReturn', sessionId, state, message, projectId })
+    },
+  })
+  const original = SessionGitManager.prototype.autoCommitAndPull
+  SessionGitManager.prototype.autoCommitAndPull = async () => {
+    calls.push({ method: 'autoCommitAndPull' })
+    return true
+  }
+  t.after(() => {
+    SessionGitManager.prototype.autoCommitAndPull = original
+  })
+
+  const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
+  await handler({
+    type: 'session.execution.succeeded',
+    data: { sessionID: 'session-a' },
+  })
+
+  assert.deepEqual(calls, [
+    { method: 'hasSandboxForWorktree', sessionId: 'session-a', projectId: 'project-a', worktree: '/worktrees/a' },
+    { method: 'getSandbox', sessionId: 'session-a', projectId: 'project-a', worktree: '/worktrees/a' },
+    { method: 'autoCommitAndPull' },
+    {
+      method: 'recordGitReturn',
+      sessionId: 'session-a',
+      state: 'synced',
+      message: 'changes pulled into the local repository',
+      projectId: 'project-a',
+    },
+  ])
 })
 
 test('handles session events for its own location', async () => {
   const calls = []
-  const manager = {
+  const manager = makeManager({
     async deleteSandbox(sessionId, projectId) {
       calls.push({ method: 'deleteSandbox', sessionId, projectId })
       return true
     },
-  }
+    hasSandboxForWorktree() {
+      throw new Error('unexpected hasSandboxForWorktree call')
+    },
+  })
   const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
 
   await handler({
@@ -138,10 +409,31 @@ test('handles session events for its own location', async () => {
   ])
 })
 
+test('rethrows a failed sandbox delete', async () => {
+  const calls = []
+  const manager = makeManager({
+    async deleteSandbox(sessionId, projectId) {
+      calls.push({ method: 'deleteSandbox', sessionId, projectId })
+      throw new Error('delete refused')
+    },
+  })
+  const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
+
+  await assert.rejects(
+    handler({
+      type: 'session.deleted',
+      location: { directory: '/worktrees/a' },
+      data: { sessionID: 'session-a' },
+    }),
+    /delete refused/,
+  )
+  assert.equal(calls.length, 1)
+})
+
 test('handles every terminal execution event as an idle sync', async (t) => {
   const calls = []
-  const manager = {
-    repoPath: '/home/daytona/project',
+  const manager = makeManager({
+    repoPath: REPO_PATH,
     isSessionDeleting() {
       return false
     },
@@ -156,7 +448,7 @@ test('handles every terminal execution event as an idle sync', async (t) => {
     recordGitReturn(sessionId, state, message, projectId) {
       calls.push({ method: 'recordGitReturn', sessionId, state, message, projectId })
     },
-  }
+  })
   const original = SessionGitManager.prototype.autoCommitAndPull
   SessionGitManager.prototype.autoCommitAndPull = async () => {
     calls.push({ method: 'autoCommitAndPull' })
@@ -179,6 +471,14 @@ test('handles every terminal execution event as an idle sync', async (t) => {
     })
   }
 
+  assert.deepEqual(
+    calls.filter((call) => call.method === 'getSandbox'),
+    [
+      { method: 'getSandbox', sessionId: 'session-a', projectId: 'project-a', worktree: '/worktrees/a' },
+      { method: 'getSandbox', sessionId: 'session-a', projectId: 'project-a', worktree: '/worktrees/a' },
+      { method: 'getSandbox', sessionId: 'session-a', projectId: 'project-a', worktree: '/worktrees/a' },
+    ],
+  )
   assert.deepEqual(
     calls.filter((call) => call.method === 'autoCommitAndPull'),
     [
@@ -213,4 +513,188 @@ test('handles every terminal execution event as an idle sync', async (t) => {
       },
     ],
   )
+})
+
+test('records a failed git sync', async (t) => {
+  const calls = []
+  const manager = makeManager({
+    isSessionDeleting: () => false,
+    async getSandbox() {
+      return { id: 'sandbox-1' }
+    },
+    getBranchNumberForSandbox: () => 1,
+    recordGitReturn(sessionId, state, message, projectId) {
+      calls.push({ sessionId, state, message, projectId })
+    },
+  })
+  const original = SessionGitManager.prototype.autoCommitAndPull
+  SessionGitManager.prototype.autoCommitAndPull = async () => {
+    throw new Error('pull refused')
+  }
+  t.after(() => {
+    SessionGitManager.prototype.autoCommitAndPull = original
+  })
+
+  const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
+  await handler({
+    type: 'session.execution.succeeded',
+    location: { directory: '/worktrees/a' },
+    data: { sessionID: 'session-a' },
+  })
+
+  assert.deepEqual(calls, [
+    { sessionId: 'session-a', state: 'failed', message: 'pull refused', projectId: 'project-a' },
+  ])
+})
+
+test('skips the sync while the session is being deleted', async () => {
+  const calls = []
+  const manager = makeManager({
+    isSessionDeleting() {
+      return true
+    },
+    async getSandbox() {
+      calls.push({ method: 'getSandbox' })
+      throw new Error('unexpected getSandbox call')
+    },
+    recordGitReturn(sessionId, state, message, projectId) {
+      calls.push({ method: 'recordGitReturn', sessionId, state, message, projectId })
+    },
+  })
+  const handler = eventHandlers(manager, 'project-a', '/worktrees/a')
+
+  await handler({
+    type: 'session.execution.succeeded',
+    location: { directory: '/worktrees/a' },
+    data: { sessionID: 'session-a' },
+  })
+
+  // The deletion tombstone short-circuits before getSandbox, so no sandbox is
+  // resurrected and no git-return record is written for a session that is going away.
+  assert.deepEqual(calls, [])
+})
+
+test('a failing event handler does not stop later events', async (t) => {
+  const seen = []
+  const original = DaytonaSessionManager.prototype.deleteSandbox
+  DaytonaSessionManager.prototype.deleteSandbox = async (sessionId) => {
+    seen.push(sessionId)
+    if (sessionId === 'bad') throw new Error('handler failed')
+    return true
+  }
+  t.after(() => {
+    DaytonaSessionManager.prototype.deleteSandbox = original
+  })
+
+  const events = ['bad', 'good'].map((id) => ({
+    type: 'session.deleted',
+    location: { directory: process.cwd() },
+    data: { sessionID: id },
+  }))
+  const cleanup = await plugin.setup(setupCtx({ events }).ctx)
+  await cleanup()
+
+  assert.deepEqual(seen, ['bad', 'good'])
+})
+
+test('shutdown aborts the stream and waits for in-flight handlers', async (t) => {
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const seen = []
+  const original = DaytonaSessionManager.prototype.deleteSandbox
+  DaytonaSessionManager.prototype.deleteSandbox = async (sessionId) => {
+    seen.push(sessionId)
+    await gate
+    return true
+  }
+  t.after(() => {
+    DaytonaSessionManager.prototype.deleteSandbox = original
+  })
+
+  const events = [{
+    type: 'session.deleted',
+    location: { directory: process.cwd() },
+    data: { sessionID: 'in-flight' },
+  }]
+  const { ctx, subscriptions } = setupCtx({ events })
+  const cleanup = await plugin.setup(ctx)
+
+  let finished = false
+  const cleanupPromise = Promise.resolve(cleanup()).then(() => {
+    finished = true
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(subscriptions[0].signal.aborted, true)
+  assert.equal(finished, false, 'cleanup must wait for the in-flight handler')
+  assert.deepEqual(seen, ['in-flight'])
+
+  release()
+  await cleanupPromise
+  assert.equal(finished, true)
+})
+
+test('shutdown records pending syncs as failed when the drain deadline expires', async (t) => {
+  const recorded = []
+  const originalWait = SessionGitManager.waitForAllPendingSyncs
+  const originalPending = SessionGitManager.pendingSessionIds
+  const originalRecord = DaytonaSessionManager.prototype.recordGitReturn
+  SessionGitManager.waitForAllPendingSyncs = async () => false
+  SessionGitManager.pendingSessionIds = () => ['stalled-session']
+  DaytonaSessionManager.prototype.recordGitReturn = (sessionId, state, message, projectId) => {
+    recorded.push({ sessionId, state, message, projectId })
+  }
+  t.after(() => {
+    SessionGitManager.waitForAllPendingSyncs = originalWait
+    SessionGitManager.pendingSessionIds = originalPending
+    DaytonaSessionManager.prototype.recordGitReturn = originalRecord
+  })
+
+  const cleanup = await plugin.setup(setupCtx().ctx)
+  await cleanup()
+
+  assert.deepEqual(recorded, [
+    {
+      sessionId: 'stalled-session',
+      state: 'failed',
+      message: 'shutdown proceeded before the sync completed',
+      projectId: undefined,
+    },
+  ])
+})
+
+test('the locationless fallback is scoped to the stored worktree', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'daytona-opencode-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const storage = new ProjectDataStorage(dir)
+  storage.save('project-a', {
+    projectId: 'project-a',
+    worktree: '/worktrees/a',
+    sessions: {
+      'session-a': {
+        sandboxId: 'sandbox-1',
+        worktree: '/worktrees/b',
+        created: 0,
+        lastAccessed: 0,
+      },
+      'legacy-session': {
+        sandboxId: 'sandbox-2',
+        created: 0,
+        lastAccessed: 0,
+      },
+    },
+  })
+  const manager = new DaytonaSessionManager('', dir, REPO_PATH)
+
+  // A session can be stored under one project but belong to a different worktree.
+  assert.equal(manager.hasSandboxForWorktree('session-a', 'project-a', '/worktrees/b'), true)
+  assert.equal(manager.hasSandboxForWorktree('session-a', 'project-a', '/worktrees/a'), false)
+  assert.equal(manager.hasSandboxForWorktree('session-a', 'other-project', '/worktrees/b'), true)
+  // Legacy records only have the unreliable project-level worktree; never route on them.
+  assert.equal(manager.hasSandboxForWorktree('legacy-session', 'project-a', '/worktrees/a'), false)
+  assert.equal(manager.hasSandboxForWorktree('unknown', 'project-a', '/worktrees/b'), false)
+  // The pre-existing global check is deliberately broader.
+  assert.equal(manager.hasSandbox('session-a', 'project-a'), true)
 })

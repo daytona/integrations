@@ -28,15 +28,26 @@ type ToolDefinition = {
   execute(args: any, ctx: ToolContext): Promise<string>
 }
 
+type ToolOptions = {
+  codemode: false
+  permission?: 'edit'
+}
+
 /**
  * Convert the plugin's internal tool definitions into OpenCode V2 tools.
  * V2 tools expose a single input schema and return structured content.
+ *
+ * `codemode: false` keeps every sandbox tool directly available to the model:
+ * Code Mode is on by default and only exposes tools with that option, so without
+ * it the model would reach shell/read/edit only through `execute`. The built-in
+ * tools this plugin replaces all set it.
  */
-function defineTool(name: string, tool: ToolDefinition) {
+function defineTool(name: string, tool: ToolDefinition, options: ToolOptions = { codemode: false }) {
   return {
     name,
     description: tool.description,
     input: z.object(tool.args),
+    options,
     async execute(args: unknown, ctx: ToolContext) {
       return { content: await tool.execute(args, ctx) }
     },
@@ -49,14 +60,16 @@ export function createDaytonaTools(
   worktree: string,
 ) {
   const repoPath = sessionManager.repoPath
+  // Mutation tools carry the same `edit` permission as the built-ins they replace.
+  const editOptions: ToolOptions = { codemode: false, permission: 'edit' }
   return [
     // Registered as `shell` to replace OpenCode's built-in command tool, which would
     // otherwise run on the user's machine instead of in the Daytona sandbox.
     defineTool('shell', shellTool(sessionManager, projectId, worktree, repoPath)),
     defineTool('read', readTool(sessionManager, projectId, worktree)),
-    defineTool('write', writeTool(sessionManager, projectId, worktree)),
-    defineTool('edit', editTool(sessionManager, projectId, worktree)),
-    defineTool('multiedit', multieditTool(sessionManager, projectId, worktree)),
+    defineTool('write', writeTool(sessionManager, projectId, worktree), editOptions),
+    defineTool('edit', editTool(sessionManager, projectId, worktree), editOptions),
+    defineTool('multiedit', multieditTool(sessionManager, projectId, worktree), editOptions),
     defineTool('ls', lsTool(sessionManager, projectId, worktree)),
     defineTool('glob', globTool(sessionManager, projectId, worktree)),
     defineTool('grep', grepTool(sessionManager, projectId, worktree)),

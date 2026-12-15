@@ -38,11 +38,19 @@
   },
   "dependencies": {
     "@daytona/sdk": "^2.0.0",
-    "@opencode/plugin": "^2.2.0",
     "xdg-basedir": "^5.1.0",
     "zod": "^4.2.1"
   },
+  "peerDependencies": {
+    "@opencode/plugin": "^2.2.0"
+  },
+  "peerDependenciesMeta": {
+    "@opencode/plugin": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@opencode/plugin": "^2.2.0",
     "@types/node": "^22",
     "typescript": "^5.6.0"
   },

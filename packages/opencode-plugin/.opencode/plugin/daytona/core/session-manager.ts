@@ -436,6 +436,22 @@ export class DaytonaSessionManager {
     return this.dataStorage.findSession(sessionId, projectId) !== undefined
   }
 
+  /**
+   * Read-only check that a session→sandbox mapping belongs to this worktree.
+   * Unlike hasSandbox (which searches every project), this is safe to use for
+   * locationless V2 events: another worktree's plugin instance must not act on
+   * them, or getSandbox would rewrite the session's worktree and sync its changes
+   * into the wrong local checkout.
+   */
+  hasSandboxForWorktree(sessionId: string, projectId: string, worktree: string): boolean {
+    if (this.deletingSessions.has(sessionId)) return false
+    const stored = this.dataStorage.findSession(sessionId, projectId)
+    // findSession falls back to the project-level worktree for legacy records, which
+    // can name a different checkout in linked-worktree setups. Without an explicit
+    // per-session worktree there is no safe way to route a locationless event.
+    return stored?.session.worktree !== undefined && stored.session.worktree === worktree
+  }
+
   isSessionDeleting(sessionId: string): boolean {
     return this.deletingSessions.has(sessionId)
   }

@@ -4,22 +4,12 @@
  */
 
 import { SessionGitManager } from '../git/session-git-manager'
-import { EVENT_TYPE_SESSION_DELETED, type EventSessionExecution } from '../core/types'
+import { EVENT_TYPE_SESSION_DELETED, type EventSessionDeleted, type EventSessionExecution } from '../core/types'
 import { toast } from '../core/toast'
 import { logger } from '../core/logger'
 import type { DaytonaSessionManager } from '../core/session-manager'
 
-type DaytonaSessionEvent =
-  | {
-      type: typeof EVENT_TYPE_SESSION_DELETED
-      location?: {
-        directory: string
-      }
-      data: {
-        sessionID: string
-      }
-    }
-  | EventSessionExecution
+export type DaytonaSessionEvent = EventSessionDeleted | EventSessionExecution
 
 /**
  * Handles OpenCode session events.
@@ -34,10 +24,20 @@ export function eventHandlers(
     // every location. Acting on another worktree's event would use this project's
     // storage and git checkout and could migrate or create a sandbox for the wrong
     // session. Each location's own plugin instance handles its own events.
-    if (event.location?.directory !== worktree) return
+    //
+    // `location` is optional on the V2 event envelope. When it is absent, fall back to
+    // the session's stored worktree so an event for another worktree cannot sync into
+    // this checkout, and a delete for an unknown session cannot leak here and leave a
+    // sandbox running on the account.
+    const sessionId = event.data.sessionID
+    const eventDirectory = event.location?.directory
+    if (eventDirectory !== undefined) {
+      if (eventDirectory !== worktree) return
+    } else if (!sessionManager.hasSandboxForWorktree(sessionId, projectId, worktree)) {
+      return
+    }
 
     if (event.type === EVENT_TYPE_SESSION_DELETED) {
-      const sessionId = event.data.sessionID
       try {
         const deleted = await sessionManager.deleteSandbox(sessionId, projectId)
         if (deleted) {
@@ -48,7 +48,6 @@ export function eventHandlers(
         throw err
       }
     } else {
-      const sessionId = event.data.sessionID
       const start = Date.now()
       try {
         // The WHOLE pipeline is enqueued (synchronously, before any await) so that a
@@ -71,13 +70,13 @@ export function eventHandlers(
           )
           return synced
         })
-        logger.info(`[idle] done sessionId=${sessionId} synced=${didSync} in ${Date.now() - start}ms`)
+        logger.info(`[execution] done sessionId=${sessionId} synced=${didSync} in ${Date.now() - start}ms`)
       } catch (err: any) {
         // autoCommitAndPull already reports the failure; only log here to avoid a duplicate
         // notification and noisy propagation out of the idle event handler. The persisted
         // git-return record is what makes this failure observable to hosts.
         sessionManager.recordGitReturn(sessionId, 'failed', String(err?.message ?? err), projectId)
-        logger.error(`[idle] error sessionId=${sessionId} in ${Date.now() - start}ms: ${err}`)
+        logger.error(`[execution] error sessionId=${sessionId} in ${Date.now() - start}ms: ${err}`)
       }
     }
   }

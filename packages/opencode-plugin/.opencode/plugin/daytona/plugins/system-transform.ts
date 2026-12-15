@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-type SessionContext = {
+export type SessionContext = {
   system: Array<{ type: 'text'; text: string }>
 }
 

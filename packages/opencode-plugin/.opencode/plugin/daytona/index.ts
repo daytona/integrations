@@ -18,7 +18,6 @@
 import { join } from 'path'
 import { homedir } from 'os'
 import { xdgData } from 'xdg-basedir'
-import type { Plugin } from '@opencode/plugin'
 import { logger, setLogFilePath } from './core/logger'
 import { DaytonaSessionManager } from './core/session-manager'
 import { SessionGitManager } from './git/session-git-manager'
@@ -30,8 +29,8 @@ import {
   EVENT_TYPE_SESSION_EXECUTION_SUCCEEDED,
 } from './core/types'
 import { customTools } from './plugins/custom-tools'
-import { eventHandlers } from './plugins/session-events'
-import { systemPromptTransform } from './plugins/system-transform'
+import { eventHandlers, type DaytonaSessionEvent } from './plugins/session-events'
+import { systemPromptTransform, type SessionContext } from './plugins/system-transform'
 
 export type { EventSessionDeleted, LogLevel, SandboxInfo, SessionInfo, ProjectSessionData } from './core/types'
 
@@ -58,9 +57,46 @@ function waitFor(promise: Promise<unknown>, timeoutMs: number): Promise<boolean>
   ])
 }
 
+/**
+ * The subset of the OpenCode V2 plugin context this plugin uses. Keeping it local
+ * means the published .d.ts does not import the optional `@opencode/plugin` peer,
+ * which a consumer who only installs @daytona/opencode does not have.
+ */
+type DaytonaTool = {
+  readonly name: string
+  readonly description: string
+  readonly input: unknown
+  readonly options?: unknown
+  readonly execute: (args: any, ctx: any) => Promise<unknown>
+}
+
+type DaytonaPluginContext = {
+  readonly location: {
+    readonly project: { readonly id: string }
+    readonly directory: string
+  }
+  readonly tool: {
+    transform(callback: (editor: { add(tool: DaytonaTool): void }) => void): Promise<unknown>
+  }
+  readonly session: {
+    hook(name: string, callback: (event: SessionContext) => void): Promise<unknown>
+  }
+  readonly event: {
+    subscribe(options: {
+      types: readonly string[]
+      signal: AbortSignal
+    }): AsyncIterable<DaytonaSessionEvent>
+  }
+}
+
+type DaytonaPluginDefinition = {
+  readonly id: string
+  readonly setup: (ctx: DaytonaPluginContext) => Promise<() => Promise<void>>
+}
+
 const daytonaPlugin = {
   id: 'daytona',
-  async setup(ctx: Plugin.Context) {
+  async setup(ctx: DaytonaPluginContext) {
     const projectId = ctx.location.project.id
     const worktree = ctx.location.directory
 
@@ -124,11 +160,11 @@ const daytonaPlugin = {
       }
     }
   },
-} satisfies Plugin.Plugin
+} satisfies DaytonaPluginDefinition
 
 /**
  * Plugin.define is a typed identity helper. This package is CommonJS and the
- * V2 SDK is ESM-only, so export the equivalent definition object directly
- * instead of importing the SDK at runtime.
+ * V2 SDK is an optional ESM-only peer, so export the equivalent definition
+ * object directly rather than importing or re-exporting the SDK type.
  */
 export default daytonaPlugin
