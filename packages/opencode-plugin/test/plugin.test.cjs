@@ -729,7 +729,7 @@ test('a locationless delete routes while the initial sandbox creation is in flig
   const manager = new DaytonaSessionManager('', dir, REPO_PATH)
   // TS-private, but a plain property at runtime: simulate getSandbox mid-create(),
   // before updateSession has persisted the mapping.
-  manager.pendingCreations.set('creating-session', '/worktrees/a')
+  manager.pendingCreations.set('creating-session', { worktree: '/worktrees/a', promise: new Promise(() => {}) })
 
   assert.equal(manager.hasSandboxForWorktree('creating-session', 'project-a', '/worktrees/a'), true)
   assert.equal(manager.hasSandboxForWorktree('creating-session', 'project-a', '/worktrees/b'), false)
@@ -790,4 +790,66 @@ test('sandbox creation disables the auto-stop idle timer', async (t) => {
   assert.equal(created[0].autoStopInterval, 0)
   // The pending-creation marker is cleared once the mapping is persisted.
   assert.equal(manager.hasSandboxForWorktree('session-new', 'project-a', join(dir, 'worktree')), true)
+})
+
+test('concurrent getSandbox calls coalesce onto one sandbox creation', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'daytona-opencode-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => {
+    throw new Error('network access is disabled in tests')
+  }
+  let releaseCreate
+  const createGate = new Promise((resolve) => {
+    releaseCreate = resolve
+  })
+  const created = []
+  const fakeSandbox = {
+    id: 'sandbox-coalesced',
+    state: 'started',
+    async refreshData() {},
+    async delete() {},
+  }
+  const v0Descriptor = Object.getOwnPropertyDescriptor(Daytona.prototype, 'v0')
+  Object.defineProperty(Daytona.prototype, 'v0', {
+    configurable: true,
+    get() {
+      return {
+        create: async (params) => {
+          created.push(params)
+          await createGate
+          return fakeSandbox
+        },
+      }
+    },
+  })
+  const originalAllocate = SessionGitManager.allocateAndReserveBranchNumber
+  SessionGitManager.allocateAndReserveBranchNumber = () => {
+    throw new Error('no git repo in the test worktree')
+  }
+  const originalEnsure = DaytonaSandboxGitManager.prototype.ensureDirectory
+  DaytonaSandboxGitManager.prototype.ensureDirectory = async () => {}
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    Object.defineProperty(Daytona.prototype, 'v0', v0Descriptor)
+    SessionGitManager.allocateAndReserveBranchNumber = originalAllocate
+    DaytonaSandboxGitManager.prototype.ensureDirectory = originalEnsure
+  })
+
+  const manager = new DaytonaSessionManager('test-key', dir, REPO_PATH)
+  const worktree = join(dir, 'worktree')
+  // Two concurrent calls (e.g. a tool call racing a locationless execution event).
+  const first = manager.getSandbox('session-race', 'project-a', worktree)
+  const second = manager.getSandbox('session-race', 'project-a', worktree)
+
+  // While the first create() is in flight, the routing guards see the session.
+  assert.equal(manager.hasSandbox('session-race', 'project-a'), true)
+  assert.equal(manager.hasSandboxForWorktree('session-race', 'project-a', worktree), true)
+
+  releaseCreate()
+  const [a, b] = await Promise.all([first, second])
+  assert.equal(a, b, 'both callers get the same sandbox')
+  assert.equal(created.length, 1, 'only one sandbox is created')
+  assert.equal(manager.pendingCreations.has('session-race'), false, 'marker cleared after creation')
 })
