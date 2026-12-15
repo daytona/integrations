@@ -32,6 +32,11 @@ export class DaytonaSessionManager {
   // sandbox for a session that no longer exists (invisible, billed, never cleaned up).
   private readonly deletingSessions = new Set<string>()
   private readonly deletionPromises = new Map<string, Promise<boolean>>()
+  // Worktrees of sandboxes whose initial create() is still in flight. Until
+  // updateSession persists the mapping, a locationless event guard cannot see the
+  // session, so a concurrent session.deleted could be skipped and the completed
+  // creation would persist a sandbox for a session that no longer exists.
+  private readonly pendingCreations = new Map<string, string>()
   private currentProjectId?: string
   public readonly repoPath: string
   /** Snapshot new sandboxes are created from; undefined uses Daytona's default snapshot. */
@@ -195,9 +200,15 @@ export class DaytonaSessionManager {
 
     // Otherwise, create a new sandbox
     logger.info(`Creating new sandbox for session: ${sessionId} in project: ${projectId}`)
+    this.pendingCreations.set(sessionId, worktree)
     const daytona = new Daytona({ apiKey: this.apiKey })
-    // Omit the key entirely when unset so Daytona applies its default snapshot.
-    const createParams: CreateSandboxFromSnapshotParams = this.snapshot ? { snapshot: this.snapshot } : {}
+    // Omit the snapshot key entirely when unset so Daytona applies its default
+    // snapshot. autoStopInterval: 0 disables the idle auto-stop timer: sandbox tools
+    // run long background commands, and an idle-stopped sandbox would kill them.
+    const createParams: CreateSandboxFromSnapshotParams = {
+      autoStopInterval: 0,
+      ...(this.snapshot ? { snapshot: this.snapshot } : {}),
+    }
     const createStart = Date.now()
     logger.info(`Daytona create begin sessionId=${sessionId} snapshot=${this.snapshot ?? '(default)'}`)
     const waitingLog = setTimeout(() => {
@@ -206,6 +217,7 @@ export class DaytonaSessionManager {
     const sandbox = await daytona.v0
       .create(createParams)
       .catch((err: unknown) => {
+        this.pendingCreations.delete(sessionId)
         // Only blame the snapshot when the request itself was rejected. The create
         // params contain nothing but the snapshot name, so a bad-request error means
         // Daytona refused that name (empirically: "Snapshot <name> not found" is a
@@ -227,6 +239,7 @@ export class DaytonaSessionManager {
     if (this.deletingSessions.has(sessionId)) {
       // The session was deleted while creation was in flight. The fresh sandbox is not
       // registered anywhere, so nothing else will ever clean it up - discard it here.
+      this.pendingCreations.delete(sessionId)
       logger.warn(`Session ${sessionId} was deleted during sandbox creation; discarding sandbox ${sandbox.id}`)
       try {
         await sandbox.delete()
@@ -254,6 +267,9 @@ export class DaytonaSessionManager {
     }
 
     this.dataStorage.updateSession(projectId, worktree, sessionId, sandbox.id, branchNumber)
+    // The mapping (including the per-session worktree) is persisted now, so the
+    // pending-creation marker is no longer needed for event routing.
+    this.pendingCreations.delete(sessionId)
     logger.info(
       `Sandbox created successfully: ${sandbox.id}${branchNumber ? ` with branch number ${branchNumber}` : ''}`,
     )
@@ -431,6 +447,8 @@ export class DaytonaSessionManager {
    */
   hasSandbox(sessionId: string, projectId: string): boolean {
     if (this.deletingSessions.has(sessionId)) return false
+    // A sandbox whose initial create() is still in flight has no persisted mapping yet.
+    if (this.pendingCreations.has(sessionId)) return true
     this.setProjectContext(projectId)
     if (this.sessionSandboxes.has(sessionId)) return true
     return this.dataStorage.findSession(sessionId, projectId) !== undefined
@@ -445,6 +463,9 @@ export class DaytonaSessionManager {
    */
   hasSandboxForWorktree(sessionId: string, projectId: string, worktree: string): boolean {
     if (this.deletingSessions.has(sessionId)) return false
+    // A sandbox whose initial create() is still in flight has no persisted mapping yet;
+    // its worktree is tracked in memory so a concurrent locationless event still routes.
+    if (this.pendingCreations.get(sessionId) === worktree) return true
     const stored = this.dataStorage.findSession(sessionId, projectId)
     // findSession falls back to the project-level worktree for legacy records, which
     // can name a different checkout in linked-worktree setups. Without an explicit

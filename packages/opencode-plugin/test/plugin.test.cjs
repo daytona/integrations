@@ -20,6 +20,10 @@ const {
 const {
   ProjectDataStorage,
 } = require('../.opencode/plugin/daytona/core/project-data-storage.js')
+const {
+  DaytonaSandboxGitManager,
+} = require('../.opencode/plugin/daytona/git/sandbox-git-manager.js')
+const { Daytona } = require('@daytona/sdk')
 
 const REPO_PATH = '/home/daytona/project'
 
@@ -60,6 +64,24 @@ function setupCtx({ events = [] } = {}) {
   return { ctx, tools, hooks, subscriptions }
 }
 
+/**
+ * Run plugin.setup with globalThis.fetch stubbed to reject, so no test depends on
+ * network access (setup resolves the Daytona gateway /config endpoint eagerly).
+ * Restores fetch when the test finishes.
+ */
+async function setupPlugin(t, options = {}) {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => {
+    throw new Error('network access is disabled in tests')
+  }
+  t.after(() => {
+    globalThis.fetch = originalFetch
+  })
+  const parts = setupCtx(options)
+  const cleanup = await plugin.setup(parts.ctx)
+  return { ...parts, cleanup }
+}
+
 /** All methods used by the event handler, so a mock cannot pass by crashing. */
 function makeManager(overrides = {}) {
   return {
@@ -87,16 +109,7 @@ test('exports an OpenCode V2 plugin definition', () => {
 })
 
 test('registers sandbox tools and session hooks during setup', async (t) => {
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = async () => {
-    throw new Error('network access is disabled in tests')
-  }
-  t.after(() => {
-    globalThis.fetch = originalFetch
-  })
-
-  const { ctx, tools, hooks, subscriptions } = setupCtx()
-  const cleanup = await plugin.setup(ctx)
+  const { tools, hooks, subscriptions, cleanup } = await setupPlugin(t)
 
   assert.deepEqual(tools.map((tool) => tool.name), [
     'shell', 'read', 'write', 'edit', 'multiedit', 'ls', 'glob', 'grep', 'getPreviewURL', 'gitSync',
@@ -114,7 +127,7 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
       ['glob', { codemode: false }],
       ['grep', { codemode: false }],
       ['getPreviewURL', { codemode: false }],
-      ['gitSync', { codemode: false }],
+      ['gitSync', { codemode: false, permission: 'edit' }],
     ],
   )
   assert.deepEqual(
@@ -141,7 +154,7 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
 })
 
 test('wraps tool execution with the session ID and structured content', async (t) => {
-  const { ctx, tools } = setupCtx()
+  const { tools, cleanup } = await setupPlugin(t)
   const calls = []
   const original = DaytonaSessionManager.prototype.getSandbox
   DaytonaSessionManager.prototype.getSandbox = async (sessionId, projectId, worktree) => {
@@ -159,7 +172,6 @@ test('wraps tool execution with the session ID and structured content', async (t
     DaytonaSessionManager.prototype.getSandbox = original
   })
 
-  const cleanup = await plugin.setup(ctx)
   const result = await tools.find((tool) => tool.name === 'shell').execute(
     { command: 'echo daytona-ok' },
     { sessionID: 'session-1' },
@@ -174,7 +186,7 @@ test('wraps tool execution with the session ID and structured content', async (t
 })
 
 test('shell tool forwards workdir and timeout to the sandbox', async (t) => {
-  const { ctx, tools } = setupCtx()
+  const { tools, cleanup } = await setupPlugin(t)
   const calls = []
   const original = DaytonaSessionManager.prototype.getSandbox
   DaytonaSessionManager.prototype.getSandbox = async () => ({
@@ -196,7 +208,6 @@ test('shell tool forwards workdir and timeout to the sandbox', async (t) => {
     DaytonaSessionManager.prototype.getSandbox = original
   })
 
-  const cleanup = await plugin.setup(ctx)
   const shell = tools.find((tool) => tool.name === 'shell')
 
   await shell.execute({ command: 'pwd', workdir: 'src', timeout: 5000 }, { sessionID: 's-1' })
@@ -243,8 +254,7 @@ test('shell tool quotes a workdir containing a single quote', async (t) => {
     DaytonaSessionManager.prototype.getSandbox = original
   })
 
-  const { ctx, tools } = setupCtx()
-  const cleanup = await plugin.setup(ctx)
+  const { tools, cleanup } = await setupPlugin(t)
   await tools.find((tool) => tool.name === 'shell').execute(
     { command: 'pwd', workdir: "/w'o rk", background: true },
     { sessionID: 's-1' },
@@ -285,12 +295,16 @@ test('ignores session events from other locations', async () => {
   assert.deepEqual(calls, [])
 })
 
-test('ignores locationless events for sessions outside this worktree', async () => {
+test('ignores locationless events for sessions unknown to this project', async () => {
   const calls = []
   const manager = makeManager({
     async deleteSandbox(sessionId, projectId) {
       calls.push({ method: 'deleteSandbox', sessionId, projectId })
       return true
+    },
+    hasSandbox(sessionId, projectId) {
+      calls.push({ method: 'hasSandbox', sessionId, projectId })
+      return false
     },
     hasSandboxForWorktree(sessionId, projectId, worktree) {
       calls.push({ method: 'hasSandboxForWorktree', sessionId, projectId, worktree })
@@ -308,18 +322,22 @@ test('ignores locationless events for sessions outside this worktree', async () 
     data: { sessionID: 'session-elsewhere' },
   })
 
+  // Deletes route on any known mapping; execution syncs require the worktree match.
   assert.deepEqual(calls, [
-    { method: 'hasSandboxForWorktree', sessionId: 'session-elsewhere', projectId: 'project-a', worktree: '/worktrees/a' },
+    { method: 'hasSandbox', sessionId: 'session-elsewhere', projectId: 'project-a' },
     { method: 'hasSandboxForWorktree', sessionId: 'session-elsewhere', projectId: 'project-a', worktree: '/worktrees/a' },
   ])
 })
 
-test('handles locationless events for sessions mapped to this worktree', async () => {
+test('handles a locationless delete for a legacy session without a per-session worktree', async () => {
   const calls = []
   const manager = makeManager({
-    hasSandboxForWorktree(sessionId, projectId, worktree) {
-      calls.push({ method: 'hasSandboxForWorktree', sessionId, projectId, worktree })
+    hasSandbox(sessionId, projectId) {
+      calls.push({ method: 'hasSandbox', sessionId, projectId })
       return true
+    },
+    hasSandboxForWorktree() {
+      throw new Error('legacy delete must not require a per-session worktree')
     },
     async deleteSandbox(sessionId, projectId) {
       calls.push({ method: 'deleteSandbox', sessionId, projectId })
@@ -330,12 +348,12 @@ test('handles locationless events for sessions mapped to this worktree', async (
 
   await handler({
     type: 'session.deleted',
-    data: { sessionID: 'session-a' },
+    data: { sessionID: 'legacy-session' },
   })
 
   assert.deepEqual(calls, [
-    { method: 'hasSandboxForWorktree', sessionId: 'session-a', projectId: 'project-a', worktree: '/worktrees/a' },
-    { method: 'deleteSandbox', sessionId: 'session-a', projectId: 'project-a' },
+    { method: 'hasSandbox', sessionId: 'legacy-session', projectId: 'project-a' },
+    { method: 'deleteSandbox', sessionId: 'legacy-session', projectId: 'project-a' },
   ])
 })
 
@@ -343,6 +361,9 @@ test('syncs a locationless execution event for a session in this worktree', asyn
   const calls = []
   const manager = makeManager({
     isSessionDeleting: () => false,
+    hasSandbox() {
+      throw new Error('execution syncs must not route on the broad mapping check')
+    },
     hasSandboxForWorktree(sessionId, projectId, worktree) {
       calls.push({ method: 'hasSandboxForWorktree', sessionId, projectId, worktree })
       return true
@@ -391,6 +412,9 @@ test('handles session events for its own location', async () => {
     async deleteSandbox(sessionId, projectId) {
       calls.push({ method: 'deleteSandbox', sessionId, projectId })
       return true
+    },
+    hasSandbox() {
+      throw new Error('unexpected hasSandbox call')
     },
     hasSandboxForWorktree() {
       throw new Error('unexpected hasSandboxForWorktree call')
@@ -591,7 +615,7 @@ test('a failing event handler does not stop later events', async (t) => {
     location: { directory: process.cwd() },
     data: { sessionID: id },
   }))
-  const cleanup = await plugin.setup(setupCtx({ events }).ctx)
+  const { cleanup } = await setupPlugin(t, { events })
   await cleanup()
 
   assert.deepEqual(seen, ['bad', 'good'])
@@ -618,8 +642,7 @@ test('shutdown aborts the stream and waits for in-flight handlers', async (t) =>
     location: { directory: process.cwd() },
     data: { sessionID: 'in-flight' },
   }]
-  const { ctx, subscriptions } = setupCtx({ events })
-  const cleanup = await plugin.setup(ctx)
+  const { subscriptions, cleanup } = await setupPlugin(t, { events })
 
   let finished = false
   const cleanupPromise = Promise.resolve(cleanup()).then(() => {
@@ -651,7 +674,7 @@ test('shutdown records pending syncs as failed when the drain deadline expires',
     DaytonaSessionManager.prototype.recordGitReturn = originalRecord
   })
 
-  const cleanup = await plugin.setup(setupCtx().ctx)
+  const { cleanup } = await setupPlugin(t)
   await cleanup()
 
   assert.deepEqual(recorded, [
@@ -697,4 +720,74 @@ test('the locationless fallback is scoped to the stored worktree', (t) => {
   assert.equal(manager.hasSandboxForWorktree('unknown', 'project-a', '/worktrees/b'), false)
   // The pre-existing global check is deliberately broader.
   assert.equal(manager.hasSandbox('session-a', 'project-a'), true)
+})
+
+test('a locationless delete routes while the initial sandbox creation is in flight', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'daytona-opencode-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const manager = new DaytonaSessionManager('', dir, REPO_PATH)
+  // TS-private, but a plain property at runtime: simulate getSandbox mid-create(),
+  // before updateSession has persisted the mapping.
+  manager.pendingCreations.set('creating-session', '/worktrees/a')
+
+  assert.equal(manager.hasSandboxForWorktree('creating-session', 'project-a', '/worktrees/a'), true)
+  assert.equal(manager.hasSandboxForWorktree('creating-session', 'project-a', '/worktrees/b'), false)
+  // The broad delete check also sees the in-flight creation, so a concurrent
+  // locationless session.deleted is not skipped.
+  assert.equal(manager.hasSandbox('creating-session', 'project-a'), true)
+
+  manager.pendingCreations.delete('creating-session')
+  assert.equal(manager.hasSandboxForWorktree('creating-session', 'project-a', '/worktrees/a'), false)
+})
+
+test('sandbox creation disables the auto-stop idle timer', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'daytona-opencode-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => {
+    throw new Error('network access is disabled in tests')
+  }
+  const created = []
+  const fakeSandbox = {
+    id: 'sandbox-new',
+    state: 'started',
+    async refreshData() {},
+    async delete() {},
+  }
+  const v0Descriptor = Object.getOwnPropertyDescriptor(Daytona.prototype, 'v0')
+  Object.defineProperty(Daytona.prototype, 'v0', {
+    configurable: true,
+    get() {
+      return {
+        create: async (params) => {
+          created.push(params)
+          return fakeSandbox
+        },
+      }
+    },
+  })
+  const originalAllocate = SessionGitManager.allocateAndReserveBranchNumber
+  SessionGitManager.allocateAndReserveBranchNumber = () => {
+    throw new Error('no git repo in the test worktree')
+  }
+  const originalEnsure = DaytonaSandboxGitManager.prototype.ensureDirectory
+  DaytonaSandboxGitManager.prototype.ensureDirectory = async () => {}
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    Object.defineProperty(Daytona.prototype, 'v0', v0Descriptor)
+    SessionGitManager.allocateAndReserveBranchNumber = originalAllocate
+    DaytonaSandboxGitManager.prototype.ensureDirectory = originalEnsure
+  })
+
+  const manager = new DaytonaSessionManager('test-key', dir, REPO_PATH)
+  const sandbox = await manager.getSandbox('session-new', 'project-a', join(dir, 'worktree'))
+
+  assert.equal(sandbox.id, 'sandbox-new')
+  assert.equal(created.length, 1)
+  // autoStopInterval: 0 keeps long-running background commands alive past the idle timer.
+  assert.equal(created[0].autoStopInterval, 0)
+  // The pending-creation marker is cleared once the mapping is persisted.
+  assert.equal(manager.hasSandboxForWorktree('session-new', 'project-a', join(dir, 'worktree')), true)
 })

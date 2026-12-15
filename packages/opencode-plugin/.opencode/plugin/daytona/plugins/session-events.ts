@@ -25,14 +25,17 @@ export function eventHandlers(
     // storage and git checkout and could migrate or create a sandbox for the wrong
     // session. Each location's own plugin instance handles its own events.
     //
-    // `location` is optional on the V2 event envelope. When it is absent, fall back to
-    // the session's stored worktree so an event for another worktree cannot sync into
-    // this checkout, and a delete for an unknown session cannot leak here and leave a
-    // sandbox running on the account.
+    // `location` is optional on the V2 event envelope. When it is absent, route by the
+    // session's own mapping: deletes may use any known mapping (a legacy record without
+    // a per-session worktree must still clean up its sandbox), while execution syncs
+    // write into a local checkout and require an explicit matching worktree, so an
+    // event for another worktree cannot sync into this one.
     const sessionId = event.data.sessionID
     const eventDirectory = event.location?.directory
     if (eventDirectory !== undefined) {
       if (eventDirectory !== worktree) return
+    } else if (event.type === EVENT_TYPE_SESSION_DELETED) {
+      if (!sessionManager.hasSandbox(sessionId, projectId)) return
     } else if (!sessionManager.hasSandboxForWorktree(sessionId, projectId, worktree)) {
       return
     }

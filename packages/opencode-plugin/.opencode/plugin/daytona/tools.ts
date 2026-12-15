@@ -74,6 +74,8 @@ export function createDaytonaTools(
     defineTool('glob', globTool(sessionManager, projectId, worktree)),
     defineTool('grep', grepTool(sessionManager, projectId, worktree)),
     defineTool('getPreviewURL', getPreviewURLTool(sessionManager, projectId, worktree)),
-    defineTool('gitSync', gitSyncTool(sessionManager, projectId, worktree)),
+    // gitSync pulls commits into the host repository, so it sits behind the same
+    // edit permission gate as the file-mutation tools.
+    defineTool('gitSync', gitSyncTool(sessionManager, projectId, worktree), editOptions),
   ]
 }
