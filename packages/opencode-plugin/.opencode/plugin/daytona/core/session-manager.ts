@@ -202,9 +202,18 @@ export class DaytonaSessionManager {
 
     // Otherwise, coalesce with or start a new sandbox creation. A locationless event
     // routed while create() is in flight awaits the same creation promise rather than
-    // starting a second sandbox for the session.
+    // starting a second sandbox for the session. The worktree must match: a session can
+    // move between linked worktrees, and a sandbox initialized against one checkout
+    // must not be handed to another.
     const pending = this.pendingCreations.get(sessionId)
-    if (pending) return pending.promise
+    if (pending) {
+      if (pending.worktree !== worktree) {
+        throw new Error(
+          `Session ${sessionId} has an in-flight sandbox creation for worktree ${pending.worktree}, not ${worktree}.`,
+        )
+      }
+      return pending.promise
+    }
     const creation = this.createSandbox(sessionId, projectId, worktree)
     this.pendingCreations.set(sessionId, { worktree, promise: creation })
     try {

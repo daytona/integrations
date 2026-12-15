@@ -839,13 +839,18 @@ test('concurrent getSandbox calls coalesce onto one sandbox creation', async (t)
 
   const manager = new DaytonaSessionManager('test-key', dir, REPO_PATH)
   const worktree = join(dir, 'worktree')
-  // Two concurrent calls (e.g. a tool call racing a locationless execution event).
+  // Concurrent calls while create() is in flight (e.g. a tool call racing a
+  // locationless execution event): same worktree coalesces, another worktree rejects.
   const first = manager.getSandbox('session-race', 'project-a', worktree)
   const second = manager.getSandbox('session-race', 'project-a', worktree)
+  const mismatched = manager.getSandbox('session-race', 'project-a', join(dir, 'other-worktree'))
 
   // While the first create() is in flight, the routing guards see the session.
   assert.equal(manager.hasSandbox('session-race', 'project-a'), true)
   assert.equal(manager.hasSandboxForWorktree('session-race', 'project-a', worktree), true)
+  assert.equal(manager.hasSandboxForWorktree('session-race', 'project-a', join(dir, 'other-worktree')), false)
+
+  await assert.rejects(mismatched, /in-flight sandbox creation for worktree/)
 
   releaseCreate()
   const [a, b] = await Promise.all([first, second])
