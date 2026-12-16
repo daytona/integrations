@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.0.0](https://github.com/daytona/integrations/compare/opencode-plugin-v1.0.2...opencode-plugin-v2.0.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **opencode-plugin:** migrate to OpenCode V2 plugins ([#158](https://github.com/daytona/integrations/issues/158))
+
+### Features
+
+* **opencode-plugin:** migrate to OpenCode V2 plugins ([#158](https://github.com/daytona/integrations/issues/158)) ([93f184a](https://github.com/daytona/integrations/commit/93f184aa88b353a0b758cf6847ea242a8dd81b23))
+
+
+### Bug Fixes
+
+* **opencode-plugin:** sandbox the built-in patch tool ([#160](https://github.com/daytona/integrations/issues/160)) ([fa8d02a](https://github.com/daytona/integrations/commit/fa8d02a36bd80259cf2cec508bc5916a53618b7a))
+
 ## [1.0.2](https://github.com/daytona/integrations/compare/opencode-plugin-v1.0.1...opencode-plugin-v1.0.2) (2026-11-26)
 
 
