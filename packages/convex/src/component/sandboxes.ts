@@ -134,15 +134,34 @@ export const purge = mutation({
   },
 });
 
+/**
+ * Optional sandbox fields copied off a Daytona payload.
+ *
+ * `v.optional(v.string())` accepts a missing field and rejects JSON `null`.
+ * `GET /sandbox/{id}` sends `null` for unset nullable columns — `snapshot` for
+ * an image-built sandbox, and `labels` — and `name` / `target` / `public`
+ * ride along on that same object. Accept null here so the mutation does not
+ * throw, then write a missing field so `get`/`list` stay non-null.
+ *
+ * `snapshot` does not change after creation, and `name` / `target` / `public`
+ * are not nullable columns, so a null leaves the stored value in place.
+ * `labels` can be removed; a null clears a map already stored.
+ */
+const nullableString = v.optional(v.union(v.string(), v.null()));
+const nullableBoolean = v.optional(v.union(v.boolean(), v.null()));
+const nullableLabels = v.optional(
+  v.union(v.record(v.string(), v.string()), v.null()),
+);
+
 export const upsertSandbox = internalMutation({
   args: {
     sandboxId: v.string(),
     state: v.string(),
-    name: v.optional(v.string()),
-    snapshot: v.optional(v.string()),
-    target: v.optional(v.string()),
-    public: v.optional(v.boolean()),
-    labels: v.optional(v.record(v.string(), v.string())),
+    name: nullableString,
+    snapshot: nullableString,
+    target: nullableString,
+    public: nullableBoolean,
+    labels: nullableLabels,
     userKey: v.optional(v.string()),
     lastError: v.optional(v.string()),
   },
@@ -153,22 +172,38 @@ export const upsertSandbox = internalMutation({
       .query("sandboxes")
       .withIndex("sandboxId", (q) => q.eq("sandboxId", args.sandboxId))
       .unique();
-    // Skip undefined fields so a partial update never clears known values.
+    // Omit undefined (partial update — the key stays off the patch) and null
+    // (unset API column). Null is not written into the table.
     const defined = Object.fromEntries(
-      Object.entries(args).filter(([, value]) => value !== undefined),
-    ) as typeof args;
+      Object.entries(args).filter(
+        ([, value]) => value !== undefined && value !== null,
+      ),
+    ) as {
+      [K in keyof typeof args]?: Exclude<(typeof args)[K], null>;
+    };
     if (existing) {
-      await ctx.db.patch(existing._id, {
+      const observed = {
         ...defined,
         // A state observed via the API counts as the newest known state, so a
         // late webhook event older than this observation can't overwrite it.
         ...(defined.state !== undefined ? { remoteUpdatedAt: now } : {}),
         updatedAt: now,
-      });
+      };
+      if (args.labels === null) {
+        // `labels: null` means the sandbox has no labels. Replace the row
+        // without the field so a map stored earlier is removed. A patch that
+        // simply omits `labels` would leave that map in place.
+        const { _id, _creationTime, labels: _labels, ...rest } = existing;
+        await ctx.db.replace(existing._id, { ...rest, ...observed });
+      } else {
+        await ctx.db.patch(existing._id, observed);
+      }
       return existing._id;
     }
     return await ctx.db.insert("sandboxes", {
       ...defined,
+      sandboxId: args.sandboxId,
+      state: args.state,
       createdAt: now,
       remoteUpdatedAt: now,
       updatedAt: now,

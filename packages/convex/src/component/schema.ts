@@ -12,9 +12,18 @@ export const sandboxFields = {
   name: v.optional(v.string()),
   /** Last observed Daytona sandbox state (e.g. "started", "stopped"). */
   state: v.string(),
+  /**
+   * Snapshot the sandbox was created from. Absent for an image-built sandbox.
+   * The API returns JSON null in that case; rows store a missing field, not
+   * null (see `upsertSandbox`).
+   */
   snapshot: v.optional(v.string()),
   target: v.optional(v.string()),
   public: v.optional(v.boolean()),
+  /**
+   * Absent when the sandbox has no labels. The API column is nullable, and a
+   * refresh that sees JSON null removes a map stored earlier.
+   */
   labels: v.optional(v.record(v.string(), v.string())),
   /**
    * Opaque owner/tenant key provided by the host app (components can't read
