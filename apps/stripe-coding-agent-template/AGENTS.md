@@ -23,16 +23,17 @@ working Daytona, OpenRouter, CopilotKit, and Vercel wiring that already exists.
   Do **not** switch to the default `openrouter(model)` / `model: 'openai:...'` string —
   those target the OpenAI *Responses* API (`/responses`), which OpenRouter does not
   implement. `.chat()` targets `/chat/completions`, which it does.
-- **Keep the credential bridges** in `route.ts`: `DAYTONA_API_KEY ?? DAYTONA_SANDBOX_API_KEY`
-  (and `_ORGANIZATION_ID`; the API URL bridge was removed because SDK 2.x targets Daytona
-  Cloud only), plus `OPENROUTER_*_API_KEY` discovery. They let the app run whether env came
+- **Keep the credential bridges** in `route.ts`: `DAYTONA_API_KEY || DAYTONA_SANDBOX_API_KEY`
+  (the organization id and API URL bridges were removed: the Daytona v2 API has no
+  organization id and targets Daytona Cloud only), plus `OPENROUTER_API_KEY || OPENROUTER_API_API_KEY`. They let the app run whether env came
   from `stripe projects env --pull` or raw keys.
 - **Keep tools and their renderers in sync.** Every `defineTool` in `route.ts` has a
   matching `useRenderTool` in `app/page.tsx`. Add or remove both together.
 - **Keep the route on the Node runtime** (`export const runtime = 'nodejs'`) — the
   Daytona SDK needs Node, not Edge — and keep `export const maxDuration` for Vercel.
 - **Keep the sandbox ephemeral and bound to `0.0.0.0`** guidance in the system prompt
-  so previews stay reachable through the Daytona proxy.
+  so previews stay reachable through the Daytona proxy (including Vite's
+  `allowedHosts: true`, without which Vite answers preview requests with a 403).
 - Do not commit secrets. `.env` / `.env.local` are gitignored; `.env.example` documents
   the variables.
 
