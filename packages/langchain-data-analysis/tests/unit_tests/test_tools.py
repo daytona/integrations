@@ -1,8 +1,8 @@
 import io
 import os
 from contextlib import redirect_stdout
-from typing import Iterator, Type
-from unittest.mock import MagicMock, patch
+from typing import Type
+from unittest.mock import MagicMock
 
 import pytest  # type: ignore
 from langchain_tests.unit_tests import ToolsUnitTests  # type: ignore
@@ -19,12 +19,8 @@ def _run_locally(code: str) -> str:
 
 class TestDaytonaDataAnalysisToolUnit(ToolsUnitTests):
     @pytest.fixture(autouse=True)
-    def mock_daytona_client(self) -> Iterator[MagicMock]:
-        with patch(
-            "langchain_daytona_data_analysis.tools.Daytona"
-        ) as mock_daytona:
-            mock_daytona.return_value.v0.create.return_value = MagicMock()
-            yield mock_daytona
+    def mock_daytona_client(self, daytona: MagicMock) -> MagicMock:
+        return daytona
 
     @property
     def tool_constructor(self) -> Type[DaytonaDataAnalysisTool]:
