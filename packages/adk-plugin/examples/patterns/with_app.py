@@ -24,7 +24,7 @@ async def main() -> None:
         env_vars={"EXAMPLE_VAR": "example_value"},
         labels={"env": "development", "example": "true"},
         auto_stop_interval=30,
-        auto_delete_interval=60,
+        max_lifetime_seconds=3600,
     )
 
     # Create agent with Daytona tools
