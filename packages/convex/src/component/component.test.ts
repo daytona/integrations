@@ -54,6 +54,33 @@ const startedSandbox = {
   toolboxProxyUrl: "https://proxy.daytona.test/toolbox",
 };
 
+/**
+ * `GET /sandbox/{id}` for a sandbox built from an image. Nullable columns come
+ * back as JSON null — `snapshot` has no value, and `labels` is nullable too.
+ */
+const imageSandbox = {
+  id: "sbx-image",
+  organizationId: "org-1",
+  name: "image-sandbox",
+  state: "stopped",
+  target: "us",
+  snapshot: null,
+  labels: null,
+  public: false,
+  errorReason: null,
+  networkAllowList: null,
+  domainAllowList: null,
+  daemonVersion: null,
+  runnerId: null,
+  linkedSandboxId: null,
+  gpuType: null,
+  buildInfo: {
+    dockerfileContent: "FROM python:3.12",
+    snapshotRef: null,
+  },
+  toolboxProxyUrl: "https://proxy.daytona.test/toolbox",
+};
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -77,6 +104,61 @@ describe("state bookkeeping (queries + internal mutations)", () => {
     // Partial update must not clear previously known fields.
     expect(sandbox?.snapshot).toBe("snap-a");
     expect(sandbox?.userKey).toBe("user-1");
+  });
+
+  test("upsertSandbox keeps snapshot on null and clears labels", async () => {
+    const t = initConvexTest();
+    await t.mutation(internal.sandboxes.upsertSandbox, {
+      sandboxId: "sbx-1",
+      state: "creating",
+      name: null,
+      snapshot: null,
+      target: null,
+      public: null,
+      labels: null,
+    });
+    let sandbox = await t.query(api.sandboxes.get, { sandboxId: "sbx-1" });
+    expect(sandbox?.state).toBe("creating");
+    expect(sandbox?.name).toBeUndefined();
+    expect(sandbox?.snapshot).toBeUndefined();
+    expect(sandbox?.target).toBeUndefined();
+    expect(sandbox?.public).toBeUndefined();
+    expect(sandbox?.labels).toBeUndefined();
+
+    await t.mutation(internal.sandboxes.upsertSandbox, {
+      sandboxId: "sbx-1",
+      state: "started",
+      name: "kept",
+      snapshot: "snap-a",
+      target: "eu",
+      public: true,
+      labels: { team: "a" },
+    });
+    // A partial update omits labels, so the stored map stays.
+    await t.mutation(internal.sandboxes.upsertSandbox, {
+      sandboxId: "sbx-1",
+      state: "stopping",
+    });
+    sandbox = await t.query(api.sandboxes.get, { sandboxId: "sbx-1" });
+    expect(sandbox?.labels).toEqual({ team: "a" });
+    expect(sandbox?.snapshot).toBe("snap-a");
+
+    await t.mutation(internal.sandboxes.upsertSandbox, {
+      sandboxId: "sbx-1",
+      state: "stopped",
+      name: null,
+      snapshot: null,
+      target: null,
+      public: null,
+      labels: null,
+    });
+    sandbox = await t.query(api.sandboxes.get, { sandboxId: "sbx-1" });
+    expect(sandbox?.state).toBe("stopped");
+    expect(sandbox?.name).toBe("kept");
+    expect(sandbox?.snapshot).toBe("snap-a");
+    expect(sandbox?.target).toBe("eu");
+    expect(sandbox?.public).toBe(true);
+    expect(sandbox?.labels).toBeUndefined();
   });
 
   test("list scopes by userKey", async () => {
@@ -205,6 +287,51 @@ describe("sandbox lifecycle actions", () => {
     });
   });
 
+  test("create records an image sandbox when the API returns null snapshot and labels", async () => {
+    const t = initConvexTest();
+    stubFetch([
+      {
+        method: "POST",
+        match: "/api/sandbox",
+        response: () =>
+          json({
+            id: "sbx-img",
+            state: "creating",
+            snapshot: null,
+            labels: null,
+            name: null,
+            target: null,
+            public: null,
+            errorReason: null,
+          }),
+      },
+      {
+        method: "GET",
+        match: "/api/sandbox/sbx-img",
+        response: () =>
+          json({
+            id: "sbx-img",
+            state: "started",
+            snapshot: null,
+            labels: null,
+          }),
+      },
+    ]);
+
+    const result = await t.action(api.sandboxes.create, {
+      config,
+      image: "python:3.12",
+    });
+    expect(result).toEqual({ sandboxId: "sbx-img", state: "started" });
+    const sandbox = await t.query(api.sandboxes.get, { sandboxId: "sbx-img" });
+    expect(sandbox?.state).toBe("started");
+    expect(sandbox?.snapshot).toBeUndefined();
+    expect(sandbox?.labels).toBeUndefined();
+    expect(sandbox?.name).toBeUndefined();
+    expect(sandbox?.target).toBeUndefined();
+    expect(sandbox?.public).toBeUndefined();
+  });
+
   test("create mounts the requested volumes", async () => {
     const t = initConvexTest();
     const { calls } = stubFetch([
@@ -277,6 +404,73 @@ describe("sandbox lifecycle actions", () => {
     expect(result).toBeNull();
     const sandbox = await t.query(api.sandboxes.get, { sandboxId: "sbx-gone" });
     expect(sandbox?.state).toBe("destroyed");
+  });
+
+  test("refresh records an image-built sandbox whose snapshot and labels are null", async () => {
+    const t = initConvexTest();
+    await t.mutation(internal.sandboxes.upsertSandbox, {
+      sandboxId: "sbx-image",
+      state: "started",
+    });
+    stubFetch([
+      {
+        method: "GET",
+        match: "/api/sandbox/sbx-image",
+        response: () => json(imageSandbox),
+      },
+    ]);
+
+    const result = await t.action(api.sandboxes.refresh, {
+      config,
+      sandboxId: "sbx-image",
+    });
+    expect(result).toEqual({ sandboxId: "sbx-image", state: "stopped" });
+    const sandbox = await t.query(api.sandboxes.get, { sandboxId: "sbx-image" });
+    expect(sandbox?.state).toBe("stopped");
+    expect(sandbox?.name).toBe("image-sandbox");
+    expect(sandbox?.target).toBe("us");
+    expect(sandbox?.public).toBe(false);
+    expect(sandbox?.snapshot).toBeUndefined();
+    expect(sandbox?.labels).toBeUndefined();
+  });
+
+  test("refresh keeps a stored snapshot and clears labels when the API sends null", async () => {
+    const t = initConvexTest();
+    await t.mutation(internal.sandboxes.upsertSandbox, {
+      sandboxId: "sbx-kept",
+      state: "started",
+      name: "kept",
+      snapshot: "snap-a",
+      target: "eu",
+      public: true,
+      labels: { team: "a" },
+    });
+    stubFetch([
+      {
+        method: "GET",
+        match: "/api/sandbox/sbx-kept",
+        response: () =>
+          json({
+            id: "sbx-kept",
+            state: "stopped",
+            name: null,
+            snapshot: null,
+            target: null,
+            public: null,
+            labels: null,
+            errorReason: null,
+          }),
+      },
+    ]);
+
+    await t.action(api.sandboxes.refresh, { config, sandboxId: "sbx-kept" });
+    const sandbox = await t.query(api.sandboxes.get, { sandboxId: "sbx-kept" });
+    expect(sandbox?.state).toBe("stopped");
+    expect(sandbox?.name).toBe("kept");
+    expect(sandbox?.snapshot).toBe("snap-a");
+    expect(sandbox?.target).toBe("eu");
+    expect(sandbox?.public).toBe(true);
+    expect(sandbox?.labels).toBeUndefined();
   });
 
   test("stop treats an already-deleted sandbox (404) as destroyed", async () => {

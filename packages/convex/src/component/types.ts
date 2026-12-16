@@ -57,16 +57,26 @@ export type SandboxState =
   | "error"
   | "unknown";
 
+/**
+ * `GET /sandbox/{id}` body. Daytona serializes unset nullable columns as JSON
+ * `null` (not a missing field): `snapshot` is null for a sandbox built from an
+ * image, and `labels` is a nullable column the same way. `name`, `target`, and
+ * `public` are copied into the component table on the same path, so a null
+ * there is typed too — Convex `v.optional` rejects null.
+ */
 export interface ApiSandbox {
   id: string;
-  name?: string;
+  name?: string | null;
   state: SandboxState;
-  target?: string;
-  snapshot?: string;
-  labels?: Record<string, string>;
-  public?: boolean;
+  target?: string | null;
+  /** Null when the sandbox was built from an image rather than a snapshot. */
+  snapshot?: string | null;
+  /** Null when the sandbox has no labels. */
+  labels?: Record<string, string> | null;
+  public?: boolean | null;
   toolboxProxyUrl?: string;
-  errorReason?: string;
+  /** Nullable column; present as null when the sandbox has no error. */
+  errorReason?: string | null;
   [k: string]: unknown;
 }
 
