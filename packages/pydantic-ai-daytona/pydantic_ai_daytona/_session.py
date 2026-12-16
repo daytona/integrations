@@ -1,27 +1,34 @@
-"""Daytona sandbox lifecycle and file access; commands use independent file-backed sessions."""
+"""Daytona sandbox lifecycle and file access; commands run as independent file-backed processes."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import posixpath
 from collections.abc import Mapping
 from types import TracebackType
+from typing import Any
 
 from daytona import (
     AsyncDaytona,
     DaytonaConfig,
-)
-from daytona.v0 import (
-    AsyncSandbox,
-    CreateSandboxFromImageParams,
-    CreateSandboxFromSnapshotParams,
+    DaytonaConflictError,
     DaytonaError,
-    SandboxState,
+    DaytonaTimeoutError,
+)
+from daytona.v2 import (
+    DISABLED,
+    AsyncSandbox,
+    LifecycleAction,
+    LifecyclePolicyOptions,
+    NetworkPolicyInput,
+    SandboxTerminalStateError,
 )
 from typing_extensions import Self
 
 from ._asyncio import run_to_completion
+from ._errors import GONE_STATES
 from ._errors import DaytonaSandboxAuthError as DaytonaSandboxAuthError
 from ._errors import DaytonaSandboxError, DaytonaSandboxTerminalError, map_error, operation_error
 from ._execution import CapturedCommand
@@ -31,6 +38,40 @@ from ._tool_output import DEFAULT_MAX_BYTES
 logger = logging.getLogger(__name__)
 
 DEFAULT_SANDBOX_CREATE_TIMEOUT = 120.0
+DEFAULT_LIFETIME_SECONDS = 24 * 60 * 60
+"""Server-side lifetime of an owned sandbox. Owned sandboxes are deleted when their session
+ends, so this only bounds one that outlives a crashed process while still in use; v2 would
+otherwise delete a non-persistent sandbox 300 seconds after creation, mid-run."""
+DEFAULT_AUTO_STOP_INTERVAL = 15
+"""Idle minutes before an owned sandbox is deleted (or stopped, when persistent): the v0
+platform's auto-stop default, kept as the server-side backstop for orphaned sandboxes."""
+_HOUSEKEEPING_TIMEOUT = 30
+_CONFLICT_SETTLE_SECONDS = 15
+
+
+def network_policy(
+    block_all: bool | None, cidr_list: str | None, domain_list: str | None
+) -> NetworkPolicyInput | None:
+    """The v2 egress policy for the v0-style options, or None to leave egress open."""
+    cidrs = _split_list(cidr_list)
+    domains = _split_list(domain_list)
+    if not cidrs and not domains:
+        return {"block_all": True} if block_all else None
+    if block_all is False:
+        raise ValueError(
+            "network_allow_list and domain_allow_list restrict egress to the listed "
+            "destinations, so they cannot be combined with network_block_all=False."
+        )
+    policy: NetworkPolicyInput = {"block_all": True}
+    if cidrs:
+        policy["allow_cidrs"] = cidrs
+    if domains:
+        policy["allow_domains"] = domains
+    return policy
+
+
+def _split_list(value: str | None) -> list[str]:
+    return [item.strip() for item in (value or "").split(",") if item.strip()]
 
 
 class DaytonaSandboxSession:
@@ -57,9 +98,9 @@ class DaytonaSandboxSession:
         network_allow_list: str | None = None,
         domain_allow_list: str | None = None,
         auto_stop_interval: int | None = None,
-        auto_delete_interval: int | None = None,
+        lifetime_seconds: int | None = None,
         api_key: str | None = None,
-        target: str | None = None,
+        region: str | None = None,
         create_timeout: float = DEFAULT_SANDBOX_CREATE_TIMEOUT,
     ) -> None:
         if snapshot is not None and image is not None:
@@ -72,13 +113,13 @@ class DaytonaSandboxSession:
         self._labels = dict(labels) if labels is not None else None
         self._os_user = os_user
         self._ephemeral = ephemeral
-        self._network_block_all = network_block_all
-        self._network_allow_list = network_allow_list
-        self._domain_allow_list = domain_allow_list
+        self._network_policy = network_policy(
+            network_block_all, network_allow_list, domain_allow_list
+        )
         self._auto_stop_interval = auto_stop_interval
-        self._auto_delete_interval = auto_delete_interval
+        self._lifetime_seconds = lifetime_seconds
         self._api_key = api_key
-        self._target = target
+        self._region = region
         self._create_timeout = create_timeout
         self._daytona: AsyncDaytona | None = None
         self._sandbox: AsyncSandbox | None = None
@@ -102,37 +143,22 @@ class DaytonaSandboxSession:
         sandbox: AsyncSandbox | None = None
         try:
             if self._attach_id is not None:
-                sandbox = await daytona.v0.get(self._attach_id)
-                if sandbox.state in (SandboxState.DESTROYING, SandboxState.DESTROYED):
-                    raise DaytonaSandboxTerminalError("The sandbox is gone (it was deleted).")
-                if sandbox.state in (
-                    SandboxState.STOPPED,
-                    SandboxState.ARCHIVED,
-                    SandboxState.PAUSED,
-                ):
-                    await sandbox.start(timeout=self._create_timeout)
-                elif sandbox.state != SandboxState.STARTED:
-                    await sandbox.wait_for_sandbox_start(timeout=self._create_timeout)
+                sandbox = await daytona.v2.get(self._attach_id)
+                await self._resume(sandbox)
                 self._owned = False
             else:
 
                 async def create() -> None:
                     nonlocal sandbox
-                    sandbox = await daytona.v0.create(
-                        self._create_params(), timeout=self._create_timeout
-                    )
+                    sandbox = await self._create(daytona)
                     self._owned = True
+                    if sandbox.state != "started":
+                        await sandbox.wait(until="started", timeout=self._create_timeout)
 
                 await run_to_completion(create())
             assert sandbox is not None
-            try:
-                probe = await sandbox.process.exec("command -v bash", timeout=30)
-            except DaytonaError:
-                # Discovery is optional: a failed probe keeps the portable shell default.
-                self._shell = "/bin/sh"
-            else:
-                self._shell = (probe.result.strip() or "/bin/sh") if not probe.exit_code else "/bin/sh"
-            self._exec_base = self._workdir or await sandbox.get_work_dir()
+            self._shell = await self._detect_shell(sandbox)
+            self._exec_base = await self._resolve_workdir(sandbox)
         except DaytonaError as e:
             await run_to_completion(self._close(daytona, sandbox))
             raise self._map_error(e, "opening the sandbox session") from e
@@ -142,6 +168,127 @@ class DaytonaSandboxSession:
         self._daytona = daytona
         self._sandbox = sandbox
         return self
+
+    async def _resume(self, sandbox: AsyncSandbox) -> None:
+        """Bring an attached sandbox to `started`, keeping a paused sandbox's memory."""
+        if sandbox.state in ("stopping", "pausing"):
+            # The wait leaves the state it observed on the handle; a fresh read can still lag
+            # behind it (a just-paused sandbox reads `pausing` for a moment, verified live).
+            await sandbox.wait(until=["stopped", "paused", "started"], timeout=self._create_timeout)
+        state = sandbox.state
+        if state in GONE_STATES:
+            raise DaytonaSandboxTerminalError("The sandbox is gone (it was deleted).")
+        if state == "error":
+            raise DaytonaSandboxTerminalError(
+                f"The sandbox failed and cannot be started: {sandbox.error or 'no reason given'}"
+            )
+        if state in ("stopped", "paused"):
+            restart = sandbox.start if state == "stopped" else sandbox.resume
+            try:
+                await restart(timeout=self._create_timeout)
+            except DaytonaConflictError as conflict:
+                if isinstance(conflict, SandboxTerminalStateError):
+                    raise
+                # The read can lag behind a start or resume someone else just made, and the
+                # API refuses to start a sandbox that is no longer stopped (or resume one no
+                # longer paused). Accept the sandbox if it comes up; if it does not come up in
+                # time the refusal stands, and a sandbox found gone or failed meanwhile is
+                # reported as such.
+                try:
+                    await sandbox.wait(until="started", timeout=_CONFLICT_SETTLE_SECONDS)
+                except DaytonaTimeoutError:
+                    raise conflict from None
+        elif state != "started":
+            await sandbox.wait(until="started", timeout=self._create_timeout)
+
+    async def _create(self, daytona: AsyncDaytona) -> AsyncSandbox:
+        source = self._snapshot
+        if self._image is not None:
+            # v2 creates only from registered images; importing a registry reference is
+            # idempotent (the same reference resolves to the same image id).
+            pulled = await daytona.v2.images.pull(self._image, timeout=self._create_timeout)
+            source = pulled.id
+        try:
+            return await daytona.v2.create(source, **self._create_kwargs())
+        except SandboxTerminalStateError as error:
+            # The create was accepted but the sandbox failed; remove it rather than leak it.
+            # (SDK releases before 2.14 do not carry the id on the error.)
+            sandbox_id = getattr(error, "sandbox_id", None)
+            if sandbox_id:
+                await self._delete_by_id_quietly(daytona, sandbox_id)
+            raise
+
+    def _create_kwargs(self) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "env": self._env,
+            "labels": self._labels,
+            "user": self._os_user,
+            "persistent": self._persistent,
+            "lifecycle_policy": self._lifecycle_policy(),
+            "region": self._region,
+            "wait_seconds": max(1, math.ceil(self._create_timeout)),
+        }
+        if self._network_policy is not None:
+            kwargs["network_policy"] = self._network_policy
+        return kwargs
+
+    @property
+    def _persistent(self) -> bool:
+        return self._ephemeral is False
+
+    def _lifecycle_policy(self) -> LifecyclePolicyOptions:
+        # A non-persistent sandbox can only be deleted; a persistent one is stopped instead,
+        # keeping its disk until it is deleted explicitly.
+        action: LifecycleAction = "stop" if self._persistent else "delete"
+        lifetime = self._lifetime_seconds or DEFAULT_LIFETIME_SECONDS
+        policy: LifecyclePolicyOptions = {"timeout_seconds": lifetime, "on_timeout": action}
+        minutes = (
+            DEFAULT_AUTO_STOP_INTERVAL
+            if self._auto_stop_interval is None
+            else self._auto_stop_interval
+        )
+        if minutes > 0:
+            policy["idle_expiry_seconds"] = minutes * 60
+            policy["on_idle_timeout"] = action
+        else:
+            # Also opts out of an idle timeout inherited from the project's defaults.
+            policy["idle_expiry_seconds"] = DISABLED
+        return policy
+
+    async def _detect_shell(self, sandbox: AsyncSandbox) -> str:
+        try:
+            probe = await sandbox.exec(
+                "command -v bash",
+                timeout=_HOUSEKEEPING_TIMEOUT,
+                execution_timeout=_HOUSEKEEPING_TIMEOUT,
+            )
+        except DaytonaError:
+            # Discovery is optional: a failed probe keeps the portable shell default.
+            return "/bin/sh"
+        if probe.exit_code != 0:
+            return "/bin/sh"
+        return probe.stdout.strip() or "/bin/sh"
+
+    async def _resolve_workdir(self, sandbox: AsyncSandbox) -> str:
+        # v2 file-system calls take absolute paths only, so a relative `workdir` is anchored
+        # at the sandbox default directory, where a plain command starts.
+        if self._workdir is not None and posixpath.isabs(self._workdir):
+            return self._workdir
+        default = await self._default_workdir(sandbox)
+        if self._workdir is None:
+            return default
+        return posixpath.normpath(posixpath.join(default, self._workdir))
+
+    @staticmethod
+    async def _default_workdir(sandbox: AsyncSandbox) -> str:
+        # v2 has no work-dir lookup: the directory a plain command starts in is the default.
+        result = await sandbox.exec(
+            "pwd", timeout=_HOUSEKEEPING_TIMEOUT, execution_timeout=_HOUSEKEEPING_TIMEOUT
+        )
+        workdir = result.stdout.strip()
+        if result.exit_code != 0 or not posixpath.isabs(workdir):
+            raise DaytonaSandboxError("Could not resolve the sandbox working directory.")
+        return workdir
 
     async def _close(self, daytona: AsyncDaytona, sandbox: AsyncSandbox | None) -> None:
         try:
@@ -173,40 +320,18 @@ class DaytonaSandboxSession:
     @staticmethod
     async def _delete_quietly(sandbox: AsyncSandbox) -> None:
         try:
-            await sandbox.delete(wait=True, timeout=60)
+            await sandbox.delete(timeout=60)
         except DaytonaError as error:
             # Reported, not raised: teardown runs after the agent's work is done, and failing
             # the run here would discard its result. The id lets the user delete it manually.
             logger.warning("Could not delete Daytona sandbox %s: %s", sandbox.id, error)
 
-    def _create_params(self) -> CreateSandboxFromSnapshotParams | CreateSandboxFromImageParams:
-        if self._image is not None:
-            return CreateSandboxFromImageParams(
-                image=self._image,
-                env_vars=self._env,
-                labels=self._labels,
-                os_user=self._os_user,
-                ephemeral=self._ephemeral,
-                network_block_all=self._network_block_all,
-                network_allow_list=self._network_allow_list,
-                domain_allow_list=self._domain_allow_list,
-                auto_stop_interval=self._auto_stop_interval,
-                auto_delete_interval=self._auto_delete_interval,
-                target=self._target,
-            )
-        return CreateSandboxFromSnapshotParams(
-            snapshot=self._snapshot,
-            env_vars=self._env,
-            labels=self._labels,
-            os_user=self._os_user,
-            ephemeral=self._ephemeral,
-            network_block_all=self._network_block_all,
-            network_allow_list=self._network_allow_list,
-            domain_allow_list=self._domain_allow_list,
-            auto_stop_interval=self._auto_stop_interval,
-            auto_delete_interval=self._auto_delete_interval,
-            target=self._target,
-        )
+    @staticmethod
+    async def _delete_by_id_quietly(daytona: AsyncDaytona, sandbox_id: str) -> None:
+        try:
+            await daytona.v2.delete(sandbox_id, timeout=60)
+        except DaytonaError as error:
+            logger.warning("Could not delete Daytona sandbox %s: %s", sandbox_id, error)
 
     def _require_sandbox(self) -> AsyncSandbox:
         if self._sandbox is None:
@@ -216,12 +341,18 @@ class DaytonaSandboxSession:
         return self._sandbox
 
     def _resolve(self, path: str) -> str:
-        # File-system calls resolve relative paths against the sandbox's default working
-        # directory server-side; when the session pins a different `workdir`, anchor them
-        # there instead so file tools and `run_command` agree on what `.` means.
-        if self._workdir is not None and not posixpath.isabs(path):
-            return posixpath.normpath(posixpath.join(self._workdir, path))
-        return path
+        # v2 file-system calls take absolute paths only; anchor relative ones where
+        # `run_command` starts, so file tools and commands agree on what `.` means.
+        if posixpath.isabs(path):
+            return path
+        base = self._exec_base
+        if base is None and self._workdir is not None and posixpath.isabs(self._workdir):
+            base = self._workdir
+        if base is None:
+            raise DaytonaSandboxError(
+                "The session is not open. Enter it with `async with session:` first."
+            )
+        return posixpath.normpath(posixpath.join(base, path))
 
     _map_error = staticmethod(map_error)
 
@@ -242,7 +373,7 @@ class DaytonaSandboxSession:
         sandbox = self._require_sandbox()
         resolved = self._resolve(path)
         try:
-            info = await sandbox.fs.get_file_info(resolved)
+            info = await sandbox.fs.stat(resolved)
         except DaytonaError as e:
             raise await operation_error(sandbox, e, f"inspecting {path!r}") from e
         if info.is_dir:
@@ -253,19 +384,16 @@ class DaytonaSandboxSession:
         sandbox = self._require_sandbox()
         resolved = self._resolve(path)
         try:
-            data = await sandbox.fs.download_file(resolved)
+            return await sandbox.fs.read_bytes(resolved)
         except DaytonaError as e:
             raise await operation_error(sandbox, e, f"reading {path!r}") from e
-        if data is None:
-            raise DaytonaSandboxError(f"Reading {path!r} returned no data.")
-        return data
 
     async def write_bytes(self, path: str, data: bytes) -> None:
         """Write bytes to a file (parent directories are created by Daytona)."""
         sandbox = self._require_sandbox()
         resolved = self._resolve(path)
         try:
-            await sandbox.fs.upload_file(data, resolved)
+            await sandbox.fs.write_bytes(resolved, data)
         except DaytonaError as e:
             raise await operation_error(sandbox, e, f"writing {path!r}") from e
 
@@ -274,7 +402,7 @@ class DaytonaSandboxSession:
         sandbox = self._require_sandbox()
         resolved = self._resolve(path)
         try:
-            infos = await sandbox.fs.list_files(resolved)
+            listing = await sandbox.fs.list(resolved)
         except DaytonaError as e:
             raise await operation_error(sandbox, e, f"listing {path!r}") from e
-        return sorted((info.name, info.is_dir) for info in infos)
+        return sorted((info.name, info.is_dir) for info in listing.items)

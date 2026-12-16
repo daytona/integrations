@@ -7,18 +7,14 @@ import shlex
 import statistics
 import time
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
 
 import pytest
 import pytest_asyncio
-from daytona import (
-    AsyncDaytona,
-)
-from daytona.v0 import (
-    AsyncSandbox,
-    CreateSandboxFromImageParams,
-    CreateSandboxFromSnapshotParams,
-)
+from daytona import AsyncDaytona
+from daytona.v2 import AsyncSandbox
 
 from pydantic_ai_daytona import (
     DaytonaSandbox,
@@ -51,6 +47,19 @@ async def session(backend: AsyncDaytona) -> AsyncGenerator[DaytonaSandboxSession
 
 async def test_session_exposes_sandbox_id(session: DaytonaSandboxSession) -> None:
     assert session.sandbox_id
+
+
+async def test_owned_sandbox_has_an_explicit_lifetime(
+    backend: AsyncDaytona, session: DaytonaSandboxSession
+) -> None:
+    # Without one, v2 deletes a non-persistent sandbox 300 seconds after creation.
+    assert session.sandbox_id is not None
+    sandbox = await backend.v2.get(session.sandbox_id)
+    policy = sandbox.lifecycle_policy
+    assert policy is not None
+    assert (policy.timeout_seconds, policy.on_timeout) == (86400, "delete")
+    assert (policy.idle_expiry_seconds, policy.on_idle_timeout) == (900, "delete")
+    assert sandbox.persistent is False
 
 
 async def test_exec_captures_output_and_exit_code(session: DaytonaSandboxSession) -> None:
@@ -128,15 +137,49 @@ async def test_attach_by_sandbox_id_reuses_sandbox_and_leaves_it_running(
     assert "alive" in still_alive.stdout
 
 
-async def test_attach_starts_a_stopped_sandbox(backend: AsyncDaytona) -> None:
-    sandbox = await backend.v0.create(CreateSandboxFromSnapshotParams(labels=LABELS), timeout=120)
+@asynccontextmanager
+async def persistent_sandbox(backend: AsyncDaytona) -> AsyncIterator[AsyncSandbox]:
+    """A sandbox managed outside the capability, the way an attach user would create it."""
+    sandbox = await backend.v2.create(
+        labels=LABELS,
+        persistent=True,
+        lifecycle_policy={"timeout_seconds": 3600, "on_timeout": "stop"},
+        wait_seconds=120,
+    )
     try:
-        await sandbox.stop()
-        async with DaytonaSandboxSession(sandbox_id=sandbox.id) as attached:
-            result = await attached.exec("echo restarted", timeout=30)
-            assert "restarted" in result.stdout
+        yield sandbox
     finally:
-        await sandbox.delete(wait=True)
+        await sandbox.delete(timeout=60)
+
+
+async def assert_left_running(sandbox: AsyncSandbox) -> None:
+    """Attached sandboxes are never stopped or deleted by the session."""
+    # A plain read right after a start or resume can lag behind it (it reported `starting`
+    # after a resume whose sandbox already ran commands), so wait for the state instead: the
+    # wait polls past a lagging read and raises if the sandbox was deleted.
+    await sandbox.wait(until="started", timeout=60)
+    assert sandbox.state == "started"
+
+
+async def test_attach_starts_a_stopped_sandbox(backend: AsyncDaytona) -> None:
+    async with persistent_sandbox(backend) as sandbox:
+        await sandbox.exec("echo kept > /root/disk.txt", timeout=30)
+        await sandbox.stop(timeout=120)
+        async with DaytonaSandboxSession(sandbox_id=sandbox.id) as attached:
+            result = await attached.exec("cat /root/disk.txt", timeout=30)
+            assert result.stdout == "kept\n"
+        await assert_left_running(sandbox)
+
+
+async def test_attach_resumes_a_paused_sandbox_with_its_memory(backend: AsyncDaytona) -> None:
+    async with persistent_sandbox(backend) as sandbox:
+        # /dev/shm is memory: it survives pause/resume but not stop/start.
+        await sandbox.exec("echo in-memory > /dev/shm/pai.txt", timeout=30)
+        await sandbox.pause(timeout=120)
+        async with DaytonaSandboxSession(sandbox_id=sandbox.id) as attached:
+            result = await attached.exec("cat /dev/shm/pai.txt", timeout=30)
+            assert result.stdout == "in-memory\n"
+        await assert_left_running(sandbox)
 
 
 async def test_file_roundtrip(session: DaytonaSandboxSession) -> None:
@@ -169,9 +212,9 @@ async def test_toolset_end_to_end_with_injected_session(session: DaytonaSandboxS
         network_allow_list=None,
         domain_allow_list=None,
         auto_stop_interval=None,
-        auto_delete_interval=None,
+        lifetime_seconds=None,
         api_key=None,
-        target=None,
+        region=None,
         default_command_timeout=60.0,
         max_command_timeout=300,
         max_output_bytes=50 * 1024,
@@ -234,22 +277,17 @@ async def test_cancelled_creation_leaves_no_orphan(
     labels = {**LABELS, "case": f"cancel-{uuid.uuid4().hex}"}
     create_started = asyncio.Event()
     created: list[str] = []
-    # SDK 2.x: sessions create through the `.v0` client, so patch its class.
-    v0_class = type(backend.v0)
-    original_create = v0_class.create
+    # Sessions create through the `.v2` client, so patch its class.
+    v2_class = type(backend.v2)
+    original_create = v2_class.create
 
-    async def create(
-        client: object,
-        params: CreateSandboxFromSnapshotParams | CreateSandboxFromImageParams,
-        *,
-        timeout: float,
-    ) -> AsyncSandbox:
+    async def create(client: object, *args: Any, **kwargs: Any) -> AsyncSandbox:
         create_started.set()
-        sandbox = await original_create(client, params, timeout=timeout)
+        sandbox = await original_create(client, *args, **kwargs)
         created.append(sandbox.id)
         return sandbox
 
-    monkeypatch.setattr(v0_class, "create", create)
+    monkeypatch.setattr(v2_class, "create", create)
     entering = asyncio.create_task(DaytonaSandboxSession(labels=labels).__aenter__())
     await asyncio.wait_for(create_started.wait(), timeout=30)
     assert not entering.done(), "Creation finished before cancellation could exercise it"
@@ -266,8 +304,8 @@ async def test_cancelled_creation_leaves_no_orphan(
 async def test_out_of_band_deletion_is_terminal(backend: AsyncDaytona) -> None:
     async with DaytonaSandboxSession(labels=LABELS) as session:
         assert session.sandbox_id is not None
-        sandbox = await backend.v0.get(session.sandbox_id)
-        await sandbox.delete(wait=True)
+        sandbox = await backend.v2.get(session.sandbox_id)
+        await sandbox.delete(timeout=60)
         with pytest.raises(DaytonaSandboxTerminalError):
             await session.exec("echo cannot-run", timeout=5)
 
@@ -280,6 +318,24 @@ async def test_workdir_anchors_commands_and_files(session: DaytonaSandboxSession
         result = await attached.exec("pwd; cat anchored.txt", timeout=30)
         assert result.stdout == f"{directory}\nanchored\n"
         assert await attached.read_bytes("anchored.txt") == b"anchored\n"
+
+
+async def test_registry_image_with_restricted_egress(backend: AsyncDaytona) -> None:
+    async with DaytonaSandboxSession(
+        image="python:3.12-slim", domain_allow_list="pypi.org", labels=LABELS
+    ) as session:
+        result = await session.exec(
+            "python3 --version; "
+            "python3 -c \"import urllib.request as u; print(u.urlopen('https://pypi.org/simple/', "
+            'timeout=10).status)"; '
+            "python3 -c \"import urllib.request as u; u.urlopen('https://example.com', timeout=5)\" "
+            ">/dev/null 2>&1 && echo open || echo blocked",
+            timeout=60,
+        )
+        assert result.exit_code == 0, result
+        lines = result.stdout.splitlines()
+        assert lines[0].startswith("Python 3.12")
+        assert lines[1:] == ["200", "blocked"]
 
 
 async def test_command_latency(session: DaytonaSandboxSession) -> None:

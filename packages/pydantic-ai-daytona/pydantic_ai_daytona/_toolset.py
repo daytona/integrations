@@ -49,9 +49,9 @@ class DaytonaSandboxToolset(FunctionToolset[AgentDepsT]):
         network_allow_list: str | None,
         domain_allow_list: str | None,
         auto_stop_interval: int | None,
-        auto_delete_interval: int | None,
+        lifetime_seconds: int | None,
         api_key: str | None,
-        target: str | None,
+        region: str | None,
         default_command_timeout: float,
         max_command_timeout: int,
         max_output_bytes: int,
@@ -73,9 +73,9 @@ class DaytonaSandboxToolset(FunctionToolset[AgentDepsT]):
         self._network_allow_list = network_allow_list
         self._domain_allow_list = domain_allow_list
         self._auto_stop_interval = auto_stop_interval
-        self._auto_delete_interval = auto_delete_interval
+        self._lifetime_seconds = lifetime_seconds
         self._api_key = api_key
-        self._target = target
+        self._region = region
         self._default_command_timeout = default_command_timeout
         self._max_command_timeout = max_command_timeout
         self._max_output_bytes = max_output_bytes
@@ -107,9 +107,9 @@ class DaytonaSandboxToolset(FunctionToolset[AgentDepsT]):
             network_allow_list=self._network_allow_list,
             domain_allow_list=self._domain_allow_list,
             auto_stop_interval=self._auto_stop_interval,
-            auto_delete_interval=self._auto_delete_interval,
+            lifetime_seconds=self._lifetime_seconds,
             api_key=self._api_key,
-            target=self._target,
+            region=self._region,
             default_command_timeout=self._default_command_timeout,
             max_command_timeout=self._max_command_timeout,
             max_output_bytes=self._max_output_bytes,
@@ -143,9 +143,9 @@ class DaytonaSandboxToolset(FunctionToolset[AgentDepsT]):
             network_allow_list=self._network_allow_list,
             domain_allow_list=self._domain_allow_list,
             auto_stop_interval=self._auto_stop_interval,
-            auto_delete_interval=self._auto_delete_interval,
+            lifetime_seconds=self._lifetime_seconds,
             api_key=self._api_key,
-            target=self._target,
+            region=self._region,
         )
         await session.__aenter__()
         self._session = session
