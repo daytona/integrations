@@ -112,7 +112,7 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
   const { tools, hooks, subscriptions, cleanup } = await setupPlugin(t)
 
   assert.deepEqual(tools.map((tool) => tool.name), [
-    'shell', 'read', 'write', 'edit', 'multiedit', 'ls', 'glob', 'grep', 'getPreviewURL', 'gitSync',
+    'shell', 'read', 'write', 'edit', 'multiedit', 'patch', 'ls', 'glob', 'grep', 'getPreviewURL', 'gitSync',
   ])
   // Code Mode is on by default and only exposes tools with codemode: false.
   assert.deepEqual(
@@ -123,6 +123,7 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
       ['write', { codemode: false, permission: 'edit' }],
       ['edit', { codemode: false, permission: 'edit' }],
       ['multiedit', { codemode: false, permission: 'edit' }],
+      ['patch', { codemode: false, permission: 'edit' }],
       ['ls', { codemode: false }],
       ['glob', { codemode: false }],
       ['grep', { codemode: false }],

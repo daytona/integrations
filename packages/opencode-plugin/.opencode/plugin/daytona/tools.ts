@@ -13,6 +13,7 @@ import { readTool } from './tools/read'
 import { writeTool } from './tools/write'
 import { editTool } from './tools/edit'
 import { multieditTool } from './tools/multiedit'
+import { patchTool } from './tools/patch'
 import { lsTool } from './tools/ls'
 import { globTool } from './tools/glob'
 import { grepTool } from './tools/grep'
@@ -70,6 +71,9 @@ export function createDaytonaTools(
     defineTool('write', writeTool(sessionManager, projectId, worktree), editOptions),
     defineTool('edit', editTool(sessionManager, projectId, worktree), editOptions),
     defineTool('multiedit', multieditTool(sessionManager, projectId, worktree), editOptions),
+    // The built-in patch tool is local too, and the patch plugin removes
+    // edit/write for some GPT models, leaving patch as their editing path.
+    defineTool('patch', patchTool(sessionManager, projectId, worktree, repoPath), editOptions),
     defineTool('ls', lsTool(sessionManager, projectId, worktree)),
     defineTool('glob', globTool(sessionManager, projectId, worktree)),
     defineTool('grep', grepTool(sessionManager, projectId, worktree)),
