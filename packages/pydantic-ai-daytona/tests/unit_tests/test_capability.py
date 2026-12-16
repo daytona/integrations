@@ -42,13 +42,33 @@ class TestModeValidation:
         with pytest.raises(ValueError, match="labels"):
             DaytonaSandbox(sandbox_id="sb-123", labels={"team": "ai"})
 
-    def test_explicit_false_booleans_are_allowed_in_reuse_modes(self) -> None:
-        DaytonaSandbox(sandbox_id="sb-123", ephemeral=False, network_block_all=False)
-        DaytonaSandbox(session=DaytonaSandboxSession(), ephemeral=False)
+    def test_default_booleans_are_allowed_in_reuse_modes(self) -> None:
+        DaytonaSandbox(sandbox_id="sb-123", ephemeral=True, network_block_all=False)
+        DaytonaSandbox(session=DaytonaSandboxSession(), ephemeral=True)
 
-    def test_attach_still_rejects_true_booleans(self) -> None:
+    def test_attach_rejects_non_default_booleans(self) -> None:
         with pytest.raises(ValueError, match="ephemeral"):
-            DaytonaSandbox(sandbox_id="sb-123", ephemeral=True)
+            DaytonaSandbox(sandbox_id="sb-123", ephemeral=False)
+        with pytest.raises(ValueError, match="network_block_all"):
+            DaytonaSandbox(sandbox_id="sb-123", network_block_all=True)
+
+    def test_attach_rejects_lifetime(self) -> None:
+        with pytest.raises(ValueError, match="lifetime_seconds"):
+            DaytonaSandbox(sandbox_id="sb-123", lifetime_seconds=600)
+
+    def test_attach_rejects_region(self) -> None:
+        # v2 picks a region per create only; an existing sandbox keeps its own.
+        with pytest.raises(ValueError, match="region.*only apply when creating"):
+            DaytonaSandbox(sandbox_id="sb-123", region="us-east-iad-2")
+
+    def test_session_rejects_region(self) -> None:
+        with pytest.raises(ValueError, match="region"):
+            DaytonaSandbox(session=DaytonaSandboxSession(), region="us-east-iad-2")
+
+    @pytest.mark.parametrize("removed", ["target", "auto_delete_interval"])
+    def test_v0_only_settings_are_gone(self, removed: str) -> None:
+        with pytest.raises(TypeError, match=removed):
+            build(**{removed: "eu" if removed == "target" else 0})
 
     def test_attach_rejects_zero_intervals(self) -> None:
         with pytest.raises(ValueError, match="auto_stop_interval"):
@@ -88,16 +108,25 @@ class TestLimitValidation:
         with pytest.raises(ValueError, match="default_command_timeout"):
             build(default_command_timeout=float("inf"))
 
-    def test_rejects_non_int_auto_stop_interval(self) -> None:
+    @pytest.mark.parametrize("value", [1.5, -1, True])
+    def test_rejects_invalid_auto_stop_interval(self, value: object) -> None:
         with pytest.raises(ValueError, match="auto_stop_interval"):
-            build(auto_stop_interval=1.5)
+            build(auto_stop_interval=value)
 
-    def test_rejects_ephemeral_with_auto_delete_interval(self) -> None:
-        with pytest.raises(ValueError, match="ephemeral already deletes"):
-            DaytonaSandbox(ephemeral=True, auto_delete_interval=5)
+    def test_zero_auto_stop_interval_disables_the_idle_timeout(self) -> None:
+        DaytonaSandbox(auto_stop_interval=0)
 
-    def test_ephemeral_false_allows_auto_delete_interval(self) -> None:
-        DaytonaSandbox(ephemeral=False, auto_delete_interval=5)
+    @pytest.mark.parametrize("value", [0, -5, 1.5, True])
+    def test_rejects_invalid_lifetime(self, value: object) -> None:
+        with pytest.raises(ValueError, match="lifetime_seconds"):
+            build(lifetime_seconds=value)
+
+    def test_allow_lists_cannot_be_combined_with_open_egress(self) -> None:
+        with pytest.raises(ValueError, match="network_block_all=False"):
+            DaytonaSandbox(network_allow_list="1.1.1.1/32", network_block_all=False)
+
+    def test_allow_lists_are_accepted(self) -> None:
+        DaytonaSandbox(network_allow_list="1.1.1.1/32", domain_allow_list="pypi.org")
 
     def test_rejects_non_string_instructions(self) -> None:
         with pytest.raises(ValueError, match="instructions"):

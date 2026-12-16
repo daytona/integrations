@@ -5,12 +5,8 @@ import logging
 from typing import TYPE_CHECKING
 
 import pytest
-from daytona.v0 import (
-    CreateSandboxFromImageParams,
-    CreateSandboxFromSnapshotParams,
-    DaytonaError,
-    SandboxState,
-)
+from daytona import DaytonaError
+from daytona.v2 import DISABLED, SandboxTerminalStateError
 
 from pydantic_ai_daytona import (
     DaytonaSandboxError,
@@ -22,42 +18,66 @@ if TYPE_CHECKING:
     from tests.unit_tests.conftest import FakeDaytona
 
 
-@pytest.mark.parametrize(
-    "state", [SandboxState.STOPPED, SandboxState.ARCHIVED, SandboxState.PAUSED]
-)
-async def test_attach_restarts_restartable_states(sdk: FakeDaytona, state: SandboxState) -> None:
-    sdk.sandbox.state = state
+async def test_attach_starts_a_stopped_sandbox(sdk: FakeDaytona) -> None:
+    sdk.sandbox.state = "stopped"
     async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
-        assert sdk.sandbox.starts == 1
+        assert (sdk.sandbox.starts, sdk.sandbox.resumes) == (1, 0)
     assert not sdk.sandbox.deleted
 
 
-@pytest.mark.parametrize(
-    "state", [SandboxState.STARTING, SandboxState.RESTORING, SandboxState.RESUMING]
-)
-async def test_attach_waits_for_transitions(sdk: FakeDaytona, state: SandboxState) -> None:
+async def test_attach_resumes_a_paused_sandbox(sdk: FakeDaytona) -> None:
+    # Resume, not start: a cold start would discard the paused memory and processes.
+    sdk.sandbox.state = "paused"
+    async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
+        assert (sdk.sandbox.starts, sdk.sandbox.resumes) == (0, 1)
+    assert not sdk.sandbox.deleted
+
+
+@pytest.mark.parametrize("state,starts,resumes", [("stopping", 1, 0), ("pausing", 0, 1)])
+async def test_attach_settles_a_transition_before_restarting(
+    sdk: FakeDaytona, state: str, starts: int, resumes: int
+) -> None:
     sdk.sandbox.state = state
     async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
-        assert sdk.sandbox.waits == 1
+        assert (sdk.sandbox.starts, sdk.sandbox.resumes) == (starts, resumes)
+    assert sdk.sandbox.waits == [["stopped", "paused", "started"]]
+
+
+@pytest.mark.parametrize("state", ["queued", "creating", "starting", "unknown"])
+async def test_attach_waits_for_startup(sdk: FakeDaytona, state: str) -> None:
+    sdk.sandbox.state = state
+    async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
+        assert sdk.sandbox.waits == ["started"]
         assert sdk.sandbox.starts == 0
 
 
-@pytest.mark.parametrize("state", [SandboxState.DESTROYING, SandboxState.DESTROYED])
-async def test_attach_rejects_deleted_states(sdk: FakeDaytona, state: SandboxState) -> None:
+async def test_attach_to_a_running_sandbox_makes_no_lifecycle_call(sdk: FakeDaytona) -> None:
+    async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
+        pass
+    assert (sdk.sandbox.starts, sdk.sandbox.resumes, sdk.sandbox.waits) == (0, 0, [])
+
+
+@pytest.mark.parametrize("state", ["destroying", "destroyed", "error"])
+async def test_attach_rejects_unusable_states(sdk: FakeDaytona, state: str) -> None:
     sdk.sandbox.state = state
+    sdk.sandbox.error = "boot failed"
     with pytest.raises(DaytonaSandboxTerminalError):
         await DaytonaSandboxSession(sandbox_id=sdk.sandbox.id).__aenter__()
     assert sdk.closed
     assert sdk.sandbox.starts == 0
+    assert not sdk.sandbox.deleted
 
 
-@pytest.mark.parametrize("state", [SandboxState.ERROR, SandboxState.BUILD_FAILED])
-async def test_attach_reports_failed_states(sdk: FakeDaytona, state: SandboxState) -> None:
-    sdk.sandbox.state = state
-    with pytest.raises(DaytonaSandboxError, match="failed to start"):
+async def test_attach_maps_a_failed_start_to_a_terminal_error(sdk: FakeDaytona) -> None:
+    sdk.sandbox.state = "starting"
+
+    async def fail(**kwargs: object) -> None:
+        raise SandboxTerminalStateError(sdk.sandbox.id, "error", operation="wait")
+
+    sdk.sandbox.wait = fail  # type: ignore[method-assign,assignment]
+    with pytest.raises(DaytonaSandboxTerminalError, match="unusable"):
         await DaytonaSandboxSession(sandbox_id=sdk.sandbox.id).__aenter__()
     assert sdk.closed
-    assert sdk.sandbox.starts == 0
 
 
 async def test_cancellation_waits_for_creation_and_shielded_delete(sdk: FakeDaytona) -> None:
@@ -95,6 +115,24 @@ async def test_cancelled_failed_creation_closes_client(sdk: FakeDaytona) -> None
     assert not sdk.sandbox.deleted
 
 
+async def test_failed_sandbox_from_an_accepted_create_is_deleted(sdk: FakeDaytona) -> None:
+    error = SandboxTerminalStateError("sbx_failed-us", "error", operation="create")
+    sdk.create_error = error
+    with pytest.raises(DaytonaSandboxTerminalError):
+        await DaytonaSandboxSession().__aenter__()
+    # SDK releases before 2.14 do not carry the id on the error, so there is nothing to delete.
+    expected = ["sbx_failed-us"] if hasattr(error, "sandbox_id") else []
+    assert sdk.v2.deleted_ids == expected
+    assert sdk.closed
+
+
+async def test_create_waits_when_the_create_budget_returns_early(sdk: FakeDaytona) -> None:
+    sdk.sandbox.state = "starting"
+    async with DaytonaSandboxSession(create_timeout=45):
+        assert sdk.sandbox.waits == ["started"]
+    assert sdk.sandbox.deleted
+
+
 async def test_owned_delete_failure_is_reported_not_raised(
     sdk: FakeDaytona, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -127,18 +165,85 @@ async def test_owned_deletion_completes_when_teardown_is_cancelled(sdk: FakeDayt
     assert sdk.closed
 
 
-@pytest.mark.parametrize("image", [None, "python:3.12-slim"])
-def test_create_params_include_target_for_snapshot_and_image(image: str | None) -> None:
-    session = DaytonaSandboxSession(
-        snapshot="my-snapshot" if image is None else None,
-        image=image,
-        target="eu",
-    )
+async def test_default_create_is_ephemeral_with_explicit_lifetime(sdk: FakeDaytona) -> None:
+    async with DaytonaSandboxSession():
+        pass
+    [(image, kwargs)] = sdk.v2.create_calls
+    assert image is None
+    assert kwargs["persistent"] is False
+    assert kwargs["lifecycle_policy"] == {
+        "timeout_seconds": 86400,
+        "on_timeout": "delete",
+        "idle_expiry_seconds": 900,
+        "on_idle_timeout": "delete",
+    }
+    assert "network_policy" not in kwargs
+    assert kwargs["wait_seconds"] == 120
 
-    params = session._create_params()
 
-    if image is None:
-        assert isinstance(params, CreateSandboxFromSnapshotParams)
-    else:
-        assert isinstance(params, CreateSandboxFromImageParams)
-    assert params.target == "eu"
+async def test_create_maps_v0_style_options(sdk: FakeDaytona) -> None:
+    async with DaytonaSandboxSession(
+        snapshot="my-image",
+        env={"A": "1"},
+        labels={"team": "ai"},
+        os_user="daytona",
+        region="us-east-iad-2",
+        network_allow_list="1.1.1.1/32, 8.8.8.8/32",
+        domain_allow_list="pypi.org,files.pythonhosted.org",
+        auto_stop_interval=30,
+        lifetime_seconds=3600,
+    ):
+        pass
+    [(image, kwargs)] = sdk.v2.create_calls
+    assert image == "my-image"
+    assert sdk.v2.images.pulled == []
+    assert kwargs["env"] == {"A": "1"}
+    assert kwargs["labels"] == {"team": "ai"}
+    assert kwargs["user"] == "daytona"
+    assert kwargs["region"] == "us-east-iad-2"
+    assert kwargs["network_policy"] == {
+        "block_all": True,
+        "allow_cidrs": ["1.1.1.1/32", "8.8.8.8/32"],
+        "allow_domains": ["pypi.org", "files.pythonhosted.org"],
+    }
+    assert kwargs["lifecycle_policy"] == {
+        "timeout_seconds": 3600,
+        "on_timeout": "delete",
+        "idle_expiry_seconds": 1800,
+        "on_idle_timeout": "delete",
+    }
+
+
+async def test_registry_image_is_pulled_before_create(sdk: FakeDaytona) -> None:
+    async with DaytonaSandboxSession(image="python:3.12-slim"):
+        pass
+    assert sdk.v2.images.pulled == ["python:3.12-slim"]
+    assert [image for image, _ in sdk.v2.create_calls] == ["img_pulled"]
+
+
+async def test_persistent_create_stops_instead_of_deleting(sdk: FakeDaytona) -> None:
+    async with DaytonaSandboxSession(ephemeral=False, auto_stop_interval=0):
+        pass
+    [(_, kwargs)] = sdk.v2.create_calls
+    assert kwargs["persistent"] is True
+    assert kwargs["lifecycle_policy"] == {
+        "timeout_seconds": 86400,
+        "on_timeout": "stop",
+        "idle_expiry_seconds": DISABLED,
+    }
+
+
+def test_block_all_without_allow_lists() -> None:
+    session = DaytonaSandboxSession(network_block_all=True)
+    assert session._create_kwargs()["network_policy"] == {"block_all": True}
+    assert "network_policy" not in DaytonaSandboxSession(network_block_all=False)._create_kwargs()
+
+
+def test_allow_list_cannot_be_combined_with_open_egress() -> None:
+    with pytest.raises(ValueError, match="network_block_all=False"):
+        DaytonaSandboxSession(network_block_all=False, domain_allow_list="pypi.org")
+
+
+async def test_unopened_session_refuses_relative_paths() -> None:
+    with pytest.raises(DaytonaSandboxError, match="not open"):
+        DaytonaSandboxSession()._resolve("notes.txt")

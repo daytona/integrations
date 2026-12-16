@@ -27,9 +27,10 @@ dependencies = [
     # Floor: `pydantic_ai.capabilities.AbstractCapability` and per-run toolsets
     # (`AbstractToolset.for_run`) are stable from this release on.
     "pydantic-ai-slim>=2.22.0",
-    # Wide on purpose: a one-minor pin can't share an environment with other
-    # Daytona SDK users, such as pydantic-ai-harness[daytona].
-    "daytona[v0-sdk]>=2,<3",
+    # Daytona v2 API (`daytona.v2`). Floor: the v2 namespace with sessions, persistence
+    # and label search that this package relies on. Wide on purpose: a one-minor pin
+    # can't share an environment with other Daytona SDK users.
+    "daytona>=2.13,<3",
 ]
 
 [project.optional-dependencies]

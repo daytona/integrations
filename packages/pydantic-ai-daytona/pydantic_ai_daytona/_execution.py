@@ -6,23 +6,22 @@ import base64
 import binascii
 import logging
 import shlex
-import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from uuid import uuid4
 
-from daytona.v0 import (
-    AsyncSandbox,
-    DaytonaConnectionTimeoutError,
-    DaytonaError,
-    DaytonaProcessExecutionTimeoutError,
-    SessionExecuteRequest,
-)
+from daytona import DaytonaError
+from daytona.v2 import AsyncSandbox
 
 from ._asyncio import run_to_completion
 from ._errors import DaytonaSandboxError, operation_error
 
 logger = logging.getLogger(__name__)
+
+# The sandbox kills a command at its deadline (`execution_timeout`); the client waits this
+# much longer so the sandbox's own verdict, with the output written so far, comes back.
+_WAIT_GRACE_SECONDS = 30
+_HOUSEKEEPING_TIMEOUT = 30
 
 
 @dataclass(kw_only=True, frozen=True, slots=True)
@@ -43,14 +42,14 @@ class DaytonaSandboxExecResult:
 
 
 class CapturedCommand:
-    """One short-lived process session and its private output files."""
+    """One command process, tagged for cleanup, and its private output files."""
 
     def __init__(self, sandbox: AsyncSandbox, *, max_bytes: int, shell: str) -> None:
         self.sandbox = sandbox
         self.max_bytes = max_bytes
         self.shell = shell
-        self.session_id = f"pydantic-ai-{uuid4().hex}"
-        self.paths = (f"/tmp/{self.session_id}.out", f"/tmp/{self.session_id}.err")
+        self.tag = f"pydantic-ai-{uuid4().hex}"
+        self.paths = (f"/tmp/{self.tag}.out", f"/tmp/{self.tag}.err")
         self.collected = False
 
     def wrap(self, command: str, *, cwd: str | None, env: Mapping[str, str] | None) -> str:
@@ -63,40 +62,35 @@ class CapturedCommand:
             command,
         ]
         invocation = shlex.join(argv)
-        # Keep the subshell: bare `exit` otherwise hangs Daytona's session (verified live).
         body = f"cd {shlex.quote(cwd)} && ({invocation})" if cwd else f"({invocation})"
         return shlex.join(["sh", "-c", f"({body}) </dev/null >{self.paths[0]} 2>{self.paths[1]}"])
 
     async def run(self, line: str, *, timeout: int) -> DaytonaSandboxExecResult:
         try:
-            # Setup connection timeouts are infrastructure errors, not command deadlines.
-            await self.sandbox.process.create_session(self.session_id)
-        except DaytonaError as error:
-            raise await operation_error(
-                self.sandbox, error, "creating the command session"
-            ) from error
-        try:
-            timed_out = False
-            exit_code = -1
-            started = time.monotonic()
             try:
-                response = await self.sandbox.process.execute_session_command(
-                    self.session_id,
-                    SessionExecuteRequest(command=line, run_async=False, suppress_input_echo=True),
-                    timeout=timeout,
+                result = await self.sandbox.exec(
+                    line,
+                    tag=self.tag,
+                    execution_timeout=timeout,
+                    timeout=timeout + _WAIT_GRACE_SECONDS,
                 )
-                if response.exit_code is None:
-                    raise DaytonaSandboxError("The command did not report an exit code.")
-                exit_code = response.exit_code
-            except DaytonaProcessExecutionTimeoutError:
-                timed_out = True
-            except DaytonaConnectionTimeoutError:
-                # Daytona session deadlines arrive as connection timeouts (verified live).
-                if time.monotonic() - started < timeout - 0.1:
-                    raise
-                timed_out = True
-            finally:
-                await run_to_completion(self._delete_session())
+            except BaseException:
+                # Cancelled or failed mid-flight: the command may still be running.
+                await run_to_completion(self._kill())
+                raise
+            timed_out = result.reason == "timed_out"
+            if timed_out:
+                exit_code = -1
+                if result.signal is None:
+                    # Only the client's wait expired; the sandbox did not kill the command.
+                    await run_to_completion(self._kill())
+            elif result.exit_code is None:
+                raise DaytonaSandboxError(
+                    "The command did not report an exit code "
+                    f"(reason: {result.raw_reason or result.reason})."
+                )
+            else:
+                exit_code = result.exit_code
             stdout, stderr, out_cut, err_cut = await self._collect()
             return DaytonaSandboxExecResult(
                 stdout=stdout,
@@ -122,12 +116,14 @@ class CapturedCommand:
             for path in self.paths
         )
         script = f"set -e; {script}; rm -f {' '.join(self.paths)} || :"
-        response = await self.sandbox.process.exec(script, timeout=30)
+        response = await self.sandbox.exec(
+            script, timeout=_HOUSEKEEPING_TIMEOUT, execution_timeout=_HOUSEKEEPING_TIMEOUT
+        )
         if response.exit_code != 0:
             raise DaytonaSandboxError("Could not collect the command output.")
         self.collected = True
         try:
-            out_size, out, err_size, err = response.result.splitlines()
+            out_size, out, err_size, err = response.stdout.splitlines()
             sizes = (int(out_size), int(err_size))
             streams = tuple(base64.b64decode(value, validate=True) for value in (out, err))
         except (ValueError, binascii.Error) as error:
@@ -142,15 +138,19 @@ class CapturedCommand:
             sizes[1] > self.max_bytes or len(encoded[1]) > self.max_bytes,
         )
 
-    async def _delete_session(self) -> None:
+    async def _kill(self) -> None:
         try:
-            await self.sandbox.process.delete_session(self.session_id, request_timeout=30)
+            await self.sandbox.process.kill_all(tag=self.tag, timeout=_HOUSEKEEPING_TIMEOUT)
         except DaytonaError as error:
-            logger.warning("Could not delete Daytona process session %s: %s", self.session_id, error)
+            logger.warning("Could not stop Daytona command %s: %s", self.tag, error)
 
     async def _remove_files(self) -> None:
         try:
-            await self.sandbox.process.exec(f"rm -f {' '.join(self.paths)}", timeout=30)
+            await self.sandbox.exec(
+                f"rm -f {' '.join(self.paths)}",
+                timeout=_HOUSEKEEPING_TIMEOUT,
+                execution_timeout=_HOUSEKEEPING_TIMEOUT,
+            )
         except DaytonaError:
             # Only scratch files in the sandbox are left behind on cleanup failure.
             return

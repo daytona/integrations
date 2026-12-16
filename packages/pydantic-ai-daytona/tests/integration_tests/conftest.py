@@ -5,40 +5,42 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from daytona import (
-    AsyncDaytona,
-)
-from daytona.v0 import (
-    AsyncSandbox,
-    DaytonaError,
-    DaytonaNotFoundError,
-    ListSandboxesQuery,
-    SandboxState,
-)
+from daytona import AsyncDaytona, DaytonaError, DaytonaNotFoundError
+from daytona.v2 import AsyncSandbox
 
-LABELS = {"pai-upgrade": f"{os.environ.get('PAI_UPGRADE_RUN', 'live')}-{uuid.uuid4().hex}"}
+LABELS = {
+    "purpose": os.environ.get("PAI_LIVE_PURPOSE", "pydantic-ai-daytona-live"),
+    "pai-upgrade": f"{os.environ.get('PAI_UPGRADE_RUN', 'live')}-{uuid.uuid4().hex}",
+}
 # Every sandbox created during the run, verified by id at cleanup: a label-filtered list
 # can lag behind a just-created sandbox, so it alone cannot prove that none remain.
 CREATED_IDS: set[str] = set()
 
 
-async def is_gone(client: AsyncDaytona, sandbox_id: str) -> bool:
+async def current_sandbox(client: AsyncDaytona, sandbox_id: str) -> AsyncSandbox | None:
+    """The sandbox by id, or None once it is deleted."""
     try:
-        sandbox = await client.v0.get(sandbox_id)
+        sandbox = await client.v2.get(sandbox_id)
+        if sandbox.state == "destroying":
+            # A read right after delete() can lag behind it; wait for the deletion to finish.
+            await sandbox.wait(until="destroyed", timeout=60)
+            return None
     except DaytonaNotFoundError:
-        return True
-    return sandbox.state == SandboxState.DESTROYED
+        return None
+    return None if sandbox.state == "destroyed" else sandbox
+
+
+async def is_gone(client: AsyncDaytona, sandbox_id: str) -> bool:
+    return await current_sandbox(client, sandbox_id) is None
 
 
 async def listed_sandboxes(client: AsyncDaytona, labels: dict[str, str]) -> list[AsyncSandbox]:
-    # Label-filtered lists can retain deleted records after delete(wait=True), verified live.
+    # Label search is eventually consistent and can retain deleted records, so each hit
+    # is re-read by id.
     sandboxes = []
-    async for listed in client.v0.list(ListSandboxesQuery(labels=labels)):
-        try:
-            current = await client.v0.get(listed.id)
-        except DaytonaNotFoundError:
-            continue
-        if current.state != SandboxState.DESTROYED:
+    async for listed in client.v2.search_iter(labels=labels):
+        current = await current_sandbox(client, listed.id)
+        if current is not None:
             sandboxes.append(current)
     return sandboxes
 
@@ -59,7 +61,7 @@ async def cleanup_sandboxes(
     async def label_ids(phase: str) -> list[str]:
         ids: list[str] = []
         try:
-            async for listed in client.v0.list(ListSandboxesQuery(labels=labels)):
+            async for listed in client.v2.search_iter(labels=labels):
                 ids.append(listed.id)
         except DaytonaError as error:
             errors[f"{phase} label sweep"] = repr(error)
@@ -67,9 +69,9 @@ async def cleanup_sandboxes(
 
     async def delete(sandbox_id: str) -> None:
         try:
-            sandbox = await client.v0.get(sandbox_id)
-            if sandbox.state != SandboxState.DESTROYED:
-                await sandbox.delete(wait=True, timeout=60)
+            sandbox = await client.v2.get(sandbox_id)
+            if sandbox.state != "destroyed":
+                await sandbox.delete(timeout=60)
         except DaytonaNotFoundError:
             pass
         except DaytonaError as error:
@@ -106,23 +108,26 @@ async def cleanup_sandboxes(
 @pytest_asyncio.fixture(scope="module", loop_scope="module", autouse=True)
 async def backend() -> AsyncGenerator[AsyncDaytona, None]:
     client = AsyncDaytona()
-    # SDK 2.x: sandboxes are created through the `.v0` client, so record on its class.
-    v0_class = type(client.v0)
-    original_create = v0_class.create
+    # Sandboxes are created through the `.v2` client, so record on its class.
+    v2_class = type(client.v2)
+    original_create = v2_class.create
 
-    async def recording_create(v0_client: Any, *args: Any, **kwargs: Any) -> AsyncSandbox:
-        sandbox = await original_create(v0_client, *args, **kwargs)
+    async def recording_create(v2_client: Any, *args: Any, **kwargs: Any) -> AsyncSandbox:
+        sandbox = await original_create(v2_client, *args, **kwargs)
         CREATED_IDS.add(sandbox.id)
         return sandbox
 
     print(f"\nLive sandbox labels: {LABELS}")
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(v0_class, "create", recording_create)
+        patch.setattr(v2_class, "create", recording_create)
         try:
             yield client
         finally:
             try:
                 created = await cleanup_sandboxes(client, CREATED_IDS, LABELS)
-                print(f"\nCleanup verified by id: {created} created, none remain")
+                print(
+                    f"\nCleanup verified by id: {created} created, none remain: "
+                    f"{sorted(CREATED_IDS)}"
+                )
             finally:
                 await client.close()
