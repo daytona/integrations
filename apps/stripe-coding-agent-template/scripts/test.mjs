@@ -53,8 +53,6 @@ const MODEL = process.env.OPENROUTER_MODEL || 'anthropic/claude-sonnet-4.5'
 // ── Daytona wiring (mirrors route.ts) ───────────────────────────────────────
 const daytona = new Daytona({
   apiKey: process.env.DAYTONA_API_KEY || process.env.DAYTONA_SANDBOX_API_KEY,
-  organizationId:
-    process.env.DAYTONA_ORGANIZATION_ID || process.env.DAYTONA_SANDBOX_ORGANIZATION_ID,
 })
 
 // Fail fast with a clear message if credentials aren't present.
@@ -117,20 +115,22 @@ try {
 console.log(`\n[3/3] Daytona sandbox lifecycle`)
 let sandbox
 try {
-  sandbox = await daytona.v0.create({ public: true, ephemeral: true })
+  sandbox = await daytona.v2.create({
+    lifecyclePolicy: { timeoutSeconds: 600, onTimeout: 'delete' },
+  })
   ok(`createSandbox → ${sandbox.id}`)
 
-  const r = await sandbox.process.executeCommand('echo hello-from-daytona')
-  if (r.exitCode === 0 && /hello-from-daytona/.test(r.result)) ok(`runCommand → "${r.result.trim()}"`)
+  const r = await sandbox.exec('echo hello-from-daytona')
+  if (r.exitCode === 0 && /hello-from-daytona/.test(r.stdout)) ok(`runCommand → "${r.stdout.trim()}"`)
   else {
-    fail(`runCommand unexpected (exit ${r.exitCode}): ${r.result}`)
+    fail(`runCommand unexpected (exit ${r.exitCode}): ${r.output}`)
     failures++
   }
 
-  const preview = await sandbox.getPreviewLink(5173)
+  const preview = await sandbox.ports.expose(5173, { public: true })
   if (preview?.url?.startsWith('http')) ok(`getPreviewUrl → ${preview.url}`)
   else {
-    fail(`getPreviewLink returned no url`)
+    fail(`ports.expose returned no url`)
     failures++
   }
 } catch (e) {

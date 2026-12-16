@@ -77,14 +77,13 @@ const getPreviewUrlParams = z.object({
   port: z.number(),
 })
 
-type CreateSandboxResult = { sandboxId: string }
+type CreateSandboxResult = { sandboxId: string; home?: string }
 type RunCommandResult = {
   exitCode?: number
   stdout?: string
   command?: string
   background?: boolean
-  sessionId?: string
-  cmdId?: string
+  processId?: string
 }
 type WriteFileResult = { path: string; bytesWritten: number }
 type ReadFileResult = { path: string; content: string; bytes: number }
@@ -117,8 +116,7 @@ type StartWebServerResult = {
   sandboxId: string
   port: number
   url: string
-  sessionId?: string
-  cmdId?: string
+  processId?: string
   command?: string
 }
 type GetPreviewUrlResult = { url: string; port: number }
@@ -133,6 +131,7 @@ export default function Page() {
         <SandboxCard
           status={status}
           sandboxId={r?.sandboxId}
+          home={r?.home}
           envVars={
             parameters?.envVars
               ? Object.fromEntries(
@@ -159,8 +158,7 @@ export default function Page() {
           background={parameters?.background || r?.background}
           stdout={r?.stdout}
           exitCode={r?.exitCode}
-          sessionId={r?.sessionId}
-          cmdId={r?.cmdId}
+          processId={r?.processId}
         />
       )
     },
