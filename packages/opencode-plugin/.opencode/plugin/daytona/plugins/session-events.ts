@@ -3,27 +3,44 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { PluginInput } from '@opencode-ai/plugin'
 import { SessionGitManager } from '../git/session-git-manager'
-import { EVENT_TYPE_SESSION_DELETED, EVENT_TYPE_SESSION_IDLE, type EventSessionDeleted } from '../core/types'
+import { EVENT_TYPE_SESSION_DELETED, type EventSessionDeleted, type EventSessionExecution } from '../core/types'
 import { toast } from '../core/toast'
 import { logger } from '../core/logger'
 import type { DaytonaSessionManager } from '../core/session-manager'
 
+export type DaytonaSessionEvent = EventSessionDeleted | EventSessionExecution
+
 /**
  * Handles OpenCode session events.
  */
-export async function eventHandlers(ctx: PluginInput, sessionManager: DaytonaSessionManager, repoPath: string) {
-  const projectId = ctx.project.id
-  // Use the ACTIVE worktree, not ctx.project.worktree: the project worktree is persisted
-  // the first time a project is opened and never updated, so in linked-worktree setups
-  // (`git worktree add`) it can point at a different checkout than the one this OpenCode
-  // instance is running in. Git syncs must land in the active checkout.
-  const worktree = ctx.worktree
-  return async (args: any) => {
-    const event = args.event
+export function eventHandlers(
+  sessionManager: DaytonaSessionManager,
+  projectId: string,
+  worktree: string,
+) {
+  return async (event: DaytonaSessionEvent) => {
+    // V2's event stream is server-wide, so one plugin instance can observe events for
+    // every location. Acting on another worktree's event would use this project's
+    // storage and git checkout and could migrate or create a sandbox for the wrong
+    // session. Each location's own plugin instance handles its own events.
+    //
+    // `location` is optional on the V2 event envelope. When it is absent, route by the
+    // session's own mapping: deletes may use any known mapping (a legacy record without
+    // a per-session worktree must still clean up its sandbox), while execution syncs
+    // write into a local checkout and require an explicit matching worktree, so an
+    // event for another worktree cannot sync into this one.
+    const sessionId = event.data.sessionID
+    const eventDirectory = event.location?.directory
+    if (eventDirectory !== undefined) {
+      if (eventDirectory !== worktree) return
+    } else if (event.type === EVENT_TYPE_SESSION_DELETED) {
+      if (!sessionManager.hasSandbox(sessionId, projectId)) return
+    } else if (!sessionManager.hasSandboxForWorktree(sessionId, projectId, worktree)) {
+      return
+    }
+
     if (event.type === EVENT_TYPE_SESSION_DELETED) {
-      const sessionId = (event as EventSessionDeleted).properties.info.id
       try {
         const deleted = await sessionManager.deleteSandbox(sessionId, projectId)
         if (deleted) {
@@ -33,8 +50,7 @@ export async function eventHandlers(ctx: PluginInput, sessionManager: DaytonaSes
         toast.show({ title: 'Delete failed', message: err?.message || 'Failed to delete sandbox.', variant: 'error' })
         throw err
       }
-    } else if (event.type === EVENT_TYPE_SESSION_IDLE) {
-      const sessionId = event.properties.sessionID
+    } else {
       const start = Date.now()
       try {
         // The WHOLE pipeline is enqueued (synchronously, before any await) so that a
@@ -44,11 +60,11 @@ export async function eventHandlers(ctx: PluginInput, sessionManager: DaytonaSes
           // Re-checked inside the queue entry: a deletion may have completed while this
           // callback waited its turn, and syncing must not resurrect the sandbox.
           if (sessionManager.isSessionDeleting(sessionId)) return false
-          const sandbox = await sessionManager.getSandbox(sessionId, projectId, worktree, ctx)
+          const sandbox = await sessionManager.getSandbox(sessionId, projectId, worktree)
           const branchNumber = sessionManager.getBranchNumberForSandbox(projectId, sandbox.id)
           if (!branchNumber) return false
-          const sessionGit = new SessionGitManager(sandbox, repoPath, worktree, branchNumber)
-          const synced = await sessionGit.autoCommitAndPull(ctx)
+          const sessionGit = new SessionGitManager(sandbox, sessionManager.repoPath, worktree, branchNumber)
+          const synced = await sessionGit.autoCommitAndPull()
           sessionManager.recordGitReturn(
             sessionId,
             'synced',
@@ -57,13 +73,13 @@ export async function eventHandlers(ctx: PluginInput, sessionManager: DaytonaSes
           )
           return synced
         })
-        logger.info(`[idle] done sessionId=${sessionId} synced=${didSync} in ${Date.now() - start}ms`)
+        logger.info(`[execution] done sessionId=${sessionId} synced=${didSync} in ${Date.now() - start}ms`)
       } catch (err: any) {
-        // autoCommitAndPull already shows a toast; only log here to avoid a duplicate
-        // error toast and noisy propagation out of the idle event hook. The persisted
+        // autoCommitAndPull already reports the failure; only log here to avoid a duplicate
+        // notification and noisy propagation out of the idle event handler. The persisted
         // git-return record is what makes this failure observable to hosts.
         sessionManager.recordGitReturn(sessionId, 'failed', String(err?.message ?? err), projectId)
-        logger.error(`[idle] error sessionId=${sessionId} in ${Date.now() - start}ms: ${err}`)
+        logger.error(`[execution] error sessionId=${sessionId} in ${Date.now() - start}ms: ${err}`)
       }
     }
   }

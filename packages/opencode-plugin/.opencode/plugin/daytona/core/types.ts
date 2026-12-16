@@ -13,31 +13,33 @@ import type { Sandbox } from '@daytona/sdk/v0'
 
 export type EventSessionDeleted = {
   type: 'session.deleted'
-  properties: {
-    info: { id: string }
+  location?: {
+    directory: string
   }
-}
-
-export type EventSessionIdle = {
-  type: 'session.idle'
-  properties: {
+  data: {
     sessionID: string
   }
 }
 
-export type ExperimentalChatSystemTransformInput = {
-  sessionID?: string
-  model: any
-}
-
-export type ExperimentalChatSystemTransformOutput = {
-  system: string[]
+export type EventSessionExecution = {
+  type:
+    | 'session.execution.succeeded'
+    | 'session.execution.failed'
+    | 'session.execution.interrupted'
+  location?: {
+    directory: string
+  }
+  data: {
+    sessionID: string
+  }
 }
 
 // OpenCode constants
 
 export const EVENT_TYPE_SESSION_DELETED = 'session.deleted'
-export const EVENT_TYPE_SESSION_IDLE = 'session.idle'
+export const EVENT_TYPE_SESSION_EXECUTION_SUCCEEDED = 'session.execution.succeeded'
+export const EVENT_TYPE_SESSION_EXECUTION_FAILED = 'session.execution.failed'
+export const EVENT_TYPE_SESSION_EXECUTION_INTERRUPTED = 'session.execution.interrupted'
 
 // Daytona plugin types
 

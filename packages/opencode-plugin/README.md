@@ -1,6 +1,6 @@
 # Daytona Sandbox Plugin for OpenCode
 
-This is an OpenCode plugin that automatically runs OpenCode sessions in Daytona sandboxes. Each session has its own remote sandbox which is automatically synced to a local git branch.
+This is an OpenCode V2 plugin that automatically runs OpenCode sessions in Daytona sandboxes. Each session has its own remote sandbox which is automatically synced to a local git branch.
 
 ## Features
 
@@ -18,7 +18,7 @@ To add the plugin to a project, edit `opencode.json` in the project directory:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugin": ["@daytona/opencode"]
+  "plugins": ["@daytona/opencode"]
 }
 ```
 
@@ -28,6 +28,7 @@ To install the plugin globally, edit `~/.config/opencode/opencode.json`.
 
 #### Requirements
 
+- OpenCode 2.x with V2 plugin support.
 - Node.js 22.15 or newer.
 - The plugin uses the Daytona SDK 2.x (`@daytona/sdk` `^2.0.0`) through its `v0` namespace (`@daytona/sdk/v0`).
 - Self-hosted / custom API URL: SDK 2.x targets Daytona Cloud only. If you need a custom API URL (self-hosted Daytona), stay on the last release built on Daytona SDK 0.x: list `@daytona/opencode@0.193.0` in `opencode.json`.
@@ -113,7 +114,7 @@ Now start OpenCode in your project using the OpenCode command:
 opencode
 ```
 
-To check that the plugin is working, type `pwd` in the chat. You should see a response like `/home/daytona/project`, and a toast notification that a new sandbox was created.
+To check that the plugin is working, type `pwd` in the chat. You should see a response like `/home/daytona/project`. Sandbox lifecycle notifications are written to the plugin log described below.
 
 OpenCode will create new branches using the format `opencode/1`, `opencode/2`, etc. To work with these changes, use normal git commands in a separate terminal window. List branches:
 
@@ -134,6 +135,14 @@ tail -f ~/.local/share/opencode/log/daytona.log
 ```
 
 ## How It Works
+
+### Sandbox Lifecycle
+
+Sandboxes are created with auto-stop disabled (`autoStopInterval: 0`). They normally keep running, and billing, until the OpenCode session is successfully deleted; if a final sync fails, the sandbox is preserved, so clean up any leftovers in the [Daytona dashboard](https://app.daytona.io/dashboard).
+
+### Shell Commands
+
+Foreground shell commands time out after two minutes by default, matching OpenCode's built-in `shell`. The model can pass a longer `timeout`, and background commands have no timeout.
 
 ### File Synchronization
 
@@ -163,9 +172,9 @@ The plugin only synchronizes changes from the sandbox to your system. To pass lo
 
 #### Sync guarantees
 
-The per-turn sync runs in the background: OpenCode dispatches the `session.idle` event without waiting for plugin work, so observing that event does not mean the changes have reached your local repository yet. The plugin provides three stronger boundaries:
+The per-turn sync runs in the background: OpenCode dispatches terminal `session.execution.*` events without waiting for plugin work, so observing one of those events does not mean the changes have reached your local repository yet. The plugin provides three stronger boundaries:
 
-- **`gitSync` tool** — commits pending sandbox changes and pulls them into the local `opencode/N` branch, returning only after they are in the local repository. Failures are returned as tool errors, and its result also reports when a previous automatic sync or the initial git setup had failed. Automation that needs a reliable handoff (for example, a supervisor driving OpenCode through the SDK) should ask the agent to run `gitSync` as its final step and check the tool result instead of treating `session.idle` as proof that changes have landed.
+- **`gitSync` tool** — commits pending sandbox changes and pulls them into the local `opencode/N` branch, returning only after they are in the local repository. Failures are returned as tool errors, and its result also reports when a previous automatic sync or the initial git setup had failed. Automation that needs a reliable handoff (for example, a supervisor driving OpenCode through the SDK) should ask the agent to run `gitSync` as its final step and check the tool result instead of treating an execution-completion event as proof that changes have landed.
 - **Persistent git-return state** — every transition of a session's return path is recorded in the session's entry in the [per-project state file](#session-to-sandbox-mapping) under `gitReturn`: `pending` (established, no sync yet), `synced`, `failed` (with the git error), `setup-failed` (the initial push at sandbox creation failed), or `disabled` (no local git repository). Failures on the automatic paths — initial setup, idle syncs, and a shutdown that exceeded the drain window — are all recorded there, so a host can verify a session's return completed by reading that field instead of parsing logs or trusting silence.
 - **Session deletion** — before deleting a sandbox, the plugin waits for any in-flight sync and pulls remaining changes from a running sandbox. If unsynced changes cannot be pulled — including when the local repository is no longer accessible — deletion is aborted and the sandbox is preserved. A sandbox that is not running is deleted without being started: anything in it was either synced while it ran or is abandoned by the explicit delete.
 - **Shutdown** — when OpenCode shuts down gracefully, it waits (up to 60 seconds) for the plugin to finish in-flight syncs before exiting.

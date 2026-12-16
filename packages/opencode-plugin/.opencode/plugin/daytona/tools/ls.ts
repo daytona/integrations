@@ -4,8 +4,7 @@
  */
 
 import { z } from 'zod'
-import type { PluginInput } from '@opencode-ai/plugin'
-import type { ToolContext } from '@opencode-ai/plugin/tool'
+import type { ToolContext } from './context'
 import type { DaytonaSessionManager } from '../core/session-manager'
 import type { FileInfo } from '@daytona/sdk/v0'
 
@@ -13,14 +12,13 @@ export const lsTool = (
   sessionManager: DaytonaSessionManager,
   projectId: string,
   worktree: string,
-  pluginCtx: PluginInput,
 ) => ({
   description: 'Lists files in a directory in Daytona sandbox',
   args: {
     dirPath: z.string().optional(),
   },
   async execute(args: { dirPath?: string }, ctx: ToolContext) {
-    const sandbox = await sessionManager.getSandbox(ctx.sessionID, projectId, worktree, pluginCtx)
+    const sandbox = await sessionManager.getSandbox(ctx.sessionID, projectId, worktree)
     const workDir = await sandbox.getWorkDir()
     const path = args.dirPath || workDir
     if (!path) {

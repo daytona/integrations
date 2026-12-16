@@ -4,6 +4,13 @@
   "description": "OpenCode plugin that automatically runs all sessions in Daytona sandboxes for isolated, reproducible development environments",
   "main": "./.opencode/plugin/index.js",
   "types": "./.opencode/plugin/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./.opencode/plugin/index.d.ts",
+      "import": "./.opencode/plugin/index.js",
+      "require": "./.opencode/plugin/index.js"
+    }
+  },
   "files": [
     ".opencode"
   ],
@@ -25,16 +32,25 @@
   ],
   "scripts": {
     "build": "tsc",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
+    "test": "npm run build && node --test test/*.test.cjs",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
     "@daytona/sdk": "^2.0.0",
-    "@opencode-ai/plugin": "1.1.59",
     "xdg-basedir": "^5.1.0",
     "zod": "^4.2.1"
   },
+  "peerDependencies": {
+    "@opencode/plugin": "^2.2.0"
+  },
+  "peerDependenciesMeta": {
+    "@opencode/plugin": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@opencode/plugin": "^2.2.0",
     "@types/node": "^22",
     "typescript": "^5.6.0"
   },

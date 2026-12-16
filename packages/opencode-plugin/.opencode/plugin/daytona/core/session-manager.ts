@@ -21,7 +21,6 @@ import type { GitReturnState, GitReturnStatus, SessionSandboxMap, SandboxInfo, S
 import { SessionGitManager } from '../git/session-git-manager'
 import { DaytonaSandboxGitManager } from '../git/sandbox-git-manager'
 import { ProjectDataStorage } from './project-data-storage'
-import type { PluginInput } from '@opencode-ai/plugin'
 import { toast } from './toast'
 
 export class DaytonaSessionManager {
@@ -33,6 +32,13 @@ export class DaytonaSessionManager {
   // sandbox for a session that no longer exists (invisible, billed, never cleaned up).
   private readonly deletingSessions = new Set<string>()
   private readonly deletionPromises = new Map<string, Promise<boolean>>()
+  // Sandbox creations still in flight, keyed by session. Until updateSession persists
+  // the mapping, a locationless event guard cannot see the session, so a concurrent
+  // session.deleted could be skipped and the completed creation would persist a sandbox
+  // for a session that no longer exists. Callers also await the stored promise, so a
+  // second getSandbox for the same session coalesces onto the first create instead of
+  // provisioning a second sandbox.
+  private readonly pendingCreations = new Map<string, { worktree: string; promise: Promise<Sandbox> }>()
   private currentProjectId?: string
   public readonly repoPath: string
   /** Snapshot new sandboxes are created from; undefined uses Daytona's default snapshot. */
@@ -94,10 +100,7 @@ export class DaytonaSessionManager {
   /**
    * Get or create a sandbox for the given session ID
    */
-  async getSandbox(sessionId: string, projectId: string, worktree: string, pluginCtx?: PluginInput): Promise<Sandbox> {
-    if (pluginCtx?.client?.tui) {
-      toast.initialize(pluginCtx.client.tui)
-    }
+  async getSandbox(sessionId: string, projectId: string, worktree: string): Promise<Sandbox> {
     if (this.deletingSessions.has(sessionId)) {
       throw new Error(`Session ${sessionId} is deleted; not creating a new sandbox for it.`)
     }
@@ -193,15 +196,48 @@ export class DaytonaSessionManager {
         logger.info(`Recovered session ${sessionId} for project ${projectId} (migrated from another project)`)
         this.sessionSandboxes.set(sessionId, { id: migrated.sandboxId })
         // Re-run getSandbox to go through the normal reconnect path.
-        return this.getSandbox(sessionId, projectId, worktree, pluginCtx)
+        return this.getSandbox(sessionId, projectId, worktree)
       }
     }
 
-    // Otherwise, create a new sandbox
+    // Otherwise, coalesce with or start a new sandbox creation. A locationless event
+    // routed while create() is in flight awaits the same creation promise rather than
+    // starting a second sandbox for the session. The worktree must match: a session can
+    // move between linked worktrees, and a sandbox initialized against one checkout
+    // must not be handed to another.
+    const pending = this.pendingCreations.get(sessionId)
+    if (pending) {
+      if (pending.worktree !== worktree) {
+        throw new Error(
+          `Session ${sessionId} has an in-flight sandbox creation for worktree ${pending.worktree}, not ${worktree}.`,
+        )
+      }
+      return pending.promise
+    }
+    const creation = this.createSandbox(sessionId, projectId, worktree)
+    this.pendingCreations.set(sessionId, { worktree, promise: creation })
+    try {
+      return await creation
+    } finally {
+      this.pendingCreations.delete(sessionId)
+    }
+  }
+
+  /**
+   * Create and register a new sandbox for the session, including the initial git sync.
+   * The caller tracks this promise in pendingCreations so concurrent getSandbox calls
+   * coalesce and locationless delete events can route while it is in flight.
+   */
+  private async createSandbox(sessionId: string, projectId: string, worktree: string): Promise<Sandbox> {
     logger.info(`Creating new sandbox for session: ${sessionId} in project: ${projectId}`)
     const daytona = new Daytona({ apiKey: this.apiKey })
-    // Omit the key entirely when unset so Daytona applies its default snapshot.
-    const createParams: CreateSandboxFromSnapshotParams = this.snapshot ? { snapshot: this.snapshot } : {}
+    // Omit the snapshot key entirely when unset so Daytona applies its default
+    // snapshot. autoStopInterval: 0 disables the idle auto-stop timer: sandbox tools
+    // run long background commands, and an idle-stopped sandbox would kill them.
+    const createParams: CreateSandboxFromSnapshotParams = {
+      autoStopInterval: 0,
+      ...(this.snapshot ? { snapshot: this.snapshot } : {}),
+    }
     const createStart = Date.now()
     logger.info(`Daytona create begin sessionId=${sessionId} snapshot=${this.snapshot ?? '(default)'}`)
     const waitingLog = setTimeout(() => {
@@ -269,7 +305,7 @@ export class DaytonaSessionManager {
         // of an absent record that hosts cannot tell apart from an unobserved session.
         this.recordGitReturn(sessionId, 'pending', 'establishing the return path', projectId)
         const sessionGit = new SessionGitManager(sandbox, this.repoPath, worktree, branchNumber)
-        await sessionGit.initializeAndSync(pluginCtx)
+        await sessionGit.initializeAndSync()
         this.recordGitReturn(sessionId, 'pending', 'return path established; no sync has run yet', projectId)
       } else {
         // Git disabled; still ensure the directory exists so tools can operate.
@@ -347,7 +383,7 @@ export class DaytonaSessionManager {
             logger.warn(`Sandbox ${stored.session.sandboxId} no longer exists; clearing stale mapping.`)
           } else {
             // Non-404: we cannot confirm the sandbox is gone. Surface the error so the
-            // event handler shows a "Delete failed" toast instead of silently reporting
+            // event handler reports a "Delete failed" notification instead of silently reporting
             // success while leaving a running sandbox on the Daytona account.
             logger.error(`Failed to reconnect to sandbox ${stored.session.sandboxId}: ${err}`)
             throw err
@@ -435,9 +471,32 @@ export class DaytonaSessionManager {
    */
   hasSandbox(sessionId: string, projectId: string): boolean {
     if (this.deletingSessions.has(sessionId)) return false
+    // A sandbox whose initial create() is still in flight has no persisted mapping yet,
+    // so the in-memory marker stands in for it (deletion routing needs to see it).
+    if (this.pendingCreations.has(sessionId)) return true
     this.setProjectContext(projectId)
     if (this.sessionSandboxes.has(sessionId)) return true
     return this.dataStorage.findSession(sessionId, projectId) !== undefined
+  }
+
+  /**
+   * Read-only check that a session→sandbox mapping belongs to this worktree.
+   * Unlike hasSandbox (which searches every project), this is safe to use for
+   * locationless V2 events: another worktree's plugin instance must not act on
+   * them, or getSandbox would rewrite the session's worktree and sync its changes
+   * into the wrong local checkout.
+   */
+  hasSandboxForWorktree(sessionId: string, projectId: string, worktree: string): boolean {
+    if (this.deletingSessions.has(sessionId)) return false
+    // A sandbox whose initial create() is still in flight has no persisted mapping yet;
+    // its worktree is tracked in memory so a concurrent locationless event still routes
+    // (getSandbox coalesces onto the in-flight creation, so this cannot double-create).
+    if (this.pendingCreations.get(sessionId)?.worktree === worktree) return true
+    const stored = this.dataStorage.findSession(sessionId, projectId)
+    // findSession falls back to the project-level worktree for legacy records, which
+    // can name a different checkout in linked-worktree setups. Without an explicit
+    // per-session worktree there is no safe way to route a locationless event.
+    return stored?.session.worktree !== undefined && stored.session.worktree === worktree
   }
 
   isSessionDeleting(sessionId: string): boolean {

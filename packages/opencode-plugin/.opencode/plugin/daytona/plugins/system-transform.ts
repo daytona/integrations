@@ -3,16 +3,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { PluginInput } from '@opencode-ai/plugin'
-import type { ExperimentalChatSystemTransformInput, ExperimentalChatSystemTransformOutput } from '../core/types'
+export type SessionContext = {
+  system: Array<{ type: 'text'; text: string }>
+}
 
 /**
  * Adds Daytona-specific instructions to the system prompt.
  */
-export async function systemPromptTransform(ctx: PluginInput, repoPath: string) {
-  return async (input: ExperimentalChatSystemTransformInput, output: ExperimentalChatSystemTransformOutput) => {
-    output.system.push(
-      [
+export function systemPromptTransform(repoPath: string) {
+  return (event: SessionContext) => {
+    event.system.push({
+      type: 'text',
+      text: [
         '## Daytona Sandbox Integration',
         'This session is integrated with a Daytona sandbox.',
         `The main project repository is located at: ${repoPath}.`,
@@ -22,6 +24,6 @@ export async function systemPromptTransform(ctx: PluginInput, repoPath: string) 
         'Before showing a preview URL, ensure the server is running in the sandbox on that port.',
         'When the user asks to sync, hand off, or finalize changes, run the gitSync tool and report its result.',
       ].join('\n'),
-    )
+    })
   }
 }

@@ -4,22 +4,20 @@
  */
 
 import { z } from 'zod'
-import type { PluginInput } from '@opencode-ai/plugin'
-import type { ToolContext } from '@opencode-ai/plugin/tool'
+import type { ToolContext } from './context'
 import type { DaytonaSessionManager } from '../core/session-manager'
 
 export const getPreviewURLTool = (
   sessionManager: DaytonaSessionManager,
   projectId: string,
   worktree: string,
-  pluginCtx: PluginInput,
 ) => ({
   description: 'Gets a preview URL for the Daytona sandbox',
   args: {
     port: z.number().int().min(1).max(65535),
   },
   async execute(args: { port: number }, ctx: ToolContext) {
-    const sandbox = await sessionManager.getSandbox(ctx.sessionID, projectId, worktree, pluginCtx)
+    const sandbox = await sessionManager.getSandbox(ctx.sessionID, projectId, worktree)
     const previewLink = await sandbox.getPreviewLink(args.port)
     return `Sandbox Preview URL: ${previewLink.url}`
   },

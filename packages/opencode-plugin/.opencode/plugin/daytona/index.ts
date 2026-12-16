@@ -4,22 +4,13 @@
  */
 
 /**
- * OpenCode Plugin: Daytona Sandbox Integration
+ * OpenCode V2 plugin: Daytona Sandbox Integration
  *
- * OpenCode plugins extend the AI coding assistant by adding custom tools, handling events,
- * and modifying behavior. Plugins are TypeScript/JavaScript modules that export functions
- * which return hooks for various lifecycle events.
- *
- * This plugin integrates Daytona sandboxes with OpenCode, providing isolated development
- * environments for each session. It adds custom tools for file operations, command execution,
- * and search within sandboxes, and automatically cleans up resources when sessions end.
- *
- * Learn more: https://opencode.ai/docs/plugins/
- *
- * Daytona Sandbox Integration Tools
+ * Each OpenCode session runs in an isolated Daytona sandbox. The plugin
+ * registers sandbox-backed tools, syncs session changes back to local git
+ * branches, and cleans up sandboxes when sessions are deleted.
  *
  * Requires:
- * - npm install @daytona/sdk
  * - Environment: DAYTONA_API_KEY
  * - Environment (optional): DAYTONA_SNAPSHOT - snapshot to create sandboxes from
  */
@@ -27,15 +18,19 @@
 import { join } from 'path'
 import { homedir } from 'os'
 import { xdgData } from 'xdg-basedir'
-import type { PluginInput } from '@opencode-ai/plugin'
 import { logger, setLogFilePath } from './core/logger'
 import { DaytonaSessionManager } from './core/session-manager'
 import { SessionGitManager } from './git/session-git-manager'
 import { GatewayHostKeyPin } from './git/gateway-host-key'
-import { toast } from './core/toast'
+import {
+  EVENT_TYPE_SESSION_DELETED,
+  EVENT_TYPE_SESSION_EXECUTION_FAILED,
+  EVENT_TYPE_SESSION_EXECUTION_INTERRUPTED,
+  EVENT_TYPE_SESSION_EXECUTION_SUCCEEDED,
+} from './core/types'
 import { customTools } from './plugins/custom-tools'
-import { eventHandlers } from './plugins/session-events'
-import { systemPromptTransform } from './plugins/system-transform'
+import { eventHandlers, type DaytonaSessionEvent } from './plugins/session-events'
+import { systemPromptTransform, type SessionContext } from './plugins/system-transform'
 
 export type { EventSessionDeleted, LogLevel, SandboxInfo, SessionInfo, ProjectSessionData } from './core/types'
 
@@ -52,31 +47,124 @@ const sessionManager = new DaytonaSessionManager(
   process.env.DAYTONA_SNAPSHOT,
 )
 
-async function daytonaPlugin(ctx: PluginInput) {
-  toast.initialize(ctx.client?.tui)
-  SessionGitManager.useHostKeyPin(new GatewayHostKeyPin(STORAGE_DIR))
-  // Resolve eagerly so the outcome (pinned / manual / inherited / key mismatch) is logged
-  // at startup rather than surfacing only on the first sync; failures here are logged,
-  // and the first transfer re-raises them where they can be reported to the user.
-  SessionGitManager.hostKeyVerification().catch((err) => logger.error(`[host-key] ${err}`))
-  return {
-    tool: await customTools(ctx, sessionManager),
-    event: await eventHandlers(ctx, sessionManager, REPO_PATH),
-    'experimental.chat.system.transform': await systemPromptTransform(ctx, REPO_PATH),
-    // Awaited by OpenCode when the plugin scope closes (newer than the published Hooks
-    // type, ignored by older versions). Draining here keeps a graceful shutdown from
-    // abandoning a git sync that the unawaited `event` hook started on session.idle.
-    // Bounded so a sync stalled on an unreachable sandbox cannot wedge process exit.
-    dispose: async () => {
-      const drained = await SessionGitManager.waitForAllPendingSyncs(60_000)
+function waitFor(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
+  return Promise.race([
+    promise.then(() => true),
+    new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), timeoutMs)
+      timer.unref()
+    }),
+  ])
+}
+
+/**
+ * The subset of the OpenCode V2 plugin context this plugin uses. Keeping it local
+ * means the published .d.ts does not import the optional `@opencode/plugin` peer,
+ * which a consumer who only installs @daytona/opencode does not have.
+ */
+type DaytonaTool = {
+  readonly name: string
+  readonly description: string
+  readonly input: unknown
+  readonly options?: unknown
+  readonly execute: (args: any, ctx: any) => Promise<unknown>
+}
+
+type DaytonaPluginContext = {
+  readonly location: {
+    readonly project: { readonly id: string }
+    readonly directory: string
+  }
+  readonly tool: {
+    transform(callback: (editor: { add(tool: DaytonaTool): void }) => void): Promise<unknown>
+  }
+  readonly session: {
+    hook(name: 'context', callback: (event: SessionContext) => void): Promise<unknown>
+  }
+  readonly event: {
+    subscribe(options: {
+      types: readonly DaytonaSessionEvent['type'][]
+      signal: AbortSignal
+    }): AsyncIterable<DaytonaSessionEvent>
+  }
+}
+
+type DaytonaPluginDefinition = {
+  readonly id: string
+  readonly setup: (ctx: DaytonaPluginContext) => Promise<() => Promise<void>>
+}
+
+const daytonaPlugin = {
+  id: 'daytona',
+  async setup(ctx: DaytonaPluginContext) {
+    const projectId = ctx.location.project.id
+    const worktree = ctx.location.directory
+
+    SessionGitManager.useHostKeyPin(new GatewayHostKeyPin(STORAGE_DIR))
+    // Resolve eagerly so the outcome (pinned / manual / inherited / key mismatch) is logged
+    // at startup rather than surfacing only on the first sync; failures here are logged,
+    // and the first transfer re-raises them where they can be reported to the user.
+    SessionGitManager.hostKeyVerification().catch((err) => logger.error(`[host-key] ${err}`))
+
+    await ctx.tool.transform((editor) => {
+      for (const tool of customTools(sessionManager, projectId, worktree)) {
+        editor.add(tool)
+      }
+    })
+    await ctx.session.hook('context', systemPromptTransform(REPO_PATH))
+
+    const abort = new AbortController()
+    const handleEvent = eventHandlers(sessionManager, projectId, worktree)
+    const eventLoop = (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({
+          types: [
+            EVENT_TYPE_SESSION_DELETED,
+            EVENT_TYPE_SESSION_EXECUTION_SUCCEEDED,
+            EVENT_TYPE_SESSION_EXECUTION_FAILED,
+            EVENT_TYPE_SESSION_EXECUTION_INTERRUPTED,
+          ],
+          signal: abort.signal,
+        })) {
+          try {
+            await handleEvent(event)
+          } catch (err) {
+            // A failed handler must not tear down the stream for every later session.
+            logger.error(`[event] handler failed: ${err}`)
+          }
+        }
+      } catch (err) {
+        if (!abort.signal.aborted) {
+          logger.error(`[event] subscription failed: ${err}`)
+        }
+      }
+    })()
+
+    // Awaited by OpenCode when the plugin scope closes. Stop the event stream first,
+    // then wait for an in-flight handler and drain pending syncs so graceful shutdown
+    // cannot abandon a git transfer or sandbox deletion. The shared deadline bounds
+    // shutdown when a handler or sync is stalled on an unreachable sandbox.
+    return async () => {
+      abort.abort()
+      const deadline = Date.now() + 60_000
+      const eventsStopped = await waitFor(eventLoop, Math.max(0, deadline - Date.now()))
+      if (!eventsStopped) {
+        logger.warn('[dispose] event handler still running after 60s; shutdown will proceed')
+      }
+      const drained = await SessionGitManager.waitForAllPendingSyncs(Math.max(0, deadline - Date.now()))
       if (!drained) {
         for (const sessionId of SessionGitManager.pendingSessionIds()) {
           sessionManager.recordGitReturn(sessionId, 'failed', 'shutdown proceeded before the sync completed')
         }
         logger.warn('[dispose] exiting with git syncs still pending after 60s; a sync may be stalled')
       }
-    },
-  }
-}
+    }
+  },
+} satisfies DaytonaPluginDefinition
 
+/**
+ * Plugin.define is a typed identity helper. This package is CommonJS and the
+ * V2 SDK is an optional ESM-only peer, so export the equivalent definition
+ * object directly rather than importing or re-exporting the SDK type.
+ */
 export default daytonaPlugin
