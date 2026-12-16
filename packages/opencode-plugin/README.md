@@ -138,7 +138,7 @@ tail -f ~/.local/share/opencode/log/daytona.log
 
 ### Sandbox Lifecycle
 
-Sandboxes are created with auto-stop disabled (`autoStopInterval: 0`). They keep running, and billing, until the OpenCode session is deleted. Delete sessions you are done with, or clean up leftover sandboxes in the [Daytona dashboard](https://app.daytona.io/dashboard).
+Sandboxes are created with auto-stop disabled (`autoStopInterval: 0`). They normally keep running, and billing, until the OpenCode session is successfully deleted; if a final sync fails, the sandbox is preserved, so clean up any leftovers in the [Daytona dashboard](https://app.daytona.io/dashboard).
 
 ### Shell Commands
 
