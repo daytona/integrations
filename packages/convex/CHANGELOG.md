@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.2.1](https://github.com/daytona/integrations/compare/convex-v2.2.0...convex-v2.2.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **convex:** accept a null snapshot from the Daytona API ([#161](https://github.com/daytona/integrations/issues/161)) ([34e93b3](https://github.com/daytona/integrations/commit/34e93b3ab42a258f05a412cc199c86c774fddb32))
+
 ## [2.2.0](https://github.com/daytona/integrations/compare/convex-v2.1.0...convex-v2.2.0) (2026-11-02)
 
 
