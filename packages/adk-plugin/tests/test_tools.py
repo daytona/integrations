@@ -1,6 +1,9 @@
-"""Unit tests for Daytona ADK tools."""
+"""Live tests for the Daytona ADK tools (Daytona v2 API)."""
 
+import asyncio
 import os
+import time
+import uuid
 from typing import Generator
 from unittest.mock import MagicMock
 
@@ -26,14 +29,26 @@ pytestmark = pytest.mark.skipif(
 def plugin() -> Generator[DaytonaPlugin, None, None]:
     """Create a DaytonaPlugin instance shared across tests."""
     p = DaytonaPlugin(
-        sandbox_name="test-sandbox",
+        sandbox_name=f"adk-test-{uuid.uuid4().hex[:8]}",
         env_vars={"TEST_ENV": "test_value", "DEBUG": "true"},
         labels={"test": "integration", "project": "daytona-adk"},
         auto_stop_interval=30,
-        auto_delete_interval=60,
+        max_lifetime_seconds=1800,
     )
     yield p
     p.destroy_sandbox()
+
+
+def _wait_for_log(plugin: DaytonaPlugin, process_id: str, text: str) -> str:
+    """Poll a background process's logs until ``text`` appears, then stop the process."""
+    handle = plugin._sandbox.process.connect(process_id)
+    deadline = time.monotonic() + 10
+    output = ""
+    while text not in output and time.monotonic() < deadline:
+        output = "".join(frame.data for frame in handle.logs().items)
+        time.sleep(0.2)
+    handle.kill()
+    return output
 
 
 @pytest.fixture
@@ -105,6 +120,63 @@ class TestExecuteCodeTool:
         )
         assert result["exit_code"] == 0
         assert "hello from ts" in result["result"]
+
+    @pytest.mark.asyncio
+    async def test_execute_python_with_argv(
+        self, plugin: DaytonaPlugin, mock_tool_context: MagicMock
+    ) -> None:
+        """Test that argv reaches sys.argv."""
+        tool = ExecuteCodeTool(plugin._sandbox)
+        result = await tool.run_async(
+            args={"code": "import sys; print(sys.argv[1:])", "argv": ["a b", "c"]},
+            tool_context=mock_tool_context,
+        )
+        assert result["exit_code"] == 0
+        assert "['a b', 'c']" in result["result"]
+
+    @pytest.mark.asyncio
+    async def test_execute_javascript_with_env_and_argv(
+        self, plugin: DaytonaPlugin, mock_tool_context: MagicMock
+    ) -> None:
+        """Test that env and argv reach JavaScript code."""
+        tool = ExecuteCodeTool(plugin._sandbox)
+        result = await tool.run_async(
+            args={
+                "code": "console.log(process.env.MY_VAR, JSON.stringify(process.argv.slice(2)))",
+                "language": "javascript",
+                "env": {"MY_VAR": "js_value"},
+                "argv": ["x", "y z"],
+            },
+            tool_context=mock_tool_context,
+        )
+        assert result["exit_code"] == 0
+        assert 'js_value ["x","y z"]' in result["result"]
+
+    @pytest.mark.asyncio
+    async def test_execute_python_exception(
+        self, plugin: DaytonaPlugin, mock_tool_context: MagicMock
+    ) -> None:
+        """Test that an exception gives a non-zero exit code and its traceback."""
+        tool = ExecuteCodeTool(plugin._sandbox)
+        result = await tool.run_async(
+            args={"code": "print('before')\n1/0"},
+            tool_context=mock_tool_context,
+        )
+        assert result["exit_code"] != 0
+        assert "before" in result["result"]
+        assert "ZeroDivisionError" in result["result"]
+
+    @pytest.mark.asyncio
+    async def test_execute_python_sys_exit(
+        self, plugin: DaytonaPlugin, mock_tool_context: MagicMock
+    ) -> None:
+        """Test that sys.exit(n) reports n."""
+        tool = ExecuteCodeTool(plugin._sandbox)
+        result = await tool.run_async(
+            args={"code": "import sys; sys.exit(3)"},
+            tool_context=mock_tool_context,
+        )
+        assert result["exit_code"] == 3
 
     @pytest.mark.asyncio
     async def test_execute_python_syntax_error(
@@ -283,6 +355,32 @@ class TestReadFileTool:
         assert result["path"] == "/tmp/test_read.txt"
 
     @pytest.mark.asyncio
+    async def test_relative_path_roundtrip(
+        self, plugin: DaytonaPlugin, mock_tool_context: MagicMock
+    ) -> None:
+        """Test that relative paths resolve against the sandbox user's home."""
+        upload = await UploadFileTool(plugin._sandbox).run_async(
+            args={"file_path": "adk-test/relative.txt", "content": "relative content"},
+            tool_context=mock_tool_context,
+        )
+        assert upload["success"] is True
+        assert upload["path"].startswith("/")
+        assert upload["path"].endswith("/adk-test/relative.txt")
+
+        read = await ReadFileTool(plugin._sandbox).run_async(
+            args={"file_path": "adk-test/relative.txt"},
+            tool_context=mock_tool_context,
+        )
+        assert read["content"] == "relative content"
+
+        listed = await ExecuteCommandTool(plugin._sandbox).run_async(
+            args={"command": "cat relative.txt", "cwd": "adk-test"},
+            tool_context=mock_tool_context,
+        )
+        assert listed["exit_code"] == 0
+        assert "relative content" in listed["result"]
+
+    @pytest.mark.asyncio
     async def test_read_nonexistent_file(
         self, plugin: DaytonaPlugin, mock_tool_context: MagicMock
     ) -> None:
@@ -300,17 +398,40 @@ class TestStartLongRunningCommandTool:
 
     @pytest.mark.asyncio
     async def test_start_command(self, plugin: DaytonaPlugin, mock_tool_context: MagicMock) -> None:
-        """Test starting a command in a session."""
+        """Test starting a background process and reading its logs by ID."""
         tool = StartLongRunningCommandTool(plugin._sandbox)
         result = await tool.run_async(
-            args={"command": "echo 'session test'"},
+            args={"command": "echo 'process test'; sleep 60"},
             tool_context=mock_tool_context,
         )
         assert "error" not in result
-        assert "session_id" in result
-        assert result["session_id"].startswith("long-running-")
+        assert result["process_id"]
+        assert result["state"] == "running"
+        assert isinstance(result["pid"], int)
         assert "output" in result
-        assert "exit_code" in result
+        assert result["exit_code"] is None
+
+        # The synchronous client refuses calls from the event loop's thread.
+        output = await asyncio.to_thread(
+            _wait_for_log, plugin, result["process_id"], "process test"
+        )
+        assert "process test" in output
+
+    @pytest.mark.asyncio
+    async def test_start_command_with_timeout(
+        self, plugin: DaytonaPlugin, mock_tool_context: MagicMock
+    ) -> None:
+        """Test that timeout kills the background process."""
+        tool = StartLongRunningCommandTool(plugin._sandbox)
+        result = await tool.run_async(
+            args={"command": "sleep 60", "timeout": 1},
+            tool_context=mock_tool_context,
+        )
+        assert "error" not in result
+        waited = await asyncio.to_thread(
+            lambda: plugin._sandbox.process.connect(result["process_id"]).wait(timeout=15)
+        )
+        assert waited.reason == "timed_out"
 
 
 class TestToolDeclarations:

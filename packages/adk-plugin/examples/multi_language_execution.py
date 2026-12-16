@@ -43,7 +43,7 @@ async def main() -> None:
         print("Testing JavaScript Execution")
         print("=" * 60)
         response = await runner.run_debug(
-            "Execute JavaScript: console.log('Hello from Node.js ' + process.version)"
+            "Execute JavaScript: console.log('Hello from JavaScript on Deno ' + Deno.version.deno)"
         )
         print(f"Response: {response}\n")
 

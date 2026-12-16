@@ -8,9 +8,9 @@ Google ADK plugin for secure code execution in [Daytona](https://www.daytona.io)
 pip install daytona-adk
 ```
 
-This release uses the Daytona SDK 2.x `v0` namespace (`daytona[v0-sdk]>=2,<3`). If your code also uses the `daytona` SDK directly, move those imports and calls to `daytona.v0` as well: one Python environment can only hold one `daytona` version.
+This release runs on the [Daytona v2 API](https://www.daytona.io/docs) (`daytona>=2.13,<3`, the `daytona.v2` namespace). If your code also uses the `daytona` SDK directly, it shares that `daytona` version: one Python environment can only hold one.
 
-Self-hosted / custom API URL: SDK 2.x targets Daytona Cloud only. If you need a custom API URL (self-hosted Daytona), stay on the last release built on Daytona SDK 0.x: `pip install "daytona-adk<1"`.
+Staying on the previous API: to keep using the previous Daytona API (the SDK's `daytona.v0` namespace), pin the previous major release: `pip install "daytona-adk<2"`. Daytona v2 and the 1.x releases target Daytona Cloud only; for a custom API URL (self-hosted Daytona), use the last release built on Daytona SDK 0.x: `pip install "daytona-adk<1"`.
 
 ## Configuration
 
@@ -158,27 +158,35 @@ The plugin provides the following tools to ADK agents:
 
 #### execute_code_in_daytona
 - `code` (required): The code snippet to execute
-- `language` (required): Programming language - `python` (default), `javascript`, or `typescript`
+- `language`: Programming language - `python` (default), `javascript`, or `typescript`
 - `env`: Environment variables as key-value pairs
 - `argv`: Command line arguments
 - `timeout`: Timeout in seconds
 
+Returns `result` (stdout, stderr, the value of a trailing expression, and the traceback of an uncaught error) and `exit_code`. A timeout also returns `error`.
+
+Each call runs in a fresh interpreter, so no state carries over between calls. Python runs in an IPython kernel. JavaScript and TypeScript run on [Deno](https://deno.com) (downloaded from `dl.deno.land` on the first JavaScript/TypeScript run in a sandbox): use `import` (for example `import fs from "node:fs"`) instead of `require`, and TypeScript is not type-checked. `argv` is passed through `sys.argv` (Python, `sys.argv[0]` is `-c`) and `process.argv` (JavaScript/TypeScript), with one line of setup code added before yours.
+
 #### execute_command_in_daytona
 - `command` (required): The shell command to execute
-- `cwd`: Working directory
+- `cwd`: Working directory (relative paths resolve against the sandbox user's home directory)
 - `env`: Environment variables
-- `timeout`: Timeout in seconds
+- `timeout`: Timeout in seconds; the command is killed when it expires
+
+Returns `result` (stdout and stderr) and `exit_code`. A timeout also returns `error`.
 
 #### upload_file_to_daytona
-- `file_path` (required): Destination path for the file
+- `file_path` (required): Destination path for the file (relative paths resolve against the sandbox user's home directory; missing parent directories are created)
 - `content` (required): File content to upload
 
 #### read_file_from_daytona
-- `file_path` (required): Path of the file to read
+- `file_path` (required): Path of the file to read (relative paths resolve against the sandbox user's home directory)
 
 #### start_long_running_command_daytona
 - `command` (required): The command to start
-- `timeout`: Timeout in seconds
+- `timeout`: Maximum run time in seconds; the process is killed when it expires. Omit it to keep the process running.
+
+Returns `process_id`, `pid` (stop the process with `kill <pid>`), `state`, the `output` written so far and `exit_code` (`None` while it runs).
 
 ## Plugin Configuration
 
@@ -189,10 +197,23 @@ DaytonaPlugin(
     sandbox_name="my-sandbox",        # Optional sandbox name
     env_vars={"KEY": "value"},        # Environment variables for the sandbox
     labels={"env": "dev"},            # Custom labels
-    auto_stop_interval=15,            # Auto-stop after N minutes (0 to disable)
-    auto_delete_interval=60,          # Auto-delete stopped sandbox after N minutes
+    auto_stop_interval=15,            # Delete after N idle minutes (default 15, 0 to disable)
+    max_lifetime_seconds=86400,       # Delete N seconds after creation (default 86400 = 24 h)
 )
 ```
+
+The sandbox is created when the plugin is constructed and deleted when the plugin closes (the runner calls `close()` on exit), after `auto_stop_interval` minutes without activity, or `max_lifetime_seconds` after creation, whichever comes first. Daytona v2 always applies a lifetime to a sandbox (300 seconds when none is set), so raise `max_lifetime_seconds` for agents that run longer than a day.
+
+The sandbox runs Daytona's default image (Debian with Python 3.12, git and curl) as `root`, with home directory `/root`.
+
+### Changes from 1.x (Daytona v2)
+
+- `auto_stop_interval` now deletes the idle sandbox instead of stopping it; a deleted sandbox and its files are gone.
+- `auto_delete_interval` is deprecated and ignored (it emits a `DeprecationWarning`): v2 has no retention period after a stop. Use `max_lifetime_seconds` to bound the sandbox's lifetime.
+- New `max_lifetime_seconds` option (default 24 hours).
+- JavaScript and TypeScript run on Deno instead of Node.js and ts-node (see [execute_code_in_daytona](#execute_code_in_daytona)).
+- `start_long_running_command_daytona` returns `process_id`, `pid` and `state` instead of `session_id`, and `timeout` now limits how long the process runs.
+- Relative paths resolve against the sandbox user's home directory, which is `/root` (it was `/home/daytona`).
 
 ## Examples
 
@@ -223,7 +244,10 @@ packages/adk-plugin/
 │   ├── file_operations.py           # Script upload and file reading
 │   └── long_running_process.py      # Background process management
 ├── tests/
-│   └── test_tools.py         # Tool unit tests
+│   ├── test_plugin.py        # Plugin unit tests (offline, mocked SDK)
+│   ├── test_sdk_contract.py  # Checks the installed SDK has the v2 calls used
+│   ├── test_tools_offline.py # Tool unit tests (offline, mocked SDK)
+│   └── test_tools.py         # Live tool tests (need DAYTONA_API_KEY)
 └── pyproject.toml
 ```
 
@@ -235,7 +259,8 @@ packages/adk-plugin/
    - Implements lifecycle callbacks
 
 2. **Tools**: ADK tool implementations using `BaseTool`
-   - Each tool wraps Daytona SDK operations
+   - Each tool wraps Daytona v2 SDK operations, run in a worker thread so the
+     agent's event loop is not blocked
    - Shared sandbox instance for state persistence
 
 ## License
