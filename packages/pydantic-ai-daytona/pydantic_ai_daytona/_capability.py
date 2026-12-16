@@ -10,7 +10,7 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.tools import AgentDepsT
 from pydantic_ai.toolsets import AgentToolset
 
-from pydantic_ai_daytona._session import DaytonaSandboxSession
+from pydantic_ai_daytona._session import DaytonaSandboxSession, network_policy
 from pydantic_ai_daytona._tool_output import DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES
 from pydantic_ai_daytona._toolset import DaytonaSandboxToolset
 
@@ -41,7 +41,7 @@ class DaytonaSandbox(AbstractCapability[AgentDepsT]):
     Gives the agent tools to run commands and manage files inside a Daytona sandbox,
     a place to execute untrusted or model-generated code without touching the host.
     By default each run gets a fresh sandbox (created from `snapshot`, `image`, or the
-    Daytona default snapshot) that is deleted when the run ends. To keep one sandbox
+    Daytona default image) that is deleted when the run ends. To keep one sandbox
     across runs, either set `sandbox_id` to attach to a sandbox you manage elsewhere,
     or pass a `session` you own (an entered `DaytonaSandboxSession`) so you control its
     lifetime. The capability never opens or terminates a `session` you pass.
@@ -60,20 +60,24 @@ class DaytonaSandbox(AbstractCapability[AgentDepsT]):
     """
 
     snapshot: str | None = None
-    """Daytona snapshot to create owned sandboxes from (None uses the Daytona default).
+    """Name or id (`img_...`) of a Daytona image to create owned sandboxes from (None uses the
+    Daytona default image, `daytona-base`).
 
-    Mutually exclusive with `image`.
+    Daytona v2 replaced v0 snapshots with images: pass the name of an image registered in
+    your Daytona project. Mutually exclusive with `image`.
     """
 
     image: str | None = None
-    """Container image to create owned sandboxes from, as a registry tag (e.g. `python:3.12-slim`).
+    """Container image to create owned sandboxes from, as a registry reference (e.g.
+    `python:3.12-slim`).
 
-    Daytona builds a sandbox directly from the image. Mutually exclusive with `snapshot`;
-    prefer `snapshot` for faster startup.
+    Daytona imports the reference as a project image before creating the sandbox (repeated
+    imports of the same reference reuse that image). Mutually exclusive with `snapshot`;
+    prefer `snapshot` with an image you registered in advance for faster startup.
     """
 
     sandbox_id: str | None = None
-    """Attach by id, resuming stopped, archived, or paused sandboxes.
+    """Attach by id, starting stopped and resuming paused sandboxes.
     This capability never deletes attached sandboxes; creation-only settings are incompatible.
     """
 
@@ -102,10 +106,12 @@ class DaytonaSandbox(AbstractCapability[AgentDepsT]):
     """OS user commands run as in an owned sandbox (the Daytona default user when None)."""
 
     ephemeral: bool | None = None
-    """If True, Daytona deletes an owned sandbox as soon as it stops.
+    """Set False to create a persistent owned sandbox (None and True create an ephemeral one).
 
-    Shorthand for `auto_delete_interval=0`, so it cannot be combined with
-    `auto_delete_interval`. A stronger cleanup backstop for per-run sandboxes.
+    When its lifetime or idle timeout fires, Daytona deletes an ephemeral sandbox but only
+    stops a persistent one, keeping its disk until it is deleted. Owned sandboxes are
+    deleted when the run ends either way; this only changes what happens to a sandbox that
+    outlives its run (a crashed process, or a long-lived `session`).
     """
 
     network_block_all: bool | None = None
@@ -115,30 +121,35 @@ class DaytonaSandbox(AbstractCapability[AgentDepsT]):
     """
 
     network_allow_list: str | None = None
-    """Comma-separated CIDR list an owned sandbox may reach (all other traffic follows
-    `network_block_all`)."""
+    """Comma-separated public IPv4 CIDRs an owned sandbox may reach; all other egress is
+    blocked (cannot be combined with `network_block_all=False`)."""
 
     domain_allow_list: str | None = None
-    """Comma-separated domain list an owned sandbox may reach."""
+    """Comma-separated domains an owned sandbox may reach; all other egress is blocked
+    (cannot be combined with `network_block_all=False`)."""
 
     auto_stop_interval: int | None = None
-    """Minutes of inactivity before Daytona stops an owned sandbox (None uses the Daytona default).
+    """Minutes of inactivity before Daytona deletes an owned sandbox, or stops it when
+    `ephemeral=False` (None uses 15 minutes).
 
     Owned sandboxes are deleted when the run ends; this is the server-side backstop for
-    sandboxes orphaned by a crash. Set `0` to disable auto-stop.
+    sandboxes orphaned by a crash. Set `0` to disable the idle timeout.
     """
 
-    auto_delete_interval: int | None = None
-    """Minutes after stopping before Daytona deletes an owned sandbox (None uses the Daytona default).
+    lifetime_seconds: int | None = None
+    """Seconds an owned sandbox may exist before Daytona deletes it, or stops it when
+    `ephemeral=False` (None uses 86400, one day).
 
-    Set `0` to delete immediately on stop; negative values disable auto-deletion.
+    The deadline counts from creation, whether or not the sandbox is in use, so set it above
+    your longest run (or the lifetime of a `session` you keep open across runs).
     """
 
     api_key: str | None = None
     """Daytona API key (falls back to the `DAYTONA_API_KEY` environment variable)."""
 
-    target: str | None = None
-    """Daytona target region (falls back to `DAYTONA_TARGET`, then the Daytona default)."""
+    region: str | None = None
+    """Daytona region to create owned sandboxes in (e.g. `us-east-iad-2`; None lets Daytona
+    choose)."""
 
     default_command_timeout: float = 60.0
     """Default timeout in seconds for one `run_command`, used when the model omits one."""
@@ -176,13 +187,7 @@ class DaytonaSandbox(AbstractCapability[AgentDepsT]):
             self.labels = dict(self.labels)
         if self.snapshot is not None and self.image is not None:
             raise ValueError("snapshot and image are mutually exclusive; pass at most one.")
-        # The SDK treats `ephemeral` as `auto_delete_interval=0` and silently overrides a
-        # conflicting interval with only a warning; fail fast here instead.
-        if self.ephemeral and self.auto_delete_interval is not None:
-            raise ValueError(
-                "ephemeral already deletes the sandbox when it stops (auto_delete_interval=0); "
-                "drop auto_delete_interval or set ephemeral=False."
-            )
+        network_policy(self.network_block_all, self.network_allow_list, self.domain_allow_list)
 
         # There are three modes: owned (the default), attach (`sandbox_id`), and injected
         # (`session`). Attach and injected both reuse an existing sandbox, so any setting
@@ -221,12 +226,16 @@ class DaytonaSandbox(AbstractCapability[AgentDepsT]):
                 f"default_command_timeout must be a positive finite number, got {timeout!r}."
             )
 
-        for name, interval in (
-            ("auto_stop_interval", self.auto_stop_interval),
-            ("auto_delete_interval", self.auto_delete_interval),
-        ):
-            if interval is not None and type(interval) is not int:
-                raise ValueError(f"{name} must be an integer or None, got {interval!r}.")
+        interval = self.auto_stop_interval
+        if interval is not None and (type(interval) is not int or interval < 0):
+            raise ValueError(
+                f"auto_stop_interval must be a non-negative integer or None, got {interval!r}."
+            )
+        lifetime = self.lifetime_seconds
+        if lifetime is not None and (type(lifetime) is not int or lifetime <= 0):
+            raise ValueError(
+                f"lifetime_seconds must be a positive integer or None, got {lifetime!r}."
+            )
 
         # Validated explicitly because the agent-spec path does not type-check
         # custom-capability dataclass fields; a bad value should fail here, not
@@ -247,14 +256,15 @@ class DaytonaSandbox(AbstractCapability[AgentDepsT]):
                 ("network_allow_list", self.network_allow_list),
                 ("domain_allow_list", self.domain_allow_list),
                 ("auto_stop_interval", self.auto_stop_interval),
-                ("auto_delete_interval", self.auto_delete_interval),
+                ("lifetime_seconds", self.lifetime_seconds),
+                ("region", self.region),
             )
             if value is not None
         ]
-        # Boolean settings declare their Daytona server default: explicitly requesting
-        # the default is a no-op for a reused sandbox, anything else is flagged.
+        # Boolean settings declare their creation default: explicitly requesting the
+        # default is a no-op for a reused sandbox, anything else is flagged.
         for name, value, server_default in (
-            ("ephemeral", self.ephemeral, False),
+            ("ephemeral", self.ephemeral, True),
             ("network_block_all", self.network_block_all, False),
         ):
             if value is not None and value is not server_default:
@@ -268,7 +278,6 @@ class DaytonaSandbox(AbstractCapability[AgentDepsT]):
             ("sandbox_id", self.sandbox_id),
             ("workdir", self.workdir),
             ("api_key", self.api_key),
-            ("target", self.target),
         ):
             if value is not None:
                 conflicts.append(name)
@@ -305,9 +314,9 @@ class DaytonaSandbox(AbstractCapability[AgentDepsT]):
             network_allow_list=self.network_allow_list,
             domain_allow_list=self.domain_allow_list,
             auto_stop_interval=self.auto_stop_interval,
-            auto_delete_interval=self.auto_delete_interval,
+            lifetime_seconds=self.lifetime_seconds,
             api_key=self.api_key,
-            target=self.target,
+            region=self.region,
             default_command_timeout=self.default_command_timeout,
             max_command_timeout=self.max_command_timeout,
             max_output_bytes=self.max_output_bytes,

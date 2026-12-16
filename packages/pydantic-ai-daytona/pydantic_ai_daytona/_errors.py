@@ -1,15 +1,36 @@
 """Daytona failure translation and control-plane probing."""
 
-from daytona.v0 import (
-    AsyncSandbox,
+from daytona import (
     DaytonaAuthenticationError,
     DaytonaError,
-    DaytonaFileNotFoundError,
     DaytonaForbiddenError,
     DaytonaGoneError,
     DaytonaNotFoundError,
-    DaytonaSessionEndedError,
-    SandboxState,
+)
+from daytona.v2 import (
+    AsyncSandbox,
+    FileAccessDeniedError,
+    ImageNotFoundError,
+    ProcessNotFoundError,
+    ProtectedProcessError,
+    SandboxTerminalStateError,
+    SessionEndedError,
+    SessionNotFoundError,
+)
+from daytona.v2 import FileNotFoundError as DaytonaFileNotFoundError
+
+GONE_STATES = ("destroying", "destroyed")
+RESTARTABLE_STATES = ("stopping", "stopped", "pausing", "paused")
+
+# These subclass not-found/gone/forbidden but say nothing about the sandbox or the credentials.
+_RETRYABLE_SUBCLASSES = (
+    DaytonaFileNotFoundError,
+    FileAccessDeniedError,
+    ImageNotFoundError,
+    ProcessNotFoundError,
+    ProtectedProcessError,
+    SessionEndedError,
+    SessionNotFoundError,
 )
 
 
@@ -26,15 +47,16 @@ class DaytonaSandboxAuthError(DaytonaSandboxTerminalError):
 
 
 def map_error(error: DaytonaError, action: str) -> DaytonaSandboxError:
+    if isinstance(error, _RETRYABLE_SUBCLASSES):
+        return DaytonaSandboxError(f"Failed {action}: {error}")
     if isinstance(error, (DaytonaAuthenticationError, DaytonaForbiddenError)):
         return DaytonaSandboxAuthError(f"Daytona rejected the credentials while {action}: {error}")
-    # These subclass not-found/gone but do not mean the sandbox itself is gone.
-    if isinstance(error, (DaytonaFileNotFoundError, DaytonaSessionEndedError)):
-        return DaytonaSandboxError(f"Failed {action}: {error}")
     if isinstance(error, (DaytonaNotFoundError, DaytonaGoneError)):
         return DaytonaSandboxTerminalError(
             f"The sandbox is gone (it may have been deleted) while {action}: {error}"
         )
+    if isinstance(error, SandboxTerminalStateError):
+        return DaytonaSandboxTerminalError(f"The sandbox is unusable while {action}: {error}")
     return DaytonaSandboxError(f"Failed {action}: {error}")
 
 
@@ -43,22 +65,22 @@ async def operation_error(
 ) -> DaytonaSandboxError:
     """Probe ambiguous SDK failures only; an inconclusive probe preserves the original error."""
     mapped = map_error(error, action)
-    if type(mapped) is not DaytonaSandboxError or isinstance(
-        error, (DaytonaFileNotFoundError, DaytonaSessionEndedError)
-    ):
+    if type(mapped) is not DaytonaSandboxError or isinstance(error, _RETRYABLE_SUBCLASSES):
         return mapped
     try:
-        await sandbox.refresh_data(request_timeout=30)
+        await sandbox.refresh_data()
     except DaytonaNotFoundError:
         return DaytonaSandboxTerminalError(f"The sandbox is gone while {action}: {error}")
     except (DaytonaAuthenticationError, DaytonaForbiddenError) as probe_error:
         return map_error(probe_error, action)
     except DaytonaError:
         return mapped
-    if sandbox.state in (SandboxState.DESTROYING, SandboxState.DESTROYED):
+    if sandbox.state in GONE_STATES:
         return DaytonaSandboxTerminalError(f"The sandbox is gone while {action}: {error}")
-    if sandbox.state in (SandboxState.STOPPED, SandboxState.ARCHIVED, SandboxState.PAUSED):
+    if sandbox.state in RESTARTABLE_STATES:
         return DaytonaSandboxTerminalError(
             f"The sandbox stopped while {action}; attach again to restart it: {error}"
         )
+    if sandbox.state == "error":
+        return DaytonaSandboxTerminalError(f"The sandbox failed while {action}: {error}")
     return mapped
