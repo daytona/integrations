@@ -1,0 +1,64 @@
+packages/adk-plugin/daytona_adk/tools.py
+  s_450ac551abf6bb::t_7be0eaaadf486c 167,175
+  s_450ac551abf6bb::t_80fd6f60615339 6-7,9-12,14,20,22-97,127-129,151,154,161-164,166,168-174,176-194,201,226-229,244,254-268,274,295-298,309,317-320,326,345-348,355,362-365,371,378-381,400-403,410,418-421,423-427
+packages/adk-plugin/tests/test_plugin.py
+  s_450ac551abf6bb::t_d1bcbcdd8c64ac 1,3-6,9-10,14-15,17-39,41-122
+  s_450ac551abf6bb::t_c2d48af5d33d2a 123-157,160-161
+packages/adk-plugin/tests/test_tools_offline.py
+  s_450ac551abf6bb::t_418490cfffe7a6 160
+  s_450ac551abf6bb::t_3fcbd3a0b9ee44 1-159,161-303
+  s_450ac551abf6bb::t_2885870591b802 304-323
+packages/adk-plugin/daytona_adk/plugin.py
+  s_450ac551abf6bb::t_23dd61f6838bf0 9-11,19
+  s_450ac551abf6bb::t_cc0a8b68e31aca 44-49,60-64,72-79,91,95-110
+  s_450ac551abf6bb::t_a4b3effa2fa2d3 32-33
+  s_450ac551abf6bb::t_34fd4cdf7e5241 7,20,34-43,111-128,130-131,135-137,139-143,206-207,214-219
+packages/adk-plugin/tests/test_tools.py
+  s_450ac551abf6bb::t_32cf0eb6bb7886 133,151,164,178,365,373,379,417,429,431-433
+  s_3d3f8835e74c1f::t_7425e78b22eb2b 1,3,5-6,32,36,42-53,124-132,134-150,152-163,165-177,179-180,357-364,366-372,374-378,380-382,401,404,408-410,412-416,418-428,430,434
+packages/adk-plugin/README.md
+  s_450ac551abf6bb::t_926279dd71955a 13
+  s_a7059053b34d33::t_5c3a54bcf74c44 11,161,166-169,172,174-176,179,183,187-189,200-201,205-217,247-250,262-263
+packages/adk-plugin/tests/test_sdk_contract.py
+  s_450ac551abf6bb::t_3ff4cb20e54247 1-50
+packages/adk-plugin/examples/multi_language_execution.py
+  s_450ac551abf6bb::t_95e38ef5d5a7d9 46
+packages/adk-plugin/examples/patterns/with_app.py
+  s_450ac551abf6bb::t_a5ee6ae06e4214 27
+packages/adk-plugin/examples/patterns/with_runner.py
+  s_450ac551abf6bb::t_1901c7012e864f 44
+packages/adk-plugin/pyproject.toml
+  s_450ac551abf6bb::t_34a87ca063846d 28
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "647d922a7453b7e41f1304bec8dd649198b44216",
+  "prompts": {},
+  "sessions": {
+    "s_3d3f8835e74c1f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d80430bfcffeojHHFWy0YWYH0h",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    },
+    "s_450ac551abf6bb": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d8044353effeZ0VPcyJKDVx2bf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    },
+    "s_a7059053b34d33": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d8042c579ffeAuZbnJpE44bAoV",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
