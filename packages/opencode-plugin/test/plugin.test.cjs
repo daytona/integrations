@@ -200,7 +200,7 @@ test('shell tool forwards workdir and timeout to the sandbox', async (t) => {
       },
       async executeSessionCommand(sessionId, req, timeout) {
         calls.push({ sessionId, req, timeout })
-        return { cmdId: 'cmd-1' }
+        return { cmdId: 'cmd-1', exitCode: 0 }
       },
     },
   })
@@ -246,7 +246,7 @@ test('shell tool quotes a workdir containing a single quote', async (t) => {
       },
       async executeSessionCommand(sessionId, req) {
         calls.push(req)
-        return { cmdId: 'cmd-2' }
+        return { cmdId: 'cmd-2', exitCode: 0 }
       },
     },
   })
@@ -261,6 +261,44 @@ test('shell tool quotes a workdir containing a single quote', async (t) => {
   )
 
   assert.deepEqual(calls[0], { command: `cd '/w'\\''o rk'` })
+  await cleanup()
+})
+
+test('background shell commands fail when the workdir does not exist', async (t) => {
+  const calls = []
+  const original = DaytonaSessionManager.prototype.getSandbox
+  DaytonaSessionManager.prototype.getSandbox = async () => ({
+    process: {
+      async getSession() {
+        return {}
+      },
+      async executeSessionCommand(sessionId, req) {
+        calls.push({ sessionId, req })
+        if (req.command.startsWith('cd ')) {
+          return { cmdId: 'cd', exitCode: 1, stderr: 'cd: no such file or directory' }
+        }
+        return { cmdId: 'cmd-unreached', exitCode: 0 }
+      },
+    },
+  })
+  t.after(() => {
+    DaytonaSessionManager.prototype.getSandbox = original
+  })
+
+  const { tools, cleanup } = await setupPlugin(t)
+  const shell = tools.find((tool) => tool.name === 'shell')
+
+  await assert.rejects(
+    shell.execute(
+      { command: 'pwd', workdir: '/missing', background: true },
+      { sessionID: 's-1' },
+    ),
+    /Failed to change working directory to \/missing .*exit code 1.*no such file or directory/,
+  )
+  // The command must not run in whatever directory the exec session already had.
+  assert.deepEqual(calls, [
+    { sessionId: 'exec-session-s-1', req: { command: "cd '/missing'" } },
+  ])
   await cleanup()
 })
 

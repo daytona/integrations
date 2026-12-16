@@ -79,11 +79,11 @@ type DaytonaPluginContext = {
     transform(callback: (editor: { add(tool: DaytonaTool): void }) => void): Promise<unknown>
   }
   readonly session: {
-    hook(name: string, callback: (event: SessionContext) => void): Promise<unknown>
+    hook(name: 'context', callback: (event: SessionContext) => void): Promise<unknown>
   }
   readonly event: {
     subscribe(options: {
-      types: readonly string[]
+      types: readonly DaytonaSessionEvent['type'][]
       signal: AbortSignal
     }): AsyncIterable<DaytonaSessionEvent>
   }

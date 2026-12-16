@@ -1,0 +1,10 @@
+{
+  // Type-only checks for the test tree. Not part of the published build, but run
+  // by `npm run typecheck` so the local plugin context type is checked against
+  // the real @opencode/plugin API.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [".opencode/plugin/**/*.ts", "test/**/*.ts"]
+}

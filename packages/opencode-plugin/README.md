@@ -136,6 +136,14 @@ tail -f ~/.local/share/opencode/log/daytona.log
 
 ## How It Works
 
+### Sandbox Lifecycle
+
+Sandboxes are created with auto-stop disabled (`autoStopInterval: 0`). They keep running, and billing, until the OpenCode session is deleted. Delete sessions you are done with, or clean up leftover sandboxes in the [Daytona dashboard](https://app.daytona.io/dashboard).
+
+### Shell Commands
+
+Foreground shell commands time out after two minutes by default, matching OpenCode's built-in `shell`. The model can pass a longer `timeout`, and background commands have no timeout.
+
 ### File Synchronization
 
 The plugin uses git to synchronize files between the sandbox and your local system. This happens automatically and in the background, keeping your copy of the code up-to-date without exposing your system to the agent.

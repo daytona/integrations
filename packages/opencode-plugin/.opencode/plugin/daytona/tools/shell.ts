@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { isAbsolute, posix } from 'path'
+import { posix } from 'path'
 import { z } from 'zod'
 // DaytonaNotFoundError comes from the root on purpose: it also matches errors from a
 // second loaded copy of the SDK, which the `/v0` class doesn't.
@@ -40,7 +40,7 @@ export const shellTool = (
     // Relative workdirs resolve from the sandbox project directory, the implicit cwd
     // of every sandbox tool. Absolute paths are used as given.
     const cwd = args.workdir
-      ? isAbsolute(args.workdir) ? args.workdir : posix.join(repoPath, args.workdir)
+      ? posix.isAbsolute(args.workdir) ? args.workdir : posix.join(repoPath, args.workdir)
       : repoPath
     // Background commands have no timeout in the built-in, even when the model passes
     // one; a finite value would only bound the request that starts the async command.
@@ -58,9 +58,18 @@ export const shellTool = (
         }
         await sandbox.process.createSession(execSessionId)
       }
-      await sandbox.process.executeSessionCommand(execSessionId, {
+      const cdResult = await sandbox.process.executeSessionCommand(execSessionId, {
         command: `cd ${shellQuote(cwd)}`,
       })
+      // The exec session keeps its cwd between commands, so a failed cd would
+      // otherwise run the command in the repo root or a previous workdir.
+      if (cdResult.exitCode !== 0) {
+        const detail = (cdResult.stderr || cdResult.output || '').trim()
+        throw new Error(
+          `Failed to change working directory to ${cwd} in the sandbox ` +
+            `(exit code ${cdResult.exitCode ?? 'unknown'})${detail ? `: ${detail}` : ''}`,
+        )
+      }
       const result = await sandbox.process.executeSessionCommand(execSessionId, {
         command: args.command,
         runAsync: true,
