@@ -1,7 +1,7 @@
 {
   "name": "@daytona/pi",
   "version": "1.0.0",
-  "description": "Pi coding agent extension that runs all tool calls inside a remote, ephemeral Daytona sandbox while the agent runs locally",
+  "description": "Pi coding agent extension that runs all tool calls inside a remote Daytona sandbox while the agent runs locally",
   "type": "module",
   "repository": {
     "type": "git",
@@ -33,14 +33,16 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "smoke": "node scripts/smoke.mjs",
-    "check": "npm run typecheck && npm run smoke",
+    "test": "node --test scripts/unit.test.mjs",
+    "check": "npm run typecheck && npm run smoke && npm test",
     "test:bash-bg": "node scripts/bash-bg.mjs",
     "test:recovery": "node scripts/recovery.mjs",
     "test:cwd": "node scripts/cwd.mjs",
-    "test:live": "npm run test:bash-bg && npm run test:recovery && npm run test:cwd"
+    "test:session": "node scripts/session.mjs",
+    "test:live": "npm run test:bash-bg && npm run test:recovery && npm run test:cwd && npm run test:session"
   },
   "dependencies": {
-    "@daytona/sdk": "^2.0.0"
+    "@daytona/sdk": "^2.13.0"
   },
   "engines": {
     "node": ">=22.15.0"

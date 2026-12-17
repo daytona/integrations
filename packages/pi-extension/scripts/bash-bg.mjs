@@ -44,13 +44,17 @@ const check = (cond, msg, detail) => {
 
 const { createBashOps } = await jiti.import(path.join(root, 'src/ops.ts'))
 
+// Extra labels for the test sandbox, e.g. PI_DAYTONA_TEST_LABELS='{"purpose":"ci"}'.
+const labels = { 'created-by': 'pi-daytona-test', ...JSON.parse(process.env.PI_DAYTONA_TEST_LABELS || '{}') }
+
 const daytona = new Daytona()
 // Create inside the guarded block so a setup failure is reported as a failed
 // check (deterministic PASS/FAIL) instead of aborting with a raw rejection.
 let sandbox
 try {
-  sandbox = await daytona.v0.create({ ephemeral: true, labels: { 'created-by': 'pi-daytona-test' } })
-  const home = (await sandbox.getUserHomeDir()) ?? '/home/daytona'
+  // Ephemeral: Daytona deletes it after 15 minutes even if this run crashes.
+  sandbox = await daytona.v2.create({ labels, lifecyclePolicy: { timeoutSeconds: 900, onTimeout: 'delete' } })
+  const home = (await sandbox.exec('printf %s "$HOME"')).stdout
   const ops = createBashOps(sandbox)
   // Bound every exec with a watchdog: the whole point of this test is that a
   // backgrounded command must NOT hang ops.exec. Without a timeout a regression
@@ -119,7 +123,8 @@ try {
   check(false, 'aborted early', e?.message)
 } finally {
   if (sandbox) await sandbox.delete().catch(() => {})
-  console.log('  (sandbox deleted)')
+  console.log(`  (sandbox ${sandbox?.id ?? '-'} deleted)`)
+  await daytona.close()
 }
 
 console.log(`\n${fail === 0 ? 'PASS' : 'FAIL'}: ${pass} passed, ${fail} failed`)

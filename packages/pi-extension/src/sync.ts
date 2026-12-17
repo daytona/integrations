@@ -13,7 +13,7 @@
  * nothing ahead of its remote is skipped.
  */
 
-import type { Sandbox } from '@daytona/sdk/v0'
+import type { Sandbox } from '@daytona/sdk/v2'
 import { withRecovery } from './sandbox.ts'
 
 const PUSH_USERNAME = 'x-access-token'
@@ -54,8 +54,8 @@ async function doPush(target: PushTarget, token: string | undefined): Promise<Pu
   const { sandbox, cwd } = target
   const status = await withRecovery(sandbox, () => sandbox.git.status(cwd))
   // Nothing to push: no local commits ahead of the remote branch.
-  if ((status.ahead ?? 0) <= 0) return { pushed: false }
+  if (status.ahead <= 0) return { pushed: false }
 
-  await withRecovery(sandbox, () => sandbox.git.push(cwd, PUSH_USERNAME, token))
+  await withRecovery(sandbox, () => sandbox.git.push(cwd, { username: PUSH_USERNAME, password: token }))
   return { pushed: true }
 }

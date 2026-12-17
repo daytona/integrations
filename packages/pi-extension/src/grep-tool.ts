@@ -15,7 +15,7 @@
  * of Pi's grep output closely enough for the model.
  */
 
-import type { Sandbox } from '@daytona/sdk/v0'
+import type { Sandbox } from '@daytona/sdk/v2'
 import { execCommand } from './sandbox.ts'
 import { shellQuote } from './util.ts'
 
@@ -66,7 +66,7 @@ export async function runRemoteGrep(sandbox: Sandbox, cwd: string, params: GrepP
   if (glob) gp.push(`--include=${shellQuote(glob)}`)
   gp.push('--', shellQuote(pattern), shellQuote(searchDir))
 
-  // Strict-POSIX grep fallback (used only on bash-less + rg-less snapshots —
+  // Strict-POSIX grep fallback (used only on bash-less + rg-less images —
   // the deepest fallback path). Uses `find … -exec grep` with ONLY POSIX flags
   // (-n, -i, -F, -e). Trades away `-I` (skip binaries) and `-C` (context) for
   // universal portability; those are GNU extensions strict POSIX grep lacks.
@@ -79,14 +79,14 @@ export async function runRemoteGrep(sandbox: Sandbox, cwd: string, params: GrepP
   if (literal) posixGp.push('-F')
   posixGp.push('-e', shellQuote(pattern), '/dev/null', '{}', '+')
 
-  // Two shell paths depending on whether the snapshot has bash:
+  // Two shell paths depending on whether the image has bash:
   //
   //   bash present (default Daytona images) -> STREAMING via pipe-to-head.
   //     The search dies via SIGPIPE after `max` matches instead of buffering
   //     the entire result set. `PIPESTATUS[0]` preserves the search's real exit
   //     code across the pipe (which would otherwise report `head`'s 0).
   //
-  //   bash absent (Alpine/busybox/dash-only snapshots) -> BUFFERED via temp
+  //   bash absent (Alpine/busybox/dash-only images) -> BUFFERED via temp
   //     file (same idiom as ops.ts `backgroundSafe`). Loses streaming perf but
   //     works everywhere and still preserves exit codes.
   //
@@ -127,10 +127,10 @@ export async function runRemoteGrep(sandbox: Sandbox, cwd: string, params: GrepP
   ].join('\n')
 
   const res = await execCommand(sandbox, command, cwd)
-  if ((res.exitCode ?? 0) !== 0) {
-    throw new Error(`grep failed in ${searchDir} (exit ${res.exitCode})`)
+  if (res.exitCode !== 0) {
+    throw new Error(`grep failed in ${searchDir} (exit ${res.exitCode ?? res.reason})`)
   }
-  const text = (res.result ?? res.artifacts?.stdout ?? '').replace(/\s+$/, '')
+  const text = res.stdout.replace(/\s+$/, '')
   const body = text.length > 0 ? text : `No matches found for /${pattern}/ in ${searchDir}`
   return { content: [{ type: 'text', text: body }], details: undefined }
 }
