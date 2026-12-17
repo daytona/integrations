@@ -4,7 +4,7 @@ from typing import Any
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from _client import build_client, get_sandbox
+from _client import get_sandbox, resolve_path, run
 
 
 class SearchFilesTool(Tool):
@@ -21,15 +21,17 @@ class SearchFilesTool(Tool):
         if not pattern:
             raise ValueError("pattern is required")
 
-        daytona = build_client(self.runtime.credentials)
-        sandbox = get_sandbox(daytona, sandbox_id)
-        # search_files returns a SearchFilesResponse with a .files list, not a list
-        result = sandbox.fs.search_files(path, pattern)
-        files = result.files
+        async def glob(daytona: Any) -> tuple[str, list[str]]:
+            sandbox = await get_sandbox(daytona, sandbox_id)
+            root = await resolve_path(sandbox, path)
+            # glob matches file names (not paths) at any depth below root.
+            return root, list((await sandbox.fs.glob(root, pattern)).items)
+
+        root, files = run(self.runtime.credentials, glob)
 
         yield self.create_json_message({
             "sandbox_id": sandbox_id,
-            "path": path,
+            "path": root,
             "pattern": pattern,
             "files": files,
             "count": len(files),

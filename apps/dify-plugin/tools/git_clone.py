@@ -5,7 +5,7 @@ from urllib.parse import urlsplit, urlunsplit
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from _client import build_client, get_sandbox
+from _client import get_sandbox, resolve_path, run
 
 
 def _redact_url(url: str) -> str:
@@ -43,17 +43,20 @@ class GitCloneTool(Tool):
         username = tool_parameters.get("username") or None
         password = tool_parameters.get("password") or None
 
-        daytona = build_client(self.runtime.credentials)
-        sandbox = get_sandbox(daytona, sandbox_id)
+        async def clone(daytona: Any) -> str:
+            sandbox = await get_sandbox(daytona, sandbox_id)
+            target = await resolve_path(sandbox, path)
+            await sandbox.git.clone(
+                url,
+                target,
+                branch=branch,
+                commit_id=commit_id,
+                username=username,
+                password=password,
+            )
+            return target
 
-        sandbox.git.clone(
-            url=url,
-            path=path,
-            branch=branch,
-            commit_id=commit_id,
-            username=username,
-            password=password,
-        )
+        path = run(self.runtime.credentials, clone)
 
         # Never echo embedded credentials back into tool output.
         safe_url = _redact_url(url)

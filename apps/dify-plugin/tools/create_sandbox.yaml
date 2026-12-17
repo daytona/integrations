@@ -12,7 +12,7 @@ description:
     zh_Hans: 'Create a new Daytona sandbox: an isolated environment for running code and commands securely.'
     ja_JP: 'Create a new Daytona sandbox: an isolated environment for running code and commands securely.'
     pt_BR: 'Create a new Daytona sandbox: an isolated environment for running code and commands securely.'
-  llm: Create a new Daytona sandbox. Returns the sandbox ID which can be used with run_code, run_command, and destroy_sandbox tools. By default it uses Daytona's default snapshot. You can customize the sandbox via snapshot, image, env_vars, resources, or name.
+  llm: Create a new persistent Daytona sandbox. Returns the sandbox ID which can be used with run_code, run_command, the file tools, manage_sandbox (stop, start, pause, resume), and destroy_sandbox. By default it uses the default image set in the plugin's authorization, else the plugin's own default image (Debian with Python 3.12, git, curl, pandas, numpy, scipy, matplotlib, seaborn, scikit-learn and requests; user root, home /root). You can customize the sandbox via snapshot (a registered image), image (a container registry image), env_vars, resources, or name. Creating a sandbox with the name of an existing one returns that sandbox.
 parameters:
   - name: name
     type: string
@@ -23,27 +23,27 @@ parameters:
       ja_JP: Name
       pt_BR: Name
     human_description:
-      en_US: Optional human-readable name for the sandbox. If omitted, the name defaults to the sandbox ID.
-      zh_Hans: Optional human-readable name for the sandbox. If omitted, the name defaults to the sandbox ID.
-      ja_JP: Optional human-readable name for the sandbox. If omitted, the name defaults to the sandbox ID.
-      pt_BR: Optional human-readable name for the sandbox. If omitted, the name defaults to the sandbox ID.
-    llm_description: Optional human-readable name for the sandbox. If omitted, the name defaults to the sandbox ID.
+      en_US: Optional human-readable name for the sandbox. Creating a sandbox with the same name and settings again returns the existing sandbox instead of a new one.
+      zh_Hans: Optional human-readable name for the sandbox. Creating a sandbox with the same name and settings again returns the existing sandbox instead of a new one.
+      ja_JP: Optional human-readable name for the sandbox. Creating a sandbox with the same name and settings again returns the existing sandbox instead of a new one.
+      pt_BR: Optional human-readable name for the sandbox. Creating a sandbox with the same name and settings again returns the existing sandbox instead of a new one.
+    llm_description: Optional human-readable name for the sandbox. Creating a sandbox with the same name and settings again returns the existing sandbox instead of a new one.
     form: llm
     default: ""
   - name: snapshot
     type: string
     required: false
     label:
-      en_US: Snapshot
-      zh_Hans: Snapshot
-      ja_JP: Snapshot
-      pt_BR: Snapshot
+      en_US: Registered Image
+      zh_Hans: Registered Image
+      ja_JP: Registered Image
+      pt_BR: Registered Image
     human_description:
-      en_US: Name of a pre-built Daytona snapshot to use as the sandbox base. Takes priority over image. Uses Daytona default if neither snapshot nor image is provided.
-      zh_Hans: Name of a pre-built Daytona snapshot to use as the sandbox base. Takes priority over image. Uses Daytona default if neither snapshot nor image is provided.
-      ja_JP: Name of a pre-built Daytona snapshot to use as the sandbox base. Takes priority over image. Uses Daytona default if neither snapshot nor image is provided.
-      pt_BR: Name of a pre-built Daytona snapshot to use as the sandbox base. Takes priority over image. Uses Daytona default if neither snapshot nor image is provided.
-    llm_description: Name of a pre-built Daytona snapshot to use as the sandbox base. Takes priority over image. Uses Daytona default if neither snapshot nor image is provided.
+      en_US: Name or img_ ID of an image registered in your Daytona project (for example daytona-base, Daytona's minimal default image). Takes priority over image. Uses the plugin's default image if neither is provided.
+      zh_Hans: Name or img_ ID of an image registered in your Daytona project (for example daytona-base, Daytona's minimal default image). Takes priority over image. Uses the plugin's default image if neither is provided.
+      ja_JP: Name or img_ ID of an image registered in your Daytona project (for example daytona-base, Daytona's minimal default image). Takes priority over image. Uses the plugin's default image if neither is provided.
+      pt_BR: Name or img_ ID of an image registered in your Daytona project (for example daytona-base, Daytona's minimal default image). Takes priority over image. Uses the plugin's default image if neither is provided.
+    llm_description: Name or img_ ID of an image registered in your Daytona project (for example daytona-base, Daytona's minimal default image). Takes priority over image. Uses the plugin's default image if neither is provided.
     form: llm
     default: ""
   - name: image
@@ -55,29 +55,13 @@ parameters:
       ja_JP: Image
       pt_BR: Image
     human_description:
-      en_US: Custom Docker image for the sandbox (e.g. "python:3.12-slim", "node:20"). Ignored when snapshot is also set. When using a custom image, you can also specify cpu, memory, and disk.
-      zh_Hans: Custom Docker image for the sandbox (e.g. "python:3.12-slim", "node:20"). Ignored when snapshot is also set. When using a custom image, you can also specify cpu, memory, and disk.
-      ja_JP: Custom Docker image for the sandbox (e.g. "python:3.12-slim", "node:20"). Ignored when snapshot is also set. When using a custom image, you can also specify cpu, memory, and disk.
-      pt_BR: Custom Docker image for the sandbox (e.g. "python:3.12-slim", "node:20"). Ignored when snapshot is also set. When using a custom image, you can also specify cpu, memory, and disk.
-    llm_description: Custom Docker image for the sandbox (e.g. "python:3.12-slim", "node:20"). Ignored when snapshot is also set.
+      en_US: Container registry image for the sandbox (e.g. "python:3.12-slim", "node:22"). Daytona imports it into your project on first use. Ignored when snapshot is also set.
+      zh_Hans: Container registry image for the sandbox (e.g. "python:3.12-slim", "node:22"). Daytona imports it into your project on first use. Ignored when snapshot is also set.
+      ja_JP: Container registry image for the sandbox (e.g. "python:3.12-slim", "node:22"). Daytona imports it into your project on first use. Ignored when snapshot is also set.
+      pt_BR: Container registry image for the sandbox (e.g. "python:3.12-slim", "node:22"). Daytona imports it into your project on first use. Ignored when snapshot is also set.
+    llm_description: Container registry image for the sandbox (e.g. "python:3.12-slim", "node:22"). Ignored when snapshot is also set.
     form: llm
     default: ""
-  - name: language
-    type: string
-    required: false
-    label:
-      en_US: Language
-      zh_Hans: Language
-      ja_JP: Language
-      pt_BR: Language
-    human_description:
-      en_US: Default programming language runtime for the sandbox (python, typescript, or javascript). Defaults to python.
-      zh_Hans: Default programming language runtime for the sandbox (python, typescript, or javascript). Defaults to python.
-      ja_JP: Default programming language runtime for the sandbox (python, typescript, or javascript). Defaults to python.
-      pt_BR: Default programming language runtime for the sandbox (python, typescript, or javascript). Defaults to python.
-    llm_description: Default programming language for code execution. Must be one of "python", "typescript", or "javascript". Defaults to "python".
-    form: llm
-    default: python
   - name: env_vars
     type: string
     required: false
@@ -103,11 +87,11 @@ parameters:
       ja_JP: CPU (vCPU)
       pt_BR: CPU (vCPU)
     human_description:
-      en_US: Number of vCPUs to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-      zh_Hans: Number of vCPUs to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-      ja_JP: Number of vCPUs to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-      pt_BR: Number of vCPUs to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-    llm_description: Number of vCPUs to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
+      en_US: Number of vCPUs to allocate.
+      zh_Hans: Number of vCPUs to allocate.
+      ja_JP: Number of vCPUs to allocate.
+      pt_BR: Number of vCPUs to allocate.
+    llm_description: Number of vCPUs to allocate.
     form: llm
   - name: memory
     type: number
@@ -118,11 +102,11 @@ parameters:
       ja_JP: Memory (GiB)
       pt_BR: Memory (GiB)
     human_description:
-      en_US: Memory in GiB to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-      zh_Hans: Memory in GiB to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-      ja_JP: Memory in GiB to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-      pt_BR: Memory in GiB to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-    llm_description: Memory in GiB to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
+      en_US: Memory in GiB to allocate.
+      zh_Hans: Memory in GiB to allocate.
+      ja_JP: Memory in GiB to allocate.
+      pt_BR: Memory in GiB to allocate.
+    llm_description: Memory in GiB to allocate.
     form: llm
   - name: disk
     type: number
@@ -133,11 +117,11 @@ parameters:
       ja_JP: Disk (GiB)
       pt_BR: Disk (GiB)
     human_description:
-      en_US: Disk space in GiB to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-      zh_Hans: Disk space in GiB to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-      ja_JP: Disk space in GiB to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-      pt_BR: Disk space in GiB to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
-    llm_description: Disk space in GiB to allocate. Only applied when using a custom image; ignored for snapshot-based sandboxes.
+      en_US: Disk space in GiB to allocate.
+      zh_Hans: Disk space in GiB to allocate.
+      ja_JP: Disk space in GiB to allocate.
+      pt_BR: Disk space in GiB to allocate.
+    llm_description: Disk space in GiB to allocate.
     form: llm
   - name: auto_stop_interval
     type: number
@@ -148,11 +132,11 @@ parameters:
       ja_JP: Auto-stop interval (minutes)
       pt_BR: Auto-stop interval (minutes)
     human_description:
-      en_US: Minutes of inactivity before the sandbox auto-stops. Set to 0 to disable. Defaults to 15.
-      zh_Hans: Minutes of inactivity before the sandbox auto-stops. Set to 0 to disable. Defaults to 15.
-      ja_JP: Minutes of inactivity before the sandbox auto-stops. Set to 0 to disable. Defaults to 15.
-      pt_BR: Minutes of inactivity before the sandbox auto-stops. Set to 0 to disable. Defaults to 15.
-    llm_description: Minutes of inactivity before the sandbox auto-stops. Set to 0 to disable auto-stop. Defaults to 15.
+      en_US: Minutes of inactivity before the sandbox auto-stops (its disk is kept; start it again with manage_sandbox). Set to 0 to disable. Defaults to 15.
+      zh_Hans: Minutes of inactivity before the sandbox auto-stops (its disk is kept; start it again with manage_sandbox). Set to 0 to disable. Defaults to 15.
+      ja_JP: Minutes of inactivity before the sandbox auto-stops (its disk is kept; start it again with manage_sandbox). Set to 0 to disable. Defaults to 15.
+      pt_BR: Minutes of inactivity before the sandbox auto-stops (its disk is kept; start it again with manage_sandbox). Set to 0 to disable. Defaults to 15.
+    llm_description: Minutes of inactivity before the sandbox auto-stops (its disk is kept; start it again with manage_sandbox). Set to 0 to disable auto-stop. Defaults to 15.
     form: llm
     default: 15
 extra:

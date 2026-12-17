@@ -19,8 +19,8 @@ tags:
   - agent
 network:
   domains:
-    - app.daytona.io
-    - proxy.app.daytona.io
+    - api.daytona.com
+    - "*.daytona.app"
 resource:
   memory: 268435456
   permission: {}

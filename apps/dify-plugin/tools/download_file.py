@@ -6,7 +6,7 @@ from typing import Any
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from _client import MAX_FILE_SIZE, build_client, get_sandbox
+from _client import MAX_FILE_SIZE, get_sandbox, resolve_path, run
 
 
 class DownloadFileTool(Tool):
@@ -19,24 +19,25 @@ class DownloadFileTool(Tool):
         if not remote_path:
             raise ValueError("remote_path is required")
 
-        daytona = build_client(self.runtime.credentials)
-        sandbox = get_sandbox(daytona, sandbox_id)
+        async def download(daytona: Any) -> tuple[str, bytes]:
+            sandbox = await get_sandbox(daytona, sandbox_id)
+            path = await resolve_path(sandbox, remote_path)
+            info = await sandbox.fs.stat(path)
+            if info.size and info.size > MAX_FILE_SIZE:
+                raise ValueError(
+                    f"File size ({info.size} bytes) exceeds maximum allowed size "
+                    f"({MAX_FILE_SIZE} bytes)."
+                )
+            return path, await sandbox.fs.read_bytes(path, max_response_bytes=MAX_FILE_SIZE)
 
-        info = sandbox.fs.get_file_info(remote_path)
-        if info.size and info.size > MAX_FILE_SIZE:
-            raise ValueError(
-                f"File size ({info.size} bytes) exceeds maximum allowed size "
-                f"({MAX_FILE_SIZE} bytes)."
-            )
-
-        content = sandbox.fs.download_file(remote_path)
+        path, content = run(self.runtime.credentials, download)
         if len(content) > MAX_FILE_SIZE:
             raise ValueError(
                 f"Downloaded file size ({len(content)} bytes) exceeds maximum allowed size "
                 f"({MAX_FILE_SIZE} bytes)."
             )
 
-        filename = os.path.basename(remote_path) or "downloaded_file"
+        filename = os.path.basename(path) or "downloaded_file"
         mime_type, _ = mimetypes.guess_type(filename)
         if not mime_type:
             mime_type = "application/octet-stream"
@@ -48,7 +49,7 @@ class DownloadFileTool(Tool):
         yield self.create_json_message({
             "success": True,
             "sandbox_id": sandbox_id,
-            "remote_path": remote_path,
+            "remote_path": path,
             "size_bytes": len(content),
             "mime_type": mime_type,
             "filename": filename,

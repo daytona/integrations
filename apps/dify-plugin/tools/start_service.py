@@ -2,12 +2,12 @@ import uuid
 from collections.abc import Generator
 from typing import Any
 
-from daytona.v0 import SessionExecuteRequest
-
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from _client import build_client, get_sandbox
+from daytona import DaytonaError
+
+from _client import get_sandbox, run
 
 
 class StartServiceTool(Tool):
@@ -20,27 +20,30 @@ class StartServiceTool(Tool):
         if not command:
             raise ValueError("command is required")
 
-        daytona = build_client(self.runtime.credentials)
-        sandbox = get_sandbox(daytona, sandbox_id)
-
         # A UUID keeps sessions unique even when several services are started in
         # the same sandbox within the same second (int(time.time()) collided).
         session_id = f"svc-{uuid.uuid4().hex}"
-        sandbox.process.create_session(session_id)
 
-        try:
-            req = SessionExecuteRequest(command=command, run_async=True)
-            response = sandbox.process.execute_session_command(session_id, req)
-        except Exception:
-            # Keep session creation transactional: drop the empty session if the
-            # command failed to launch so failures don't accumulate stale sessions.
+        async def start(daytona: Any) -> str:
+            sandbox = await get_sandbox(daytona, sandbox_id)
+            # The session's name is the session_id get_service_logs looks it up by.
+            session = await sandbox.process.create_session(name=session_id)
             try:
-                sandbox.process.delete_session(session_id)
-            except Exception:
-                pass
-            raise
+                # Queues the command in the session's shell and returns without waiting.
+                # Its log is kept until the session is deleted, so the output of a service
+                # that has exited can still be read.
+                handle = await session.start(command, keep_logs="until_cleanup")
+            except BaseException:
+                # Keep session creation transactional: drop the empty session if the
+                # command failed to launch so failures don't accumulate stale sessions.
+                try:
+                    await session.delete()
+                except DaytonaError:
+                    pass
+                raise
+            return handle.id
 
-        cmd_id = getattr(response, "cmd_id", None)
+        cmd_id = run(self.runtime.credentials, start)
 
         yield self.create_json_message({
             "session_id": session_id,

@@ -38,11 +38,11 @@ parameters:
       ja_JP: Path
       pt_BR: Path
     human_description:
-      en_US: 'Absolute directory path inside the sandbox (e.g. /home/daytona or /tmp).'
-      zh_Hans: 'Absolute directory path inside the sandbox (e.g. /home/daytona or /tmp).'
-      ja_JP: 'Absolute directory path inside the sandbox (e.g. /home/daytona or /tmp).'
-      pt_BR: 'Absolute directory path inside the sandbox (e.g. /home/daytona or /tmp).'
-    llm_description: 'Absolute directory path inside the sandbox to list (e.g. "/home/daytona", "/tmp", "/").'
+      en_US: 'Absolute directory path inside the sandbox (e.g. /root or /tmp).'
+      zh_Hans: 'Absolute directory path inside the sandbox (e.g. /root or /tmp).'
+      ja_JP: 'Absolute directory path inside the sandbox (e.g. /root or /tmp).'
+      pt_BR: 'Absolute directory path inside the sandbox (e.g. /root or /tmp).'
+    llm_description: 'Absolute directory path inside the sandbox to list (e.g. "/root", "/tmp", "/"). A relative path is resolved against the home directory of the sandbox user (/root on the default image).'
     form: llm
 extra:
   python:

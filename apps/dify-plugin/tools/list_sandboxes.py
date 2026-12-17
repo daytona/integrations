@@ -1,37 +1,37 @@
 from collections.abc import Generator
-from itertools import islice
 from typing import Any
-
-from daytona.v0 import ListSandboxesQuery
 
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from _client import build_client, to_int
+from _client import run, to_int
+
+# Daytona caps the page size of a sandbox list.
+MAX_PAGE_SIZE = 100
 
 
 class ListSandboxesTool(Tool):
     def _invoke(self, tool_parameters: dict[str, Any]) -> Generator[ToolInvokeMessage]:
-        daytona = build_client(self.runtime.credentials)
-
         limit_raw = tool_parameters.get("limit")
         limit = 50 if limit_raw in (None, "") else to_int(limit_raw, "limit")
         if limit <= 0:
             raise ValueError("limit must be a positive whole number")
 
-        # ListSandboxesQuery.limit is the page size, and iterating the result
-        # pages through the whole account — cap what we actually collect.
-        query = ListSandboxesQuery(limit=limit)
-        sandboxes = list(islice(daytona.v0.list(query), limit))
+        async def list_sandboxes(daytona: Any) -> list[dict[str, Any]]:
+            # iter() walks the project page by page; stop once we have collected `limit`.
+            result: list[dict[str, Any]] = []
+            async for sb in daytona.iter(limit=min(limit, MAX_PAGE_SIZE)):
+                result.append({
+                    "id": sb.id,
+                    "name": sb.name,
+                    "state": sb.state,
+                    "persistent": sb.persistent,
+                })
+                if len(result) >= limit:
+                    break
+            return result
 
-        result = []
-        for sb in sandboxes:
-            state = getattr(sb.state, "value", sb.state) if sb.state else None
-            result.append({
-                "id": sb.id,
-                "name": getattr(sb, "name", None),
-                "state": state,
-            })
+        result = run(self.runtime.credentials, list_sandboxes)
 
         yield self.create_json_message({
             "sandboxes": result,
