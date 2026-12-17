@@ -1,6 +1,6 @@
 [project]
 name = "dify-daytona"
-version = "0.1.0"
+version = "0.2.0"
 description = "Dify plugin for Daytona sandbox infrastructure"
 readme = "README.md"
 license = "Apache-2.0"
@@ -11,10 +11,18 @@ authors = [
 
 # uv pip compile pyproject.toml -o ./requirements.txt
 dependencies = [
-    "dify_plugin>=0.9.0,<0.10.0",
-    "daytona[v0-sdk]>=2,<3",
+    "dify_plugin>=0.11.1,<0.12",
+    "daytona>=2.16,<3",
 ]
 
 # uv run black . -C -l 100 && uv run ruff check --fix
 [dependency-groups]
-dev = []
+dev = [
+    "pytest>=8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# anyio's pytest plugin imports ssl before the tests can apply dify_plugin's gevent
+# patch (tests/conftest.py), which gevent warns makes the patch unreliable.
+addopts = "-p no:anyio"

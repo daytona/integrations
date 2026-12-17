@@ -12,7 +12,7 @@ description:
     zh_Hans: Find files by glob pattern inside a Daytona sandbox (like find -name).
     ja_JP: Find files by glob pattern inside a Daytona sandbox (like find -name).
     pt_BR: Find files by glob pattern inside a Daytona sandbox (like find -name).
-  llm: Search for files matching a glob pattern inside an existing Daytona sandbox, starting from a specified directory path. Returns a list of matching file paths (e.g. "*.py" to find Python files). Requires a sandbox_id.
+  llm: Search for files matching a glob pattern inside an existing Daytona sandbox, starting from a specified directory path. Returns a list of the matching paths, directories included (e.g. "*.py" to find Python files). Requires a sandbox_id.
 parameters:
   - name: sandbox_id
     type: string
@@ -38,11 +38,11 @@ parameters:
       ja_JP: Path
       pt_BR: Path
     human_description:
-      en_US: 'Absolute directory path inside the sandbox to search within (e.g. /home/daytona).'
-      zh_Hans: 'Absolute directory path inside the sandbox to search within (e.g. /home/daytona).'
-      ja_JP: 'Absolute directory path inside the sandbox to search within (e.g. /home/daytona).'
-      pt_BR: 'Absolute directory path inside the sandbox to search within (e.g. /home/daytona).'
-    llm_description: 'Absolute directory path inside the sandbox to start the search from (e.g. "/home/daytona", "/tmp", "/").'
+      en_US: 'Directory path inside the sandbox to search within (e.g. /root). A relative path resolves against the home directory of the sandbox user.'
+      zh_Hans: 'Directory path inside the sandbox to search within (e.g. /root). A relative path resolves against the home directory of the sandbox user.'
+      ja_JP: 'Directory path inside the sandbox to search within (e.g. /root). A relative path resolves against the home directory of the sandbox user.'
+      pt_BR: 'Directory path inside the sandbox to search within (e.g. /root). A relative path resolves against the home directory of the sandbox user.'
+    llm_description: 'Absolute directory path inside the sandbox to start the search from (e.g. "/root", "/tmp", "/"). A relative path is resolved against the home directory of the sandbox user (/root on the default image).'
     form: llm
   - name: pattern
     type: string
@@ -57,7 +57,7 @@ parameters:
       zh_Hans: 'Glob pattern to match filenames (e.g. "*.py", "*.csv", "test_*").'
       ja_JP: 'Glob pattern to match filenames (e.g. "*.py", "*.csv", "test_*").'
       pt_BR: 'Glob pattern to match filenames (e.g. "*.py", "*.csv", "test_*").'
-    llm_description: 'Glob pattern to match filenames (e.g. "*.py", "*.csv", "test_*", "**/*.json").'
+    llm_description: 'Glob pattern matched against file names at any depth below path (e.g. "*.py", "*.csv", "test_*").'
     form: llm
 extra:
   python:

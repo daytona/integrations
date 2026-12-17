@@ -53,11 +53,11 @@ parameters:
       ja_JP: Target Path
       pt_BR: Caminho de Destino
     human_description:
-      en_US: The path inside the sandbox where the repository will be cloned (e.g. /home/daytona/workspace/my-repo).
-      zh_Hans: The path inside the sandbox where the repository will be cloned (e.g. /home/daytona/workspace/my-repo).
-      ja_JP: The path inside the sandbox where the repository will be cloned (e.g. /home/daytona/workspace/my-repo).
-      pt_BR: "O caminho dentro do sandbox onde o repositório será clonado (ex: /home/daytona/workspace/my-repo)."
-    llm_description: The destination path inside the sandbox where the repository will be cloned.
+      en_US: The path inside the sandbox where the repository will be cloned (e.g. /root/workspace/my-repo).
+      zh_Hans: The path inside the sandbox where the repository will be cloned (e.g. /root/workspace/my-repo).
+      ja_JP: The path inside the sandbox where the repository will be cloned (e.g. /root/workspace/my-repo).
+      pt_BR: "O caminho dentro do sandbox onde o repositório será clonado (ex: /root/workspace/my-repo)."
+    llm_description: The destination path inside the sandbox where the repository will be cloned (e.g. /root/my-repo). A relative path is resolved against the home directory of the sandbox user (/root on the default image).
     form: llm
   - name: branch
     type: string

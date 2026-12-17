@@ -5,56 +5,47 @@ from typing import Any
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from daytona.v0 import (
-    CreateSandboxFromImageParams,
-    CreateSandboxFromSnapshotParams,
-    Resources,
-)
+from daytona.v2 import Resources
 
-from _client import build_client, to_int
+from _client import create_sandbox, lifecycle_policy, run, to_int
 
 
 class CreateSandboxTool(Tool):
     def _invoke(self, tool_parameters: dict[str, Any]) -> Generator[ToolInvokeMessage]:
-        daytona = build_client(self.runtime.credentials)
+        credentials = self.runtime.credentials
 
         name = tool_parameters.get("name") or None
         snapshot = tool_parameters.get("snapshot") or None
         image = tool_parameters.get("image") or None
 
-        language = tool_parameters.get("language", "python")
-        if language not in ("python", "typescript", "javascript"):
-            raise ValueError(f"Invalid language: {language}. Must be python, typescript, or javascript.")
-
         env_vars = self._parse_env_vars(tool_parameters.get("env_vars"))
+        resources = self._build_resources(tool_parameters)
 
         auto_stop_raw = tool_parameters.get("auto_stop_interval")
         if auto_stop_raw is None or auto_stop_raw == "":
             auto_stop_raw = 15
         auto_stop = to_int(auto_stop_raw, "auto_stop_interval")
+        if auto_stop < 0:
+            raise ValueError("auto_stop_interval must be 0 or more minutes")
 
-        common_kwargs: dict[str, Any] = {
-            "language": language,
-            "auto_stop_interval": auto_stop,
+        options: dict[str, Any] = {
+            # Persistent so that manage_sandbox can stop, start, pause and resume it.
+            "persistent": True,
+            "lifecycle_policy": lifecycle_policy(persistent=True, idle_minutes=auto_stop),
         }
         if name:
-            common_kwargs["name"] = name
+            options["name"] = name
         if env_vars:
-            common_kwargs["env_vars"] = env_vars
+            options["env"] = env_vars
+        if resources:
+            options["resources"] = resources
 
-        if snapshot:
-            params = CreateSandboxFromSnapshotParams(snapshot=snapshot, **common_kwargs)
-        elif image:
-            resources = self._build_resources(tool_parameters)
-            image_kwargs = dict(common_kwargs)
-            image_kwargs["image"] = image
-            if resources:
-                image_kwargs["resources"] = resources
-            params = CreateSandboxFromImageParams(**image_kwargs)
-        else:
-            params = CreateSandboxFromSnapshotParams(**common_kwargs)
-
-        sandbox = daytona.v0.create(params, timeout=180)
+        sandbox = run(
+            credentials,
+            lambda daytona: create_sandbox(
+                daytona, credentials, image=snapshot, registry_image=image, **options
+            ),
+        )
 
         yield self.create_json_message({
             "sandbox_id": sandbox.id,
@@ -81,11 +72,16 @@ class CreateSandboxTool(Tool):
         disk = tool_parameters.get("disk")
         if cpu in (None, "") and memory in (None, "") and disk in (None, ""):
             return None
-        kwargs: dict[str, int] = {}
+        # Each value is both the reservation and the limit, a fixed size as on Daytona v0.
+        kwargs: dict[str, Any] = {}
         if cpu not in (None, ""):
-            kwargs["cpu"] = to_int(cpu, "cpu")
+            # Daytona v2 sizes CPU in cores of 2 vCPUs each.
+            cores = to_int(cpu, "cpu") / 2
+            kwargs["cpu"] = kwargs["cpu_max"] = cores
         if memory not in (None, ""):
-            kwargs["memory"] = to_int(memory, "memory")
+            mib = to_int(memory, "memory") * 1024
+            kwargs["memory_mib"] = kwargs["memory_max_mib"] = mib
         if disk not in (None, ""):
-            kwargs["disk"] = to_int(disk, "disk")
+            mib = to_int(disk, "disk") * 1024
+            kwargs["disk_mib"] = kwargs["disk_max_mib"] = mib
         return Resources(**kwargs)
