@@ -7,7 +7,7 @@
  * Remote find (by filename glob).
  *
  * Pi's built-in find tool runs `fd` on the LOCAL machine. Its FindOperations
- * could in principle delegate globbing, but Daytona's `fs.searchFiles` only
+ * could in principle delegate globbing, but Daytona's `fs.glob` only
  * does recursive basename matching (e.g. "star-dot-log", "marker.log") — it
  * does not understand path globs (recursive-dir patterns like the ones Pi
  * emits), which is exactly what Pi's find produces. So we run the search inside
@@ -18,7 +18,7 @@
  * A POSIX `find` basename fallback covers images without ripgrep.
  */
 
-import type { Sandbox } from '@daytona/sdk/v0'
+import type { Sandbox } from '@daytona/sdk/v2'
 import { execCommand } from './sandbox.ts'
 import { joinPath, shellQuote } from './util.ts'
 
@@ -82,13 +82,13 @@ export async function runRemoteFind(sandbox: Sandbox, cwd: string, params: FindP
     shellQuote('*/node_modules/*'),
   ].join(' ')
 
-  // Two shell paths depending on whether the snapshot has bash:
+  // Two shell paths depending on whether the image has bash:
   //
   //   bash present (default Daytona images) -> STREAMING via pipe-to-head.
   //     Search dies via SIGPIPE after `max` results. `PIPESTATUS[0]` preserves
   //     the search's real exit code across the pipe.
   //
-  //   bash absent (Alpine/busybox/dash-only snapshots) -> BUFFERED via temp
+  //   bash absent (Alpine/busybox/dash-only images) -> BUFFERED via temp
   //     file (same idiom as ops.ts `backgroundSafe`). Loses streaming perf but
   //     works everywhere and still preserves exit codes.
   //
@@ -136,12 +136,12 @@ export async function runRemoteFind(sandbox: Sandbox, cwd: string, params: FindP
   ].join('\n')
 
   const res = await execCommand(sandbox, command, searchPath)
-  if ((res.exitCode ?? 0) !== 0) {
-    throw new Error(`find failed in ${searchPath} (exit ${res.exitCode})`)
+  if (res.exitCode !== 0) {
+    throw new Error(`find failed in ${searchPath} (exit ${res.exitCode ?? res.reason})`)
   }
   // Strip only the leading `./` and a trailing CR — never trim, which would
   // corrupt filenames with legitimate leading/trailing spaces.
-  const lines = (res.result ?? res.artifacts?.stdout ?? '')
+  const lines = res.stdout
     .split('\n')
     .map((l) => l.replace(/^\.\//, '').replace(/\r$/, ''))
     .filter((l) => l.length > 0)

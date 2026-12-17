@@ -15,10 +15,11 @@
  * `grep` and `find` are NOT here: Pi runs ripgrep/fd locally and their
  * operations don't delegate the actual search (grep's ops only read context
  * lines; find's glob can't be expressed via Daytona's basename-only
- * searchFiles). Those run inside the sandbox via `grep-tool.ts` / `find-tool.ts`.
+ * fs.glob). Those run inside the sandbox via `grep-tool.ts` / `find-tool.ts`.
  */
 
-import type { Sandbox } from '@daytona/sdk/v0'
+import { constants as osConstants } from 'node:os'
+import type { ProcessResult, Sandbox } from '@daytona/sdk/v2'
 import type {
   BashOperations,
   EditOperations,
@@ -31,25 +32,35 @@ import { shellQuote } from './util.ts'
 
 const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp'])
 
-/** Run a command in the sandbox and return its combined stdout and exit code. */
+/** Run a command in the sandbox and return its combined output and exit code. */
 async function run(sandbox: Sandbox, command: string): Promise<{ stdout: string; exitCode: number }> {
   const res = await execCommand(sandbox, command)
-  const stdout = res.result ?? res.artifacts?.stdout ?? ''
-  return { stdout, exitCode: res.exitCode ?? 0 }
+  return { stdout: res.output, exitCode: exitCodeOf(res) ?? 1 }
 }
 
 /**
- * Wrap a command so backgrounded processes can't hang the call.
+ * Exit code in Pi's convention: the command's own code, or 128 + the signal
+ * number for a killed command. Undefined when the sandbox reported neither.
+ */
+function exitCodeOf(res: ProcessResult): number | undefined {
+  if (res.exitCode !== undefined) return res.exitCode
+  const signal = res.signal ? osConstants.signals[`SIG${res.signal}` as NodeJS.Signals] : undefined
+  return signal === undefined ? undefined : 128 + signal
+}
+
+/**
+ * Wrap a command so backgrounded processes don't delay the call.
  *
- * Daytona's `executeCommand` resolves only when the command's stdout/stderr
- * reach EOF. A backgrounded process (`server &`) inherits those pipes and holds
- * them open indefinitely, so the call never returns. We run the command in a
- * subshell whose combined output is redirected to a temp file, then replay the
- * file and re-raise the real exit code. Background descendants then write to the
- * file (not the result pipe), so the call returns as soon as the FOREGROUND
- * finishes — matching Pi's local "background and return" behavior. A subshell
- * (not a brace group) keeps any `exit` inside the user command from skipping the
- * replay. The newline before `)` correctly terminates a trailing `&`.
+ * Daytona's `exec` waits for the command's stdout/stderr to drain. A
+ * backgrounded process (`server &`) inherits those pipes and holds them open,
+ * so every such call would stall (about 2 seconds) and lose the order of the
+ * output. We run the command in a subshell whose combined output is redirected
+ * to a temp file, then replay the file and re-raise the real exit code.
+ * Background descendants then write to the file (not the result pipe), so the
+ * call returns as soon as the FOREGROUND finishes — matching Pi's local
+ * "background and return" behavior. A subshell (not a brace group) keeps any
+ * `exit` inside the user command from skipping the replay. The newline before
+ * `)` correctly terminates a trailing `&`.
  */
 function backgroundSafe(command: string): string {
   return [
@@ -73,29 +84,35 @@ function backgroundSafe(command: string): string {
  */
 export function createBashOps(sandbox: Sandbox, cwdOverride?: string): BashOperations {
   return {
-    // Daytona's executeCommand is non-streaming, so we emit the whole output
-    // once when it resolves. We wrap the command (see backgroundSafe) so a
+    // Daytona's exec is non-streaming, so we emit the whole output once when
+    // it resolves. We wrap the command (see backgroundSafe) so a
     // backgrounded process like `python3 -m http.server 8080 &` returns
-    // immediately instead of hanging on the inherited output pipe.
+    // immediately instead of waiting on the inherited output pipe.
     exec: async (command, cwd, { onData, signal, timeout }) => {
-      // We can only honor a pre-aborted signal: Daytona's executeCommand is a
-      // single blocking call with no cancellation, so once it's running there's
-      // no way to abort mid-flight (racing a timer would just stop awaiting
-      // while the sandbox command keeps running). `timeout` bounds the worst case.
+      // We can only honor a pre-aborted signal: aborting Daytona's exec only
+      // stops waiting while the sandbox command keeps running. `timeout` bounds
+      // the worst case: the sandbox kills the command when it expires.
       if (signal?.aborted) throw new Error('aborted')
       // We deliberately do not forward the host `env` into the sandbox: the
       // container has its own environment, and leaking host vars is unsafe.
       const res = await execCommand(sandbox, backgroundSafe(command), cwdOverride ?? cwd, timeout)
-      const output = res.result ?? res.artifacts?.stdout ?? ''
-      if (output) onData(Buffer.from(output))
-      return { exitCode: res.exitCode ?? null }
+      if (res.output) onData(Buffer.from(res.output))
+      // Pi reports `timeout:<seconds>` as "Command timed out after N seconds".
+      if (res.reason === 'timed_out') throw new Error(`timeout:${timeout}`)
+      return { exitCode: exitCodeOf(res) ?? null }
     },
   }
 }
 
+/** Read a sandbox file into a Buffer (Pi's read/edit tools expect one). */
+async function readFile(sandbox: Sandbox, path: string): Promise<Buffer> {
+  const bytes = await withRecovery(sandbox, () => sandbox.fs.readBytes(path))
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+}
+
 export function createReadOps(sandbox: Sandbox): ReadOperations {
   return {
-    readFile: (path) => withRecovery(sandbox, () => sandbox.fs.downloadFile(path)),
+    readFile: (path) => readFile(sandbox, path),
     access: async (path) => {
       const { exitCode } = await run(sandbox, `test -r ${shellQuote(path)}`)
       if (exitCode !== 0) throw new Error(`File not readable: ${path}`)
@@ -114,9 +131,8 @@ export function createReadOps(sandbox: Sandbox): ReadOperations {
 
 export function createWriteOps(sandbox: Sandbox): WriteOperations {
   return {
-    writeFile: (path, content) =>
-      withRecovery(sandbox, () => sandbox.fs.uploadFile(Buffer.from(content, 'utf8'), path)),
-    // `mkdir -p` is idempotent; fs.createFolder errors if the folder exists.
+    writeFile: (path, content) => withRecovery(sandbox, () => sandbox.fs.writeText(path, content)),
+    // `mkdir -p` is idempotent and creates parents as the agent's shell would.
     mkdir: async (dir) => {
       const { exitCode } = await run(sandbox, `mkdir -p ${shellQuote(dir)}`)
       if (exitCode !== 0) throw new Error(`Failed to create directory: ${dir}`)
@@ -129,9 +145,8 @@ export function createEditOps(sandbox: Sandbox): EditOperations {
   // in-process, then writes it back — preserving its uniqueness checks.
   // This is the download -> modify -> upload strategy.
   return {
-    readFile: (path) => withRecovery(sandbox, () => sandbox.fs.downloadFile(path)),
-    writeFile: (path, content) =>
-      withRecovery(sandbox, () => sandbox.fs.uploadFile(Buffer.from(content, 'utf8'), path)),
+    readFile: (path) => readFile(sandbox, path),
+    writeFile: (path, content) => withRecovery(sandbox, () => sandbox.fs.writeText(path, content)),
     access: async (path) => {
       const { exitCode } = await run(sandbox, `test -r ${shellQuote(path)} && test -w ${shellQuote(path)}`)
       if (exitCode !== 0) throw new Error(`File not readable/writable: ${path}`)
