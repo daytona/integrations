@@ -4,7 +4,7 @@ from typing import Any
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from _client import build_client, get_sandbox
+from _client import get_sandbox, resolve_path, run
 
 
 class ListFilesTool(Tool):
@@ -17,9 +17,12 @@ class ListFilesTool(Tool):
         if not path:
             raise ValueError("path is required")
 
-        daytona = build_client(self.runtime.credentials)
-        sandbox = get_sandbox(daytona, sandbox_id)
-        files = sandbox.fs.list_files(path)
+        async def list_dir(daytona: Any) -> tuple[str, Any]:
+            sandbox = await get_sandbox(daytona, sandbox_id)
+            directory = await resolve_path(sandbox, path)
+            return directory, (await sandbox.fs.list(directory)).items
+
+        path, files = run(self.runtime.credentials, list_dir)
 
         entries = []
         text_lines = []

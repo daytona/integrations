@@ -38,11 +38,11 @@ parameters:
       ja_JP: Remote Path
       pt_BR: Remote Path
     human_description:
-      en_US: 'Absolute destination path inside the sandbox (e.g. /home/daytona/script.py).'
-      zh_Hans: 'Absolute destination path inside the sandbox (e.g. /home/daytona/script.py).'
-      ja_JP: 'Absolute destination path inside the sandbox (e.g. /home/daytona/script.py).'
-      pt_BR: 'Absolute destination path inside the sandbox (e.g. /home/daytona/script.py).'
-    llm_description: 'Absolute destination path inside the sandbox where the file will be written (e.g. "/home/daytona/script.py", "/tmp/config.json").'
+      en_US: 'Absolute destination path inside the sandbox (e.g. /root/script.py).'
+      zh_Hans: 'Absolute destination path inside the sandbox (e.g. /root/script.py).'
+      ja_JP: 'Absolute destination path inside the sandbox (e.g. /root/script.py).'
+      pt_BR: 'Absolute destination path inside the sandbox (e.g. /root/script.py).'
+    llm_description: 'Absolute destination path inside the sandbox where the file will be written (e.g. "/root/script.py", "/tmp/config.json"). A relative path is resolved against the home directory of the sandbox user (/root on the default image).'
     form: llm
   - name: content
     type: string

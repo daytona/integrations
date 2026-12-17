@@ -12,7 +12,7 @@ description:
     zh_Hans: Run a shell command in a Daytona sandbox and return the output.
     ja_JP: Run a shell command in a Daytona sandbox and return the output.
     pt_BR: Run a shell command in a Daytona sandbox and return the output.
-  llm: Execute a shell command in a Daytona sandbox. Useful for installing packages, running scripts, file operations, and any Linux command. Supports optional working directory (cwd) and environment variables. If no sandbox_id is provided, a new ephemeral sandbox is created automatically. Returns combined output (stdout and stderr) and exit code.
+  llm: Execute a shell command in a Daytona sandbox. Useful for installing packages, running scripts, file operations, and any Linux command. Supports optional working directory (cwd) and environment variables. If no sandbox_id is provided, a new ephemeral sandbox is created automatically. Returns the combined output (stdout and stderr), each stream on its own, and the exit code.
 parameters:
   - name: command
     type: string
@@ -38,11 +38,11 @@ parameters:
       ja_JP: Working Directory
       pt_BR: Working Directory
     human_description:
-      en_US: Working directory for command execution (e.g. /home/daytona/project). Defaults to sandbox working directory.
-      zh_Hans: Working directory for command execution (e.g. /home/daytona/project). Defaults to sandbox working directory.
-      ja_JP: Working directory for command execution (e.g. /home/daytona/project). Defaults to sandbox working directory.
-      pt_BR: Working directory for command execution (e.g. /home/daytona/project). Defaults to sandbox working directory.
-    llm_description: Working directory for command execution (e.g. /home/daytona/project). Defaults to sandbox working directory.
+      en_US: Working directory for command execution (e.g. /root/project). Defaults to the home directory of the sandbox user (/root on the default image).
+      zh_Hans: Working directory for command execution (e.g. /root/project). Defaults to the home directory of the sandbox user (/root on the default image).
+      ja_JP: Working directory for command execution (e.g. /root/project). Defaults to the home directory of the sandbox user (/root on the default image).
+      pt_BR: Working directory for command execution (e.g. /root/project). Defaults to the home directory of the sandbox user (/root on the default image).
+    llm_description: Working directory for command execution (e.g. /root/project). Defaults to the home directory of the sandbox user (/root on the default image).
     form: llm
     default: ""
   - name: env_vars
@@ -70,11 +70,11 @@ parameters:
       ja_JP: Timeout (seconds)
       pt_BR: Timeout (segundos)
     human_description:
-      en_US: Maximum execution time in seconds. Leave empty to use Daytona's default timeout; use 0 for no timeout.
-      zh_Hans: Maximum execution time in seconds. Leave empty to use Daytona's default timeout; use 0 for no timeout.
-      ja_JP: Maximum execution time in seconds. Leave empty to use Daytona's default timeout; use 0 for no timeout.
-      pt_BR: Tempo maximo de execucao em segundos. Deixar vazio para usar o limite padrao do Daytona; usar 0 para sem limite.
-    llm_description: 'Optional timeout in seconds. Leave empty to use Daytona''s default timeout, or set 0 for no timeout. Use a higher value for long operations like pip install or pytest.'
+      en_US: Maximum execution time in seconds; the command is stopped when it runs out. Leave empty or use 0 for no time limit.
+      zh_Hans: Maximum execution time in seconds; the command is stopped when it runs out. Leave empty or use 0 for no time limit.
+      ja_JP: Maximum execution time in seconds; the command is stopped when it runs out. Leave empty or use 0 for no time limit.
+      pt_BR: Tempo maximo de execucao em segundos; o comando e parado quando se esgota. Deixar vazio ou usar 0 para sem limite.
+    llm_description: 'Optional timeout in seconds; the command is stopped when it runs out. Leave empty or set 0 for no time limit.'
     form: llm
   - name: sandbox_id
     type: string

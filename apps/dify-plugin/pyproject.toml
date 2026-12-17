@@ -12,9 +12,17 @@ authors = [
 # uv pip compile pyproject.toml -o ./requirements.txt
 dependencies = [
     "dify_plugin>=0.9.0,<0.10.0",
-    "daytona[v0-sdk]>=2,<3",
+    "daytona>=2.13,<3",
 ]
 
 # uv run black . -C -l 100 && uv run ruff check --fix
 [dependency-groups]
-dev = []
+dev = [
+    "pytest>=8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# anyio's pytest plugin imports ssl before the tests can apply dify_plugin's gevent
+# patch (tests/conftest.py), which gevent warns makes the patch unreliable.
+addopts = "-p no:anyio"

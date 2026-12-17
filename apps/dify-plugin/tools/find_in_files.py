@@ -4,7 +4,7 @@ from typing import Any
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from _client import build_client, get_sandbox
+from _client import get_sandbox, resolve_path, run
 
 
 class FindInFilesTool(Tool):
@@ -21,10 +21,13 @@ class FindInFilesTool(Tool):
         if not pattern:
             raise ValueError("pattern is required")
 
-        daytona = build_client(self.runtime.credentials)
-        sandbox = get_sandbox(daytona, sandbox_id)
-        # find_files returns list[Match]; each Match has flat .file / .line / .content
-        results = sandbox.fs.find_files(path, pattern)
+        async def grep(daytona: Any) -> tuple[str, Any]:
+            sandbox = await get_sandbox(daytona, sandbox_id)
+            root = await resolve_path(sandbox, path)
+            # grep matches the literal text; each FileMatch has .file / .line / .content.
+            return root, (await sandbox.fs.grep(root, pattern)).items
+
+        root, results = run(self.runtime.credentials, grep)
 
         matches = [
             {
@@ -37,7 +40,7 @@ class FindInFilesTool(Tool):
 
         yield self.create_json_message({
             "sandbox_id": sandbox_id,
-            "path": path,
+            "path": root,
             "pattern": pattern,
             "matches": matches,
             "count": len(matches),

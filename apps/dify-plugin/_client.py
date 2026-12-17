@@ -1,20 +1,76 @@
+import asyncio
+import contextlib
 import hashlib
+import posixpath
+import threading
+import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
-from daytona import Daytona, DaytonaConfig
-from daytona.v0 import DaytonaError, DaytonaNotFoundError, Sandbox
+from daytona import (
+    AsyncDaytona,
+    DaytonaBadRequestError,
+    DaytonaConfig,
+    DaytonaConnectionError,
+    DaytonaError,
+    DaytonaNotFoundError,
+)
+from daytona.v2 import (
+    DISABLED,
+    AsyncSandbox,
+    ImageBuilder,
+    ImageBuildTimeoutError,
+    LifecyclePolicyOptions,
+    SandboxNotRunningError,
+    SandboxTerminalStateError,
+)
 
 MAX_FILE_SIZE = 100 * 1024 * 1024  # 100 MB
 DAYTONA_CLOUD_API_URL = "https://app.daytona.io/api"
 
-# The plugin daemon is long-lived, so cache one Daytona client per unique
-# credential set to avoid re-creating an HTTP session on every tool call.
-_client_cache: dict[str, Daytona] = {}
+# Python packages in the plugin's default sandbox image. ipykernel lets run_code start the
+# Python interpreter without installing it from PyPI on the first run.
+DEFAULT_PYTHON_PACKAGES = (
+    "ipykernel",
+    "matplotlib",
+    "numpy",
+    "pandas",
+    "requests",
+    "scikit-learn",
+    "scipy",
+    "seaborn",
+)
+
+# A sandbox made by create_sandbox is persistent so it can be stopped, started, paused and
+# resumed. Daytona requires a lifetime for every sandbox: after this long it is stopped
+# (not deleted), keeping its disk.
+PERSISTENT_LIFETIME_SECONDS = 365 * 24 * 60 * 60
+
+# Safety net for the temporary sandboxes run_code and run_command create (and delete when
+# they finish): Daytona deletes one this long after creation even if the plugin could not.
+EPHEMERAL_LIFETIME_SECONDS = 30 * 60
+
+# Dify gives a tool call 180 seconds (main.py). The first sandbox of a Daytona project
+# builds the default image; stop waiting for the build before Dify gives up, so no
+# sandbox is created after the caller has gone.
+DEFAULT_IMAGE_BUILD_TIMEOUT_SECONDS = 150
+CREATE_WAIT_SECONDS = 120
+
+DELETED_STATES = ("destroying", "destroyed")
+STARTED_WAIT_SECONDS = 20
 
 
-def _cache_key(credentials: dict[str, Any]) -> str:
-    api_key = str(credentials.get("api_key", ""))
-    return hashlib.sha256(api_key.encode()).hexdigest()
+def default_image() -> ImageBuilder:
+    """The image of sandboxes the plugin creates when no image is configured or given.
+
+    Daytona builds it once per project (and region) and reuses the build for identical
+    declarations.
+    """
+    return (
+        ImageBuilder.debian_slim("3.12")
+        .run_commands("apt-get install -y --no-install-recommends git curl")
+        .pip_install(*DEFAULT_PYTHON_PACKAGES)
+    )
 
 
 def to_int(value: Any, name: str) -> int:
@@ -27,9 +83,39 @@ def to_int(value: Any, name: str) -> int:
     return int(value)
 
 
-def build_client(credentials: dict[str, Any]) -> Daytona:
+# The Daytona v2 SDK is async-first, and its synchronous client cannot run under the
+# plugin runtime: dify_plugin patches threading with gevent, so the synchronous client's
+# event loop thread becomes a greenlet on the caller's thread and every call after the
+# first raises BridgeError ("cannot be called from a running event loop"). The plugin
+# runs the async client on one event loop of its own instead. Under gevent that loop is
+# a greenlet the tool calls hand their work to; without gevent it is a daemon thread.
+# (Under gevent, asyncio then counts that loop as running on the plugin's thread, so
+# nothing else in the plugin may start an event loop; dify_plugin itself does not.)
+_loop: asyncio.AbstractEventLoop | None = None
+_loop_lock = threading.Lock()
+
+# The plugin daemon is long-lived, so keep one Daytona client per API key (on the
+# plugin's event loop) rather than opening new connections on every tool call.
+_clients: dict[str, AsyncDaytona] = {}
+
+
+def _serve(loop: asyncio.AbstractEventLoop) -> None:
+    asyncio.set_event_loop(loop)
+    loop.run_forever()
+
+
+def _event_loop() -> asyncio.AbstractEventLoop:
+    global _loop
+    with _loop_lock:
+        if _loop is None:
+            _loop = asyncio.new_event_loop()
+            threading.Thread(target=_serve, args=(_loop,), name="daytona", daemon=True).start()
+        return _loop
+
+
+def _api_key(credentials: dict[str, Any]) -> str:
     # Credentials saved by plugin 0.0.2 or earlier can still carry a custom API URL.
-    # SDK 2.x only talks to Daytona Cloud, so refuse them rather than send a
+    # The Daytona v2 API is Daytona Cloud only, so refuse them rather than send a
     # self-hosted key there.
     api_url = str(credentials.get("api_url") or "").rstrip("/")
     if api_url not in ("", DAYTONA_CLOUD_API_URL):
@@ -38,21 +124,170 @@ def build_client(credentials: dict[str, Any]) -> Daytona:
             "version only targets Daytona Cloud. Re-authorize it with a Daytona "
             "Cloud API key, or stay on plugin version 0.0.2 for a self-hosted Daytona."
         )
-    key = _cache_key(credentials)
-    if key not in _client_cache:
-        _client_cache[key] = Daytona(DaytonaConfig(api_key=credentials["api_key"]))
-    return _client_cache[key]
+    api_key = credentials.get("api_key")
+    if not api_key:
+        raise ValueError("api_key is required")
+    return str(api_key)
 
 
-def get_sandbox(client: Daytona, sandbox_id: str) -> Sandbox:
+def _client_for(api_key: str) -> Any:
+    """The v2 client for an API key. Only call this on the plugin's event loop."""
+    key = hashlib.sha256(api_key.encode()).hexdigest()
+    if key not in _clients:
+        _clients[key] = AsyncDaytona(DaytonaConfig(api_key=api_key))
+    return _clients[key].v2
+
+
+def run[T](credentials: dict[str, Any], operation: Callable[[Any], Awaitable[T]]) -> T:
+    """Run `operation(daytona)` with the Daytona v2 client and return its result.
+
+    `operation` is an async function that receives the client (`AsyncDaytona().v2`).
+    Blocks until it completes; safe to call from the plugin's (gevent) threads and from
+    code that runs an asyncio event loop.
+    """
+    api_key = _api_key(credentials)
+
+    async def call() -> T:
+        try:
+            return await operation(_client_for(api_key))
+        except SandboxNotRunningError as e:
+            raise ValueError(
+                "The sandbox is not running. Start it with manage_sandbox: action 'start' "
+                "for a stopped sandbox, 'resume' for a paused one."
+            ) from e
+
+    return asyncio.run_coroutine_threadsafe(call(), _event_loop()).result()
+
+
+async def get_sandbox(daytona: Any, sandbox_id: str, *, deleted_ok: bool = False) -> AsyncSandbox:
+    """The sandbox with this id; raises ValueError for an unknown or deleted sandbox.
+
+    With `deleted_ok`, a deleted sandbox (still readable for a while) is returned.
+    """
     if not sandbox_id:
         raise ValueError("sandbox_id is required")
     try:
-        sandbox = client.v0.get(sandbox_id)
-    except DaytonaNotFoundError as e:
-        raise ValueError(f"Sandbox '{sandbox_id}' not found") from e
+        sandbox = await daytona.get(sandbox_id)
+    except (DaytonaNotFoundError, DaytonaBadRequestError) as e:
+        # A malformed id (for example a Daytona v0 sandbox id) is a bad request on v2.
+        raise ValueError(
+            f"Sandbox '{sandbox_id}' not found. Sandboxes created with Daytona v0 "
+            "(plugin 0.1.0 and earlier) are not reachable from this plugin version."
+        ) from e
     except DaytonaError as e:
         raise ValueError(f"Failed to retrieve sandbox '{sandbox_id}': {e}") from e
-    if sandbox is None:
-        raise ValueError(f"Sandbox '{sandbox_id}' not found")
+    if sandbox.state in DELETED_STATES and not deleted_ok:
+        raise ValueError(f"Sandbox '{sandbox_id}' has been deleted.")
     return sandbox
+
+
+def lifecycle_policy(*, persistent: bool, idle_minutes: int = 0) -> LifecyclePolicyOptions:
+    """The lifecycle policy of a sandbox the plugin creates.
+
+    Daytona deletes a sandbox 300 seconds after creation unless its policy says
+    otherwise, so every create sets one.
+    """
+    if not persistent:
+        return {"timeout_seconds": EPHEMERAL_LIFETIME_SECONDS, "on_timeout": "delete"}
+    policy: LifecyclePolicyOptions = {
+        "timeout_seconds": PERSISTENT_LIFETIME_SECONDS,
+        "on_timeout": "stop",
+        # Daytona starts a stopped (or resumes a paused) sandbox on an authenticated
+        # request to it, such as a private preview URL.
+        "wake_on_request": True,
+    }
+    if idle_minutes > 0:
+        policy["idle_expiry_seconds"] = idle_minutes * 60
+        policy["on_idle_timeout"] = "stop"
+    else:
+        # Also opts out of an idle timeout inherited from the project's defaults.
+        policy["idle_expiry_seconds"] = DISABLED
+    return policy
+
+
+async def create_sandbox(
+    daytona: Any,
+    credentials: dict[str, Any],
+    *,
+    image: str | None = None,
+    registry_image: str | None = None,
+    **options: Any,
+) -> AsyncSandbox:
+    """Create a sandbox and wait until it has started.
+
+    `image` is an image registered in the Daytona project (name or `img_` id),
+    `registry_image` a container registry reference (imported into the project first).
+    Without either, the plugin's configured default image is used, else
+    `default_image()`.
+    """
+    options.setdefault("wait_seconds", CREATE_WAIT_SECONDS)
+    if not options.get("name"):
+        # A named create derives its idempotency key from the name; give an unnamed one
+        # a key too, so that a retried create returns the sandbox the first attempt made.
+        options["idempotency_key"] = f"dify-plugin-{uuid.uuid4()}"
+
+    async def create() -> AsyncSandbox:
+        if image:
+            return await daytona.create(image, **options)
+        if registry_image:
+            # Daytona v2 creates sandboxes only from images registered in the project.
+            # Importing a registry reference is idempotent: the same reference resolves
+            # to the same image.
+            imported = await daytona.images.pull(
+                registry_image, timeout=DEFAULT_IMAGE_BUILD_TIMEOUT_SECONDS
+            )
+            return await daytona.create(imported.id, **options)
+        if credentials.get("default_image"):
+            return await daytona.create(str(credentials["default_image"]).strip(), **options)
+        return await daytona.create_from_build(
+            default_image(), build_timeout=DEFAULT_IMAGE_BUILD_TIMEOUT_SECONDS, **options
+        )
+
+    try:
+        try:
+            sandbox = await create()
+        except DaytonaConnectionError:
+            # The SDK does not retry a dropped connection; retry once.
+            sandbox = await create()
+    except ImageBuildTimeoutError as e:
+        raise ValueError(
+            "The sandbox image is still being built: the first sandbox of a Daytona project "
+            "builds the plugin's default image, which takes a few minutes. Try again "
+            "shortly; later sandboxes reuse the build."
+        ) from e
+    except SandboxTerminalStateError as e:
+        # The create was accepted but the sandbox failed; remove it rather than leak it.
+        if e.sandbox_id:
+            with contextlib.suppress(DaytonaError):
+                await daytona.delete(e.sandbox_id)
+        raise
+    if sandbox.state != "started":
+        try:
+            await sandbox.wait(until="started", timeout=STARTED_WAIT_SECONDS)
+        except DaytonaError as e:
+            raise ValueError(
+                f"Sandbox '{sandbox.id}' did not start in time (state: {sandbox.state}). "
+                "Check it later with list_sandboxes, or delete it with destroy_sandbox."
+            ) from e
+    return sandbox
+
+
+async def delete_quietly(sandbox: AsyncSandbox) -> None:
+    # Its lifecycle policy deletes it later; a failed cleanup must not hide the tool's
+    # result or error.
+    with contextlib.suppress(DaytonaError):
+        await sandbox.delete()
+
+
+async def resolve_path(sandbox: AsyncSandbox, path: str) -> str:
+    """An absolute sandbox path: a relative one is resolved against the user's home."""
+    if posixpath.isabs(path):
+        return path
+    result = await sandbox.exec('printf %s "$HOME"')
+    home = result.stdout.strip()
+    if result.exit_code != 0 or not posixpath.isabs(home):
+        raise ValueError(
+            f"Could not resolve the relative path '{path}': pass an absolute path "
+            "(for example /root/file.txt)."
+        )
+    return posixpath.join(home, path)

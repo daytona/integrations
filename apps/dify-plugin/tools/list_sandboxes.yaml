@@ -12,7 +12,7 @@ description:
     zh_Hans: List all Daytona sandboxes with their IDs and states.
     ja_JP: List all Daytona sandboxes with their IDs and states.
     pt_BR: Lista todos os sandboxes Daytona com os respetivos IDs e estados.
-  llm: List all existing Daytona sandboxes. Returns each sandbox's ID, name, and state (started, stopped, archived, etc.). Use this to discover existing sandboxes before creating a new one, or to clean up resources.
+  llm: List all existing Daytona sandboxes. Returns each sandbox's ID, name, state (started, stopped, paused, etc.), and whether it is persistent (only persistent sandboxes can be stopped, paused and resumed). Use this to discover existing sandboxes before creating a new one, or to clean up resources.
 parameters:
   - name: limit
     type: number

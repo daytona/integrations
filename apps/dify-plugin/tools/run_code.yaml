@@ -12,7 +12,7 @@ description:
     zh_Hans: Run a snippet of code in a Daytona sandbox and return the output.
     ja_JP: Run a snippet of code in a Daytona sandbox and return the output.
     pt_BR: Run a snippet of code in a Daytona sandbox and return the output.
-  llm: Execute a code snippet in a Daytona sandbox using its built-in language runtime. Supports Python, TypeScript, and JavaScript. If no sandbox_id is provided, a new ephemeral sandbox is created with the specified language and destroyed afterward. If a sandbox_id is provided, the language parameter is ignored (the sandbox uses its own configured language). For larger or multi-file scripts, upload them with upload_file and execute via run_command. Returns the combined output (stdout merged with stderr) and the exit code. Any charts produced by the code (e.g. matplotlib figures) are returned as PNG image files plus chart metadata (charts_count and charts).
+  llm: Execute a code snippet in a Daytona sandbox with Daytona's code interpreter. Supports Python, TypeScript, and JavaScript (TypeScript and JavaScript run on Deno). Each call starts with fresh interpreter state; files written to the sandbox persist. If no sandbox_id is provided, a new ephemeral sandbox is created from the plugin's default image (Python 3.12 with pandas, numpy, scipy, matplotlib, seaborn, scikit-learn and requests) and destroyed afterward. For larger or multi-file scripts, upload them with upload_file and execute via run_command. Returns the combined output (stdout, stderr, the value of a trailing expression, and the error traceback if the code raised) and the exit code. Any charts produced by the code (e.g. matplotlib figures shown with plt.show()) are returned as PNG image files plus chart metadata (charts_count and charts).
 parameters:
   - name: code
     type: string
@@ -38,11 +38,11 @@ parameters:
       ja_JP: Language
       pt_BR: Language
     human_description:
-      en_US: Language for the code. Options are python, typescript, or javascript. Defaults to python. Only applies when creating a new ephemeral sandbox; ignored when sandbox_id is provided.
-      zh_Hans: Language for the code. Options are python, typescript, or javascript. Defaults to python. Only applies when creating a new ephemeral sandbox; ignored when sandbox_id is provided.
-      ja_JP: Language for the code. Options are python, typescript, or javascript. Defaults to python. Only applies when creating a new ephemeral sandbox; ignored when sandbox_id is provided.
-      pt_BR: Language for the code. Options are python, typescript, or javascript. Defaults to python. Only applies when creating a new ephemeral sandbox; ignored when sandbox_id is provided.
-    llm_description: 'Language of the code, used to create a new ephemeral sandbox. Must be one of: "python", "typescript", or "javascript". Defaults to "python". Ignored when sandbox_id is provided (the existing sandbox uses its own configured language).'
+      en_US: Language of the code (python, typescript, or javascript). Defaults to python.
+      zh_Hans: Language of the code (python, typescript, or javascript). Defaults to python.
+      ja_JP: Language of the code (python, typescript, or javascript). Defaults to python.
+      pt_BR: Language of the code (python, typescript, or javascript). Defaults to python.
+    llm_description: 'Language of the code. Must be one of: "python", "typescript", or "javascript". Defaults to "python".'
     form: llm
     default: python
   - name: sandbox_id

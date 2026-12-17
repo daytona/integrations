@@ -1,6 +1,6 @@
 ## Privacy Policy for Daytona Dify Plugin
 
-This plugin connects to the Daytona API to create and manage sandbox environments. It connects to the hosted Daytona endpoint (https://app.daytona.io/api).
+This plugin connects to the Daytona API to create and manage sandbox environments. It connects to the hosted Daytona API (https://api.daytona.com) and to the Daytona sandboxes it manages.
 
 ### Data Collected
 
