@@ -1,0 +1,66 @@
+packages/pi-extension/src/lifecycle.ts
+  s_01db0e39fb207d::t_688b92a8852670 1-152,160,162
+  s_01db0e39fb207d::t_ed56116b90c43c 153-159,161,163
+packages/pi-extension/scripts/unit.test.mjs
+  s_01db0e39fb207d::t_78b817af119629 1-434,440,447
+  s_01db0e39fb207d::t_cc8ff51adbc235 435-439,441-446,448-469
+packages/pi-extension/scripts/recovery.mjs
+  s_01db0e39fb207d::t_e3837c70baab0b 7-15,19,36,53-57,60-61,63,68-76,78-98,100-115,117-148,150-151,155,164,172-173,176
+  s_01db0e39fb207d::t_80cb97ac723166 177-178,180-184
+packages/pi-extension/src/tools.ts
+  s_01db0e39fb207d::t_e0932f4566a99c 153
+  s_01db0e39fb207d::t_e539512565cea9 138
+  s_01db0e39fb207d::t_ae2de896e26ecc 18,91-92,96,100,182-202
+packages/pi-extension/src/sync.ts
+  s_01db0e39fb207d::t_42566254edaa05 57,59
+  s_3d3f8835e74c1f::t_26692c1cfc32a7 16
+packages/pi-extension/scripts/session.mjs
+  s_01db0e39fb207d::t_a87d2410756d54 1-278
+  s_01db0e39fb207d::t_408f357711d0e7 279-320
+packages/pi-extension/src/sandbox.ts
+  s_01db0e39fb207d::t_cb976451dca26c 9-12,15-18,21-22,24-40,54-79,95-103,107-118
+packages/pi-extension/README.md
+  s_01db0e39fb207d::t_02d2c0573da28e 34,46,71-80,98-100,102-106,124-133,188,204
+packages/pi-extension/index.ts
+  s_01db0e39fb207d::t_2adf5c5a0256e4 7,10-12,17-18,24-31,80-85,111-112,114,121-122,241,253-254,260-266,275,277-282,285-289,292,297-298,300,315,341,346-349,355,415-416,434-435,458-459,462-464,480-481,484,490-495,515
+packages/pi-extension/package-lock.json
+  s_01db0e39fb207d::t_bc5a77edd88358 12,357-359,366-368,375-377,380-384,387-392,395,403,406,412,421-423,2996-2998,3001-3002,3012-3014,3027-3029,3032-3052,3062-3064,3067-3068,3079-3081,3084-3085,3095-3097,3100-3101,3196-3198,3201,3212-3214,3607-3609,3614,3935-3937,4399-4401,4404
+packages/pi-extension/package.json
+  s_01db0e39fb207d::t_293e8b8f4f252f 4,36-37,41-42,45
+packages/pi-extension/scripts/bash-bg.mjs
+  s_01db0e39fb207d::t_4bea2698cce0d3 47-49,55-57,126-127
+packages/pi-extension/scripts/cwd.mjs
+  s_01db0e39fb207d::t_e7ee10768980aa 12-13,47-61,66-71,74,78,117-142,147-148
+packages/pi-extension/scripts/smoke.mjs
+  s_01db0e39fb207d::t_e548ef5b49bf02 51
+packages/pi-extension/src/find-tool.ts
+  s_01db0e39fb207d::t_c8cb2f7c141f5f 10,21,85,91,139-140,144
+packages/pi-extension/src/grep-tool.ts
+  s_01db0e39fb207d::t_0d3f8178ca2325 18,69,82,89,130-131,133
+packages/pi-extension/src/ops.ts
+  s_01db0e39fb207d::t_61ed86b5e886a9 18,21-22,35,38,42-52,54-63,87-88,90,92-94,99-102,107-112,115,134-135,148-149
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "31d459cbef75c587f07623be04ddf2ac99f2c297",
+  "prompts": {},
+  "sessions": {
+    "s_01db0e39fb207d": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d7c10ec65ffeBAYJVP7UUpxfTj",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    },
+    "s_3d3f8835e74c1f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d80430bfcffeojHHFWy0YWYH0h",
+        "model": "unknown"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
