@@ -90,11 +90,11 @@ async function waitForScreen(pred: (text: string) => boolean, timeoutMs: number,
 
 describe.skipIf(!ENABLED)('e2e tui (daytona workspace)', () => {
   let projectDir: string
-  let daytona: Daytona
-  let createdSandboxName: string | null = null
+  let daytona: Daytona['v2']
+  let createdSandboxId: string | null = null
 
   beforeAll(async () => {
-    daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY })
+    daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY }).v2
 
     // 1. Throwaway project with the plugin symlinked in (loads TS source directly).
     projectDir = await mkdtemp(join(tmpdir(), 'daytona-e2e-'))
@@ -118,10 +118,7 @@ describe.skipIf(!ENABLED)('e2e tui (daytona workspace)', () => {
 
   afterAll(async () => {
     tmux('kill-server')
-    if (createdSandboxName) {
-      const sb = await daytona.v0.get(createdSandboxName).catch(() => undefined)
-      if (sb) await daytona.v0.delete(sb).catch(() => undefined)
-    }
+    if (createdSandboxId) await daytona.delete(createdSandboxId).catch(() => undefined)
     if (projectDir) await rm(projectDir, { recursive: true, force: true }).catch(() => undefined)
   })
 
@@ -148,19 +145,19 @@ describe.skipIf(!ENABLED)('e2e tui (daytona workspace)', () => {
     expect(newLog, 'create() should reach "server healthy; done"').toMatch(/create: server healthy; done/)
 
     const name = newLog.match(/create: start name=(\S+)/)?.[1]
-    const id = newLog.match(/d\.create\(\) returned sandbox id=(\S+)/)?.[1]
+    const id = newLog.match(/v2\.create\(\) returned sandbox id=(\S+)/)?.[1]
     expect(name, 'workspace name in log').toBeTruthy()
     expect(id, 'sandbox id in log').toBeTruthy()
     if (!name || !id) throw new Error('could not parse workspace name/id from plugin log')
-    createdSandboxName = `opencode-${name}`
-    console.log(`[e2e] created workspace=${name} sandbox=${createdSandboxName} id=${id}`)
+    createdSandboxId = id
+    console.log(`[e2e] created workspace=${name} sandbox=opencode-${name} id=${id}`)
 
     // --- HARD ASSERT: the sandbox exists and its remote server is healthy ---
-    const sandbox = await daytona.v0.get(createdSandboxName)
+    const sandbox = await daytona.get(id)
     expect(sandbox.state).toBe('started')
-    const health = await sandbox.process.executeCommand('curl -fsS http://127.0.0.1:3096/global/health')
+    const health = await sandbox.exec('curl -fsS http://127.0.0.1:3096/global/health')
     expect(health.exitCode, 'remote /global/health').toBe(0)
-    expect(health.result).toContain('"healthy":true')
+    expect(health.stdout).toContain('"healthy":true')
 
     // --- send a chat message asking the model to echo a magic token ---
     await waitForScreen((t) => /Workspace\s/.test(t) || t.includes(name), 20_000, 'TUI entered workspace')
@@ -172,14 +169,12 @@ describe.skipIf(!ENABLED)('e2e tui (daytona workspace)', () => {
     let assistantText = ''
     const t2 = Date.now()
     while (Date.now() - t2 < 60_000) {
-      const sres = await sandbox.process.executeCommand('curl -s http://127.0.0.1:3096/session')
-      const sessions = JSON.parse(sres.result || '[]')
+      const sres = await sandbox.exec('curl -s http://127.0.0.1:3096/session')
+      const sessions = JSON.parse(sres.stdout || '[]')
       if (sessions.length) {
         sessions.sort((a: any, b: any) => (b.time?.updated || 0) - (a.time?.updated || 0))
-        const mres = await sandbox.process.executeCommand(
-          `curl -s http://127.0.0.1:3096/session/${sessions[0].id}/message`,
-        )
-        const msgs = JSON.parse(mres.result || '[]')
+        const mres = await sandbox.exec(`curl -s http://127.0.0.1:3096/session/${sessions[0].id}/message`)
+        const msgs = JSON.parse(mres.stdout || '[]')
         assistantText = msgs
           .filter((m: any) => m.info?.role === 'assistant')
           .flatMap((m: any) => (m.parts || []).filter((p: any) => p.type === 'text').map((p: any) => p.text))

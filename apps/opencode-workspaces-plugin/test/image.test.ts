@@ -2,14 +2,14 @@
  * Copyright Daytona Platforms Inc.
  * SPDX-License-Identifier: Apache-2.0
  *
- * Covers DAYTONA_SNAPSHOT, the env var selecting which Daytona snapshot new
+ * Covers DAYTONA_IMAGE, the env var selecting which Daytona image new
  * workspace sandboxes are created from.
  *
- *   - configured snapshot: the created sandbox reports exactly that snapshot.
- *     TEST_SNAPSHOT is deliberately not the snapshot Daytona picks on its own,
- *     so this can only pass if the value flowed through the adapter into
- *     d.create().
- *   - unresolvable snapshot: create fails loudly instead of silently falling
+ *   - configured image: the created sandbox reports exactly that image.
+ *     TEST_IMAGE is deliberately not the image Daytona picks on its own
+ *     (`daytona-base`), so this can only pass if the value flowed through the
+ *     adapter into v2.create().
+ *   - unresolvable image: create fails loudly instead of silently falling
  *     back to the default. Fails before Daytona allocates anything, so it
  *     costs no sandbox.
  *
@@ -36,12 +36,15 @@ const PLUGIN_SPEC = `file://${PLUGIN_PATH}`
 const PLUGIN_LOG = '/tmp/daytona-plugin.log'
 
 // Must match the branch the test repo is pinned to: the plugin clones with
-// --branch, so a mismatch fails create for reasons unrelated to snapshots.
+// --branch, so a mismatch fails create for reasons unrelated to images.
 const TEST_BRANCH = 'main'
 
-// Daytona-provided, so it exists in any org; override if yours removed it.
-const TEST_SNAPSHOT = process.env.DAYTONA_TEST_SNAPSHOT || 'daytona-small'
-const NONEXISTENT_SNAPSHOT = 'opencode-plugin-test-no-such-snapshot'
+// A registry image (it has bash and curl, which the plugin needs) imported into
+// the project as an unnamed image; importing the same ref again returns the same
+// image, so repeated runs don't pile up images. Override with DAYTONA_TEST_IMAGE
+// (a registered image name or `img_` id) to skip the import.
+const TEST_IMAGE_REF = 'node:22-bookworm'
+const NONEXISTENT_IMAGE = 'opencode-plugin-test-no-such-image'
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -51,10 +54,10 @@ async function readLog(): Promise<string> {
   return await readFile(PLUGIN_LOG, 'utf8').catch(() => '')
 }
 
-// Every sandbox the plugin began building since `offset`, whether or not the
-// create call returned.
-function sandboxNamesSince(log: string, offset: number): string[] {
-  return [...log.slice(offset).matchAll(/create: start name=(\S+)/g)].map((m) => `opencode-${m[1]}`)
+// Every sandbox the plugin created since `offset`, whether or not the create
+// call returned.
+function sandboxIdsSince(log: string, offset: number): string[] {
+  return [...log.slice(offset).matchAll(/v2\.create\(\) returned sandbox id=(\S+)/g)].map((m) => m[1])
 }
 
 // Pick an OS-assigned free port so concurrent opencode servers don't collide.
@@ -111,7 +114,7 @@ async function waitForServer(port: number, maxWait = 60000): Promise<boolean> {
 async function createTestProject(baseDir: string): Promise<string> {
   const projectDir = join(baseDir, 'test-project')
   await mkdir(projectDir, { recursive: true })
-  await writeFile(join(projectDir, 'README.md'), '# Snapshot Test Project\n')
+  await writeFile(join(projectDir, 'README.md'), '# Image Test Project\n')
 
   await spawnAsync(['git', 'init'], { cwd: projectDir })
   await spawnAsync(['git', 'config', 'user.email', 'test@test.com'], { cwd: projectDir })
@@ -129,15 +132,15 @@ async function createTestProject(baseDir: string): Promise<string> {
   return projectDir
 }
 
-// The plugin reads DAYTONA_SNAPSHOT from the server process's environment, so
+// The plugin reads DAYTONA_IMAGE from the server process's environment, so
 // each case runs against its own opencode server.
-async function withServer(cwd: string, snapshot: string, fn: (port: number) => Promise<void>): Promise<void> {
+async function withServer(cwd: string, image: string, fn: (port: number) => Promise<void>): Promise<void> {
   const port = await freePort()
   let proc: ChildProcess | null = null
   try {
     proc = spawn(OPENCODE_BIN, ['serve', '--port', String(port)], {
       cwd,
-      env: { ...process.env, OPENCODE_EXPERIMENTAL_WORKSPACES: 'true', DAYTONA_SNAPSHOT: snapshot },
+      env: { ...process.env, OPENCODE_EXPERIMENTAL_WORKSPACES: 'true', DAYTONA_IMAGE: image },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     if (!(await waitForServer(port))) throw new Error('opencode server did not start')
@@ -167,61 +170,64 @@ async function createWorkspace(port: number, name: string): Promise<Response> {
   })
 }
 
-describe.skipIf(!HAS_DAYTONA_KEY)('DAYTONA_SNAPSHOT', () => {
-  let daytona: Daytona
+describe.skipIf(!HAS_DAYTONA_KEY)('DAYTONA_IMAGE', () => {
+  let daytona: Daytona['v2']
+  let testImage: string
   let testDir: string
   let projectDir: string
   let logOffset = 0
 
   beforeAll(async () => {
-    daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY })
-    testDir = join(tmpdir(), `snapshot-test-${Date.now()}`)
+    daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY }).v2
+    testImage = process.env.DAYTONA_TEST_IMAGE || (await daytona.images.pull(TEST_IMAGE_REF, { timeoutSeconds: 600 })).id
+    testDir = join(tmpdir(), `image-test-${Date.now()}`)
     await mkdir(testDir, { recursive: true })
     projectDir = await createTestProject(testDir)
     logOffset = (await readLog()).length
-  })
+  }, 660_000)
 
   afterAll(async () => {
-    // Sweep from the plugin log rather than tracked names alone, so sandboxes
+    // Sweep from the plugin log rather than tracked ids alone, so sandboxes
     // whose create hung or threw still get deleted.
-    for (const name of sandboxNamesSince(await readLog(), logOffset)) {
-      const sandbox = await daytona.v0.get(name).catch(() => undefined)
-      if (sandbox) await daytona.v0.delete(sandbox).catch(() => undefined)
+    for (const id of sandboxIdsSince(await readLog(), logOffset)) {
+      await daytona.delete(id).catch(() => undefined)
     }
     await rm(testDir, { recursive: true, force: true }).catch(() => undefined)
   })
 
-  test('creates the sandbox from the configured snapshot', async () => {
-    await withServer(projectDir, TEST_SNAPSHOT, async (port) => {
-      const res = await createWorkspace(port, `snapshot-test-${Date.now()}`)
+  test('creates the sandbox from the configured image', async () => {
+    await withServer(projectDir, testImage, async (port) => {
+      const before = (await readLog()).length
+      const res = await createWorkspace(port, `image-test-${Date.now()}`)
       const body = await res.text()
       expect(res.ok, `create failed: ${body}`).toBe(true)
 
       // opencode assigns its own workspace name; read it back rather than
       // assuming the one we posted.
       const workspace = JSON.parse(body)
-      const sandbox = await daytona.v0.get(`opencode-${workspace.name}`)
-      expect(sandbox.snapshot).toBe(TEST_SNAPSHOT)
+      const [id] = sandboxIdsSince(await readLog(), before)
+      expect(id, 'sandbox id in the plugin log').toBeTruthy()
+      const sandbox = await daytona.get(id)
+      expect(sandbox.name).toBe(`opencode-${workspace.name}`)
+      expect([sandbox.image?.id, sandbox.image?.name]).toContain(testImage)
 
       const del = await fetch(`http://127.0.0.1:${port}/experimental/workspace/${workspace.id}`, { method: 'DELETE' })
       expect(del.ok).toBe(true)
     })
   })
 
-  test('fails instead of falling back when the snapshot does not exist', async () => {
+  test('fails instead of falling back when the image does not exist', async () => {
     const before = (await readLog()).length
 
-    await withServer(projectDir, NONEXISTENT_SNAPSHOT, async (port) => {
-      const res = await createWorkspace(port, `snapshot-missing-${Date.now()}`)
+    await withServer(projectDir, NONEXISTENT_IMAGE, async (port) => {
+      const res = await createWorkspace(port, `image-missing-${Date.now()}`)
       const body = await res.text()
       expect(res.ok, `expected create to fail, got: ${body}`).toBe(false)
-      expect(body).toContain(NONEXISTENT_SNAPSHOT)
+      expect(body).toContain(NONEXISTENT_IMAGE)
 
-      // No silent fallback: nothing may exist under any name the plugin started
-      // building during this case.
-      for (const name of sandboxNamesSince(await readLog(), before)) {
-        expect(await daytona.v0.get(name).catch(() => undefined)).toBeUndefined()
-      }
+      // No silent fallback: the plugin must not have created any sandbox
+      // during this case.
+      expect(sandboxIdsSince(await readLog(), before)).toEqual([])
     })
   })
 })
