@@ -4,24 +4,31 @@
  */
 
 /**
- * pi-daytona — run Pi's tools inside a remote, ephemeral Daytona sandbox.
+ * pi-daytona — run Pi's tools inside a remote Daytona sandbox.
  *
  * The agent runs locally; only tool execution
- * (bash + file I/O) is redirected into a Daytona container. Activation is
- * launch-scoped via the `--daytona` flag; the sandbox is torn down on exit.
+ * (bash + file I/O) is redirected into a Daytona sandbox. Activation is
+ * launch-scoped via the `--daytona` flag; each session keeps its sandbox
+ * (stopped while idle) until the session is deleted.
  *
  * Blueprint: examples/extensions/ssh.ts from @earendil-works/pi-coding-agent.
  */
 
-// DaytonaNotFoundError comes from the root on purpose: it also matches errors from a
-// second loaded copy of the SDK (jiti can load one), which the `/v0` class doesn't.
-import { Daytona, DaytonaNotFoundError } from '@daytona/sdk'
-import type { Sandbox } from '@daytona/sdk/v0'
+import { Daytona } from '@daytona/sdk'
+import type { Sandbox } from '@daytona/sdk/v2'
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { resolveApiKey } from './src/auth.ts'
 import { registerTools } from './src/tools.ts'
 import { execCommand } from './src/sandbox.ts'
+import {
+  SANDBOX_LABELS,
+  WORKSPACE_ROOT,
+  createSessionSandbox,
+  findSandboxes,
+  reapOrphans,
+  reattachSandbox,
+} from './src/lifecycle.ts'
 import { joinPath, normalizeRepoUrl, repoName, shellQuote, shortId } from './src/util.ts'
 import {
   type RepoSlug,
@@ -70,9 +77,12 @@ export default function (pi: ExtensionAPI) {
   pi.registerFlag('daytona', { description: 'Run tools inside a Daytona sandbox', type: 'boolean' })
   pi.registerFlag('repo', { description: 'Git repo to clone into the sandbox', type: 'string' })
   pi.registerFlag('branch', { description: 'Branch to clone (with --repo)', type: 'string' })
-  pi.registerFlag('snapshot', { description: 'Daytona snapshot/base image to use', type: 'string' })
-  pi.registerFlag('public', { description: 'Create a public sandbox (preview URLs need no token)', type: 'boolean' })
-  pi.registerFlag('idle-stop', { description: 'Minutes idle before the sandbox pauses (default 15)', type: 'string' })
+  pi.registerFlag('image', {
+    description: 'Daytona image for a new sandbox (image name/id or registry reference)',
+    type: 'string',
+  })
+  pi.registerFlag('public', { description: 'Make preview URLs public (no Daytona sign-in or token)', type: 'boolean' })
+  pi.registerFlag('idle-stop', { description: 'Minutes idle before the sandbox stops (default 15)', type: 'string' })
 
   // Resolved lazily on session_start (CLI flags are not available at load time).
   let active: ActiveSandbox | null = null
@@ -98,18 +108,24 @@ export default function (pi: ExtensionAPI) {
       } catch {
         // Show last-known data if the refresh call fails.
       }
-      const state = sandbox.state ?? 'unknown'
-      const visibility = sandbox.public ? 'public' : 'private'
+      // The flag sets the ports preview_url exposes now; a port an earlier
+      // --public run exposed stays public until preview_url is asked for it again.
+      const publicPorts = pi.getFlag('public') === true ? [] : await listPublicPorts(sandbox)
+      const visibility =
+        pi.getFlag('public') === true
+          ? 'public previews'
+          : `private previews${publicPorts.length ? ` (public: ${publicPorts.join(', ')})` : ''}`
+      const image = sandbox.image?.name ?? sandbox.image?.id
       const lines = [
-        `☁ ${shortId(sandbox.id)} · ${state} · ${visibility}${sandbox.snapshot ? ` · ${sandbox.snapshot}` : ''}`,
+        `☁ ${shortId(sandbox.id)} · ${sandbox.state} · ${visibility}${image ? ` · ${image}` : ''}`,
         `cwd: ${cwd}`,
       ]
       if (git) {
         let sync = ''
         try {
           const st = await sandbox.git.status(cwd)
-          const ahead = st.ahead ?? 0
-          const dirty = st.fileStatus?.length ?? 0
+          const ahead = st.ahead
+          const dirty = st.fileStatus.length
           sync = ` · ${ahead} unpushed${dirty ? `, ${dirty} uncommitted` : ''}`
         } catch {
           // status is best-effort
@@ -228,7 +244,7 @@ export default function (pi: ExtensionAPI) {
 
     // Reap sandboxes whose session was deleted from the resume menu. Runs in
     // the background so it never slows startup.
-    if (persisted) void reapOrphans(dt)
+    if (persisted) void reapLocalOrphans(dt)
 
     setStatus(ctx, '☁ daytona · spinning up sandbox…')
     const startedAt = Date.now()
@@ -240,15 +256,20 @@ export default function (pi: ExtensionAPI) {
     let created: Sandbox | undefined
 
     try {
+      // Sandboxes still tagged with this session that no record points at (see below).
+      let unfinished: Promise<Sandbox[]> | undefined
       // Reattach to this session's existing sandbox on resume/reload. A fork
       // always gets a fresh sandbox (branched off the parent below).
       if (persisted && event.reason !== 'fork') {
         const prev = latestSessionEntry(ctx)
         if (prev) {
-          try {
-            setStatus(ctx, '☁ daytona · resuming sandbox…')
-            const sandbox = await dt.v0.get(prev.sandboxId)
-            await ensureStarted(sandbox)
+          setStatus(ctx, '☁ daytona · resuming sandbox…')
+          // By id, not by search: a get always sees the sandbox's current state.
+          // Only a sandbox that is truly gone (deleted or failed) gives
+          // undefined; a transient failure throws, so the outer catch fails
+          // cleanly instead of orphaning the existing sandbox with a duplicate.
+          const sandbox = await reattachSandbox(dt, prev.sandboxId)
+          if (sandbox) {
             active = { sandbox, cwd: prev.cwd, git: prev.git }
             ctx.ui.notify(
               `Reattached sandbox · ${shortId(sandbox.id)}${prev.git ? ` · ${prev.git.branch}` : ''}`,
@@ -256,43 +277,33 @@ export default function (pi: ExtensionAPI) {
             )
             setRunningStatus(ctx, sandbox.id, prev.cwd)
             return
-          } catch (err) {
-            // Only a truly missing sandbox (404) should spawn a fresh one. A
-            // transient failure must NOT fall through — that would orphan the
-            // existing sandbox with a duplicate. Rethrow so the outer catch
-            // fails cleanly (no sandbox was created yet).
-            if (!(err instanceof DaytonaNotFoundError)) throw err
-            // Sandbox is gone (reaped/deleted) — fall through and create a fresh one.
           }
+          // Sandbox is gone (reaped/deleted) — fall through and create a fresh one.
         }
+        // No usable record: fall back to a label search for sandboxes still
+        // tagged with this session. The record is written only once setup
+        // finished, so they were left by a setup that never completed (e.g.
+        // Pi was killed mid-clone) and can't be reattached: they are deleted
+        // once the new sandbox exists. The search runs alongside the create.
+        unfinished = findSandboxes(dt, { ...SANDBOX_LABELS, 'session-id': sessionId }).catch(() => [])
       }
 
-      const snapshot = stringFlag(pi.getFlag('snapshot'))
-      const isPublic = pi.getFlag('public') === true
-
-      const sandbox = await dt.v0.create({
-        // Full session id for a globally-unique sandbox name (branches stay short).
-        name: `pi-${sessionId}`,
-        snapshot,
-        public: isPublic,
-        // Idle PAUSES the sandbox (filesystem preserved); the next tool call
-        // transparently restarts it (see withRecovery). Auto-delete is disabled —
-        // the sandbox is reaped only when its session is deleted (see reapOrphans).
-        // Default 15 min (matches Daytona's own default); overridable via --idle-stop.
-        autoStopInterval: numberFlag(pi.getFlag('idle-stop')) ?? 15,
-        autoDeleteInterval: -1, // never auto-delete
-        labels: { 'created-by': 'pi-daytona', 'session-id': sessionId },
+      setStatus(ctx, '☁ daytona · spinning up sandbox…')
+      const sandbox = await createSessionSandbox(dt, {
+        sessionId,
+        image: stringFlag(pi.getFlag('image')),
+        idleStopMinutes: numberFlag(pi.getFlag('idle-stop')),
       })
       created = sandbox
+      if (unfinished) void discardUnfinished(unfinished, sandbox.id)
 
-      const home = (await sandbox.getUserHomeDir()) ?? '/home/daytona'
       // Temporary git identity so the agent's commits (and our init commit) just work.
       await execCommand(
         sandbox,
-        `git config --global user.name "pi-agent" && git config --global user.email "agent@pi.daytona"`,
-        home,
+        `git config --global user.name "pi-agent" && git config --global user.email "agent@pi.daytona" && ` +
+          `mkdir -p ${shellQuote(WORKSPACE_ROOT)}`,
       )
-      let cwd = home
+      let cwd = WORKSPACE_ROOT
       let git: GitTarget | undefined
 
       // Use --repo if given; otherwise fall back to the git repo you launched Pi in.
@@ -307,7 +318,7 @@ export default function (pi: ExtensionAPI) {
       }
 
       if (repo) {
-        cwd = joinPath(home, repoName(repo))
+        cwd = joinPath(WORKSPACE_ROOT, repoName(repo))
         const slug = parseRepoSlug(normalizeRepoUrl(repo))
         const token = slug ? await getGithubToken(pi) : undefined
 
@@ -333,24 +344,21 @@ export default function (pi: ExtensionAPI) {
           // (a detected origin may be SSH, which the token can't authenticate).
           const cloneUrl = `https://github.com/${slug.owner}/${slug.repo}.git`
           setStatus(ctx, `☁ daytona · cloning ${slug.owner}/${slug.repo}…`)
-          await sandbox.git.clone(cloneUrl, cwd, branch, undefined, 'x-access-token', token)
+          await sandbox.git.clone(cloneUrl, { path: cwd, branch, username: 'x-access-token', password: token })
           git = { slug, base, branch }
         } else {
           // Not a github.com repo, or no gh token: clone read-only, no push.
           setStatus(ctx, `☁ daytona · cloning ${repoName(repo)}…`)
-          await sandbox.git.clone(normalizeRepoUrl(repo), cwd, stringFlag(pi.getFlag('branch')) ?? detectedBranch)
+          await sandbox.git.clone(normalizeRepoUrl(repo), {
+            path: cwd,
+            branch: stringFlag(pi.getFlag('branch')) ?? detectedBranch,
+          })
           ctx.ui.notify('Daytona: GitHub sync disabled (needs `gh auth login` and a github.com repo).', 'warning')
         }
       } else {
         // Not in a git repo: throwaway local repo so the agent can still commit
         // (never pushed). The initial empty commit gives HEAD a valid ref.
-        cwd = joinPath(home, 'workspace')
-        await execCommand(
-          sandbox,
-          `mkdir -p ${shellQuote(cwd)} && cd ${shellQuote(cwd)} && git init -q -b pi && ` +
-            `git commit -q --allow-empty -m "pi: init"`,
-          home,
-        )
+        await execCommand(sandbox, `git init -q -b pi && git commit -q --allow-empty -m "pi: init"`, cwd)
       }
 
       active = { sandbox, cwd, git }
@@ -410,8 +418,8 @@ export default function (pi: ExtensionAPI) {
     }
   })
 
-  // On exit, flush a final sync, then KEEP the sandbox (autoStop pauses it) so
-  // the session can be resumed later. The sandbox is only deleted once its
+  // On exit, flush a final sync, then KEEP the sandbox (its idle timeout stops
+  // it) so the session can be resumed later. The sandbox is only deleted once its
   // session is deleted from the resume menu — handled by reapOrphans, which we
   // also run here to catch sessions deleted during this run.
   pi.on('session_shutdown', async (event, ctx) => {
@@ -429,8 +437,8 @@ export default function (pi: ExtensionAPI) {
     const persisted = ctx.sessionManager.getSessionFile() !== undefined
     if (persisted) {
       // Reap sandboxes whose session no longer exists; this session's own
-      // sandbox stays (its session file still exists) and is paused by autoStop.
-      if (daytona) await reapOrphans(daytona)
+      // sandbox stays (its session file still exists) and its idle timeout stops it.
+      if (daytona) await reapLocalOrphans(daytona)
     } else {
       // In-memory session: nothing to resume, so tidy up GitHub and delete the
       // sandbox now. Push any commits made after the last agent_end (e.g. a
@@ -453,9 +461,13 @@ export default function (pi: ExtensionAPI) {
       try {
         await current.sandbox.delete()
       } catch {
-        // Best-effort: autoStop + autoDelete reap it later if this didn't run.
+        // Best-effort: if this didn't run, its idle timeout stops it and the
+        // next reapOrphans deletes it (its session was never saved).
       }
     }
+    const client = daytona
+    daytona = null
+    await client?.close().catch(() => undefined)
   })
 }
 
@@ -471,46 +483,31 @@ function latestSessionEntry(ctx: ExtensionContext): SessionEntryData | undefined
   return undefined
 }
 
-/** Ensure a sandbox is running, starting it if it was paused or archived. */
-async function ensureStarted(sandbox: Sandbox): Promise<void> {
-  try {
-    await sandbox.refreshData()
-  } catch {
-    // If we can't read state, let start() surface the real error.
-  }
-  if (sandbox.state !== 'started') {
-    await sandbox.start()
-  }
-}
-
-/**
- * Delete pi-daytona sandboxes whose session no longer exists. This is how a
- * sandbox gets cleaned up when its session is deleted from the resume menu —
- * Pi has no session-deleted hook, so we reconcile against SessionManager.listAll().
- * Best-effort: never throws.
- */
-async function reapOrphans(daytona: Daytona): Promise<void> {
+/** Reap the sandboxes of sessions that are no longer in Pi's session list (best-effort). */
+async function reapLocalOrphans(daytona: Daytona): Promise<void> {
   try {
     const live = new Set((await SessionManager.listAll()).map((s) => s.id))
-    const orphans: Sandbox[] = []
-    for await (const sandbox of daytona.v0.list({ labels: { 'created-by': 'pi-daytona' } })) {
-      let labels = sandbox.labels
-      if (!labels || Object.keys(labels).length === 0) {
-        try {
-          await sandbox.refreshData()
-          labels = sandbox.labels
-        } catch {
-          continue
-        }
-      }
-      const sid = labels?.['session-id']
-      // Only reap sandboxes we can attribute to a session that no longer exists.
-      if (sid && !live.has(sid)) orphans.push(sandbox)
-    }
-    await Promise.allSettled(orphans.map((s) => s.delete()))
+    await reapOrphans(daytona, live)
   } catch {
     // best-effort reconciliation
   }
+}
+
+/** Ports of the sandbox that are exposed publicly (best-effort: none when the list fails). */
+async function listPublicPorts(sandbox: Sandbox): Promise<number[]> {
+  const ports: number[] = []
+  try {
+    for await (const endpoint of sandbox.ports.iterEndpoints()) if (endpoint.public) ports.push(endpoint.port)
+  } catch {
+    return []
+  }
+  return ports
+}
+
+/** Delete the found sandboxes except the session's new one (best-effort). */
+async function discardUnfinished(found: Promise<Sandbox[]>, keepId: string): Promise<void> {
+  const leftovers = (await found).filter((s) => s.id !== keepId)
+  await Promise.allSettled(leftovers.map((s) => s.delete()))
 }
 
 // --- helpers ---
@@ -532,7 +529,7 @@ function numberFlag(value: boolean | string | undefined): number | undefined {
   const n = typeof value === 'string' ? Number(value) : NaN
   if (!Number.isFinite(n)) return undefined
   // Floor first, then enforce the positive-integer contract: a fractional input
-  // like `0.5` must NOT collapse to `0` (which would read as "disable autostop").
+  // like `0.5` must NOT collapse to `0` (which would read as "disable the idle stop").
   const floored = Math.floor(n)
   return floored >= 1 ? floored : undefined
 }

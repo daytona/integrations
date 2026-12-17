@@ -44,13 +44,17 @@ const check = (cond, msg, detail) => {
 
 const { createBashOps } = await jiti.import(path.join(root, 'src/ops.ts'))
 
+// Extra labels for the test sandbox, e.g. PI_DAYTONA_TEST_LABELS='{"purpose":"ci"}'.
+const labels = { 'created-by': 'pi-daytona-test', ...JSON.parse(process.env.PI_DAYTONA_TEST_LABELS || '{}') }
+
 const daytona = new Daytona()
 // Create inside the guarded block so a setup failure is reported as a failed
 // check (deterministic PASS/FAIL) instead of aborting with a raw rejection.
 let sandbox
 try {
-  sandbox = await daytona.v0.create({ ephemeral: true, labels: { 'created-by': 'pi-daytona-test' } })
-  const home = (await sandbox.getUserHomeDir()) ?? '/home/daytona'
+  // Ephemeral: Daytona deletes it after 15 minutes even if this run crashes.
+  sandbox = await daytona.v2.create({ labels, lifecyclePolicy: { timeoutSeconds: 900, onTimeout: 'delete' } })
+  const home = (await sandbox.exec('printf %s "$HOME"')).stdout
   const ops = createBashOps(sandbox)
   // Bound every exec with a watchdog: the whole point of this test is that a
   // backgrounded command must NOT hang ops.exec. Without a timeout a regression
@@ -101,6 +105,20 @@ try {
   const missing = await runOps('ls /no/such/path')
   check(missing.exitCode !== 0 && missing.out.length > 0, 'ls missing: nonzero + error text', JSON.stringify(missing))
 
+  console.log('timeout')
+  let partial = ''
+  const timedOut = await ops
+    .exec('echo before-timeout; sleep 30', home, { onData: (b) => (partial += b.toString()), timeout: 3 })
+    .then(
+      () => 'no error',
+      (e) => e.message,
+    )
+  check(
+    timedOut === 'timeout:3' && partial.trim() === 'before-timeout',
+    'timeout: reported, with the output written before it',
+    JSON.stringify({ timedOut, partial }),
+  )
+
   console.log('backgrounded server (the reported hang)')
   const bg = await runOps('python3 -m http.server 8080 &')
   check(bg.ms < 8000, `did NOT hang (returned in ${bg.ms}ms)`, JSON.stringify(bg))
@@ -118,8 +136,14 @@ try {
   // raw rejection; record it as a failed check so the summary below still prints.
   check(false, 'aborted early', e?.message)
 } finally {
-  if (sandbox) await sandbox.delete().catch(() => {})
-  console.log('  (sandbox deleted)')
+  if (sandbox) {
+    await sandbox.delete().then(
+      () => console.log(`  (sandbox ${sandbox.id} deleted)`),
+      // A leaked sandbox fails the run.
+      (e) => check(false, `sandbox ${sandbox.id} deleted`, e?.message ?? e),
+    )
+  }
+  await daytona.close()
 }
 
 console.log(`\n${fail === 0 ? 'PASS' : 'FAIL'}: ${pass} passed, ${fail} failed`)

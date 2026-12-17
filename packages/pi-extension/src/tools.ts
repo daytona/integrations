@@ -15,7 +15,7 @@
  * find/grep run a dedicated in-sandbox search; preview_url is a custom tool.
  */
 
-import type { Sandbox } from '@daytona/sdk/v0'
+import type { Sandbox } from '@daytona/sdk/v2'
 import type { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent'
 import {
   createBashToolDefinition,
@@ -88,22 +88,16 @@ export function registerTools(pi: ExtensionAPI, getActive: () => ToolSandbox | n
     }
   }
 
-  pi.registerTool(
-    sandboxTool(localBash, (cwd, sb) => createBashToolDefinition(cwd, { operations: createBashOps(sb) })),
-  )
-  pi.registerTool(
-    sandboxTool(localRead, (cwd, sb) => createReadToolDefinition(cwd, { operations: createReadOps(sb) })),
-  )
+  pi.registerTool(sandboxTool(localBash, (cwd, sb) => createBashToolDefinition(cwd, { operations: createBashOps(sb) })))
+  pi.registerTool(sandboxTool(localRead, (cwd, sb) => createReadToolDefinition(cwd, { operations: createReadOps(sb) })))
   pi.registerTool(
     sandboxTool(localWrite, (cwd, sb) => createWriteToolDefinition(cwd, { operations: createWriteOps(sb) })),
   )
-  pi.registerTool(
-    sandboxTool(localEdit, (cwd, sb) => createEditToolDefinition(cwd, { operations: createEditOps(sb) })),
-  )
+  pi.registerTool(sandboxTool(localEdit, (cwd, sb) => createEditToolDefinition(cwd, { operations: createEditOps(sb) })))
   pi.registerTool(sandboxTool(localLs, (cwd, sb) => createLsToolDefinition(cwd, { operations: createLsOps(sb) })))
 
   // find and grep can't be redirected via operations: Pi runs fd/ripgrep
-  // locally, and Daytona's searchFiles only does basename matching. So we run
+  // locally, and Daytona's fs.glob only does basename matching. So we run
   // the search inside the sandbox via dedicated tools.
   pi.registerTool({
     ...localFind,
@@ -141,7 +135,7 @@ export function registerTools(pi: ExtensionAPI, getActive: () => ToolSandbox | n
     name: 'preview_url',
     label: 'Preview URL',
     description:
-      'Get the public preview URL for a port served inside the Daytona sandbox. ' +
+      'Get the preview URL for a port served inside the Daytona sandbox. ' +
       'Use this after starting a server (e.g. a dev server on port 3000) to give the user a link.',
     promptSnippet: 'Get a browser-openable preview URL for a port served in the sandbox',
     parameters: Type.Object({
@@ -156,13 +150,7 @@ export function registerTools(pi: ExtensionAPI, getActive: () => ToolSandbox | n
       if (!active) {
         return { content: [{ type: 'text', text: 'No active Daytona sandbox.' }], details: undefined }
       }
-      const { sandbox } = active
-      const link = await withRecovery(sandbox, () => sandbox.getPreviewLink(port))
-      const text = sandbox.public
-        ? `Preview URL for port ${port}: ${link.url}`
-        : `Preview URL for port ${port}: ${link.url}\n` +
-          `This is a private sandbox, so the URL needs an auth header:\n` +
-          `  curl -H "x-daytona-preview-token: ${link.token}" ${link.url}`
+      const text = await previewText(active.sandbox, port, pi.getFlag('public') === true)
       return { content: [{ type: 'text', text }], details: undefined }
     },
   })
@@ -190,4 +178,30 @@ export function registerTools(pi: ExtensionAPI, getActive: () => ToolSandbox | n
     }
     return
   })
+}
+
+/**
+ * Expose a sandbox port and describe how to open it. Ports are private by
+ * default: the URL opens in a browser signed in to Daytona, and programmatic
+ * clients send the token header. `--public` exposes the port publicly instead.
+ * The launch's setting wins: a port made public by an earlier `--public` run
+ * is made private again.
+ */
+export async function previewText(sandbox: Sandbox, port: number, isPublic: boolean): Promise<string> {
+  if (isPublic) {
+    const endpoint = await withRecovery(sandbox, () => sandbox.ports.expose(port, { public: true }))
+    return `Preview URL for port ${port}: ${endpoint.url}\nThe port is public: anyone with the URL can open it.`
+  }
+  const link = await withRecovery(sandbox, async () => {
+    await sandbox.ports.expose(port, { public: false })
+    return sandbox.ports.previewLink(port)
+  })
+  // Not expected after the expose above; never print a public URL as private.
+  if (!link.token)
+    return `Preview URL for port ${port}: ${link.url}\nThe port is public: anyone with the URL can open it.`
+  return (
+    `Preview URL for port ${port}: ${link.url}\n` +
+    `The port is private: it opens in a browser signed in to Daytona. Other clients need the token header:\n` +
+    `  curl -H "X-Daytona-Preview-Token: ${link.token}" ${link.url}`
+  )
 }
