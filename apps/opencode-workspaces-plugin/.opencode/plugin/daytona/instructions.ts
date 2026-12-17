@@ -39,5 +39,8 @@ For example, if a server is running on port 8000:
 \`\`\`
 ${exampleUrl}
 \`\`\`
+Preview URLs are private: the browser asks the user to sign in to Daytona first.
+A port's URL works only once the port is exposed. If it returns 404, ask the user to expose the port
+in the Daytona dashboard (Sandboxes → this sandbox → Previews → Expose port).
 `
 }

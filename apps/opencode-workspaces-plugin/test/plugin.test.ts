@@ -7,14 +7,21 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createServer } from 'node:net'
 import { resolve } from 'node:path'
 
+import { readFile } from 'node:fs/promises'
+
 import { Daytona } from '@daytona/sdk'
-import type { Sandbox } from '@daytona/sdk/v0'
 import { createOpencode } from '@opencode-ai/sdk/v2'
 
 const PLUGIN_PATH = resolve(import.meta.dir, '../.opencode/plugin/index.ts')
 const PLUGIN_SPEC = `file://${PLUGIN_PATH}`
 
 const HAS_DAYTONA_KEY = Boolean(process.env.DAYTONA_API_KEY)
+
+// The plugin's debug log records the id of every sandbox it creates.
+const PLUGIN_LOG = '/tmp/daytona-plugin.log'
+async function readLog(): Promise<string> {
+  return await readFile(PLUGIN_LOG, 'utf8').catch(() => '')
+}
 
 // Pick an OS-assigned free port so concurrent opencode servers (e.g. the
 // developer's own session) don't collide with the test on 4096.
@@ -53,19 +60,18 @@ describe('opencode-plugin', () => {
   })
 
   describe.skipIf(!HAS_DAYTONA_KEY)('partial-create cleanup (requires DAYTONA_API_KEY)', () => {
-    let daytona: Daytona
-    const leakedIds: string[] = []
+    let daytona: Daytona['v2']
+    const createdIds: string[] = []
 
     beforeAll(() => {
-      daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY })
+      daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY }).v2
     })
 
-    // Belt-and-suspenders: any sandbox the test detected as leaked gets
+    // Belt-and-suspenders: any sandbox the plugin created during the test gets
     // deleted here, so a red test does not also burn money.
     afterAll(async () => {
-      for (const id of leakedIds) {
-        const sandbox = await daytona.v0.get(id).catch(() => undefined)
-        if (sandbox) await daytona.v0.delete(sandbox).catch(() => undefined)
+      for (const id of createdIds) {
+        await daytona.delete(id).catch(() => undefined)
       }
     })
 
@@ -79,12 +85,9 @@ describe('opencode-plugin', () => {
         config: { plugin: [PLUGIN_SPEC] },
       })
 
-      // Snapshot the existing sandbox set so any sandbox that appears after
-      // the failed create() is identifiable as a leak. opencode assigns a
-      // random petname for `config.name`, so we cannot predict the sandbox
-      // name up front.
-      const before = new Set<string>()
-      for await (const s of daytona.v0.list()) before.add(s.id)
+      // opencode assigns a random petname for `config.name`, so the sandbox
+      // can't be predicted up front; the plugin log records its id instead.
+      const logOffset = (await readLog()).length
 
       try {
         // The bad branch makes the host-side `git clone --branch ...` fail;
@@ -98,25 +101,20 @@ describe('opencode-plugin', () => {
 
         if (!error) throw new Error('expected workspace.create to fail')
 
-        // Daytona may not surface a freshly-created sandbox in list() right
-        // away; poll for up to 30s before declaring no leak.
-        const start = Date.now()
-        let leaks: Array<{ id: string; name: string }> = []
-        while (Date.now() - start < 30_000) {
-          const after: Sandbox[] = []
-          for await (const s of daytona.v0.list()) after.push(s)
-          leaks = after
-            .filter((s) => !before.has(s.id))
-            // Daytona renames deleted sandboxes to DESTROYED_<name>_<ts> the
-            // moment teardown begins (state may still be "destroying"); those
-            // are not leaks — the plugin already cleaned them up.
-            .map((s) => ({ id: s.id, name: (s as unknown as { name: string }).name }))
-            .filter((s) => !s.name.startsWith('DESTROYED_'))
-          if (leaks.length > 0) break
-          await new Promise((r) => setTimeout(r, 1000))
+        const log = (await readLog()).slice(logOffset)
+        for (const m of log.matchAll(/v2\.create\(\) returned sandbox id=(\S+)/g)) createdIds.push(m[1])
+        expect(createdIds.length, 'the plugin should have created a sandbox before failing').toBe(1)
+
+        // get() reads the sandbox directly (no search lag). The plugin's delete
+        // waits for completion, so the sandbox must already be gone.
+        const leaks: Array<{ id: string; state: string }> = []
+        for (const id of createdIds) {
+          const sandbox = await daytona.get(id).catch(() => undefined)
+          if (sandbox && sandbox.state !== 'destroyed' && sandbox.state !== 'destroying') {
+            leaks.push({ id, state: sandbox.state })
+          }
         }
-        for (const l of leaks) leakedIds.push(l.id)
-        console.log(`[partial-create] leaks detected: ${leaks.length} after ${Date.now() - start}ms`, leaks)
+        console.log(`[partial-create] leaks detected: ${leaks.length}`, leaks)
 
         // Sandbox must be gone — leaving it would silently burn money.
         expect(leaks).toEqual([])
