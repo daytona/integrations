@@ -176,7 +176,7 @@ const routeDouble = (url: string, navigation = false) => {
 
 beforeEach(() => {
   mocks.connectOverCDP.mockReset(); mocks.launch.mockClear(); mocks.routes.length = 0; mocks.sockets.length = 0;
-  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: "ws://127.0.0.1/devtools/browser/id" }) })));
+  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ webSocketDebuggerUrl: "ws://127.0.0.1/devtools/browser/id" }) })));
 });
 
 describe("DaytonaBrowser construction and completeness", () => {
@@ -184,7 +184,22 @@ describe("DaytonaBrowser construction and completeness", () => {
   it("defines all 31 browser wire names", () => { expect(BROWSER_MEMBERS).toHaveLength(31); expect(BROWSER_MEMBERS).toContain("type"); });
   it("refuses BetaNodeFilePolicy before acquiring a sandbox", async () => { await expect(DaytonaBrowser.create({ filePolicy: new BetaNodeFilePolicy() })).rejects.toThrow(ToolsetConfigError); expect(mocks.launch).not.toHaveBeenCalled(); });
   it("rejects an oversized viewport before acquiring a sandbox", async () => { await expect(DaytonaBrowser.create({ viewport: [2560, 1440] })).rejects.toThrow(RangeError); expect(mocks.launch).not.toHaveBeenCalled(); });
-  it("connects through only the signed host and websocket path", async () => { const { browser } = await makeBrowser(); expect(mocks.connectOverCDP).toHaveBeenCalledWith("wss://signed.test/devtools/browser/id", { timeout: 30_000 }); await browser.close(); });
+  it("points Playwright at the loopback relay, never at the sandbox, and asks for the version without following redirects", async () => {
+    const { browser } = await makeBrowser();
+    expect(mocks.connectOverCDP).toHaveBeenCalledWith(expect.stringMatching(/^ws:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}$/u), { timeout: 30_000 });
+    expect(fetch).toHaveBeenCalledWith("https://signed.test/token/json/version", expect.objectContaining({ redirect: "error" }));
+    await browser.close();
+  });
+  it("refuses a debugger URL it does not recognise before Playwright connects", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ webSocketDebuggerUrl: "ws://192.0.2.10/devtools/browser/id" }) })));
+    await expect(makeBrowser()).rejects.toThrow("named a debugger URL the driver does not connect to");
+    expect(mocks.connectOverCDP).not.toHaveBeenCalled();
+  });
+  it("refuses a 3xx from the version endpoint before Playwright connects", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 302, json: async () => ({}) })));
+    await expect(makeBrowser()).rejects.toThrow("Chromium's version endpoint answered HTTP 302");
+    expect(mocks.connectOverCDP).not.toHaveBeenCalled();
+  });
   it("requests a 120-second signed preview", async () => { const { browser, sandbox } = await makeBrowser(); expect(sandbox.raw.getSignedPreviewUrl).toHaveBeenCalledWith(9222, 120); await browser.close(); });
   it("allocates a sandbox-local download directory", async () => { const { browser } = await makeBrowser(); expect(browser.downloadDir).toMatch(/^\/tmp\/daytona-claude-toolsets-ts-/u); await browser.close(); });
   it("blocks service workers and accepts downloads", async () => { const { browser, browserRaw } = await makeBrowser(); expect(browserRaw.newContext).toHaveBeenCalledWith(expect.objectContaining({ serviceWorkers: "block", acceptDownloads: true })); await browser.close(); });
