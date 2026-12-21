@@ -369,17 +369,7 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
             base = signed.url.rstrip("/")
             origin = _cdp.signed_origin(base)
             tls = httpx.create_ssl_context()
-            response = httpx.get(
-                f"{base}/json/version", timeout=30, follow_redirects=False, verify=tls
-            )
-            if response.status_code != 200:
-                raise _cdp.CdpRefused(
-                    f"Chromium's version endpoint answered HTTP {response.status_code}"
-                )
-            version = response.json()
-            path = _cdp.debugger_path(
-                version.get("webSocketDebuggerUrl") if isinstance(version, dict) else None
-            )
+            path = _cdp.debugger_path(_cdp.read_version(base, ssl_context=tls, timeout=30))
             self._relay = _cdp.CdpRelay(origin, path, ssl_context=tls, timeout=30)
             self._playwright = sync_playwright().start()
             browser = self._playwright.chromium.connect_over_cdp(

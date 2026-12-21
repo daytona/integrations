@@ -10,9 +10,13 @@ import base64
 import hashlib
 import json
 import socket
+import shutil
 import socketserver
+import ssl
+import subprocess
 import threading
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any, Optional
 
 import httpx
@@ -24,6 +28,7 @@ from daytona_claude_toolsets._cdp import (
     CdpOrigin,
     CdpRefused,
     CdpRelay,
+    MAX_VERSION,
     debugger_path,
     signed_origin,
 )
@@ -39,7 +44,12 @@ class Peer:
     """A stand-in for the signed preview host: `/json/version` is answered by `version`, an upgrade
     by `upgrade`. A peer with neither only records what reaches it."""
 
-    def __init__(self, version: Optional[Reply] = None, upgrade: Optional[Reply] = None) -> None:
+    def __init__(
+        self,
+        version: Optional[Reply] = None,
+        upgrade: Optional[Reply] = None,
+        tls: Optional[ssl.SSLContext] = None,
+    ) -> None:
         self.requests: list[str] = []
         self.upgrades: list[tuple[str, str]] = []
         peer = self
@@ -70,7 +80,18 @@ class Peer:
                     return
                 reply(conn, headers)
 
-        self.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        class Server(socketserver.ThreadingTCPServer):
+            def get_request(self) -> tuple[Any, Any]:
+                conn, address = super().get_request()
+                if tls is None:
+                    return conn, address
+                # The handshake happens on first use, in the handler's own thread.
+                return (
+                    tls.wrap_socket(conn, server_side=True, do_handshake_on_connect=False),
+                    address,
+                )
+
+        self.server = Server(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.port = int(self.server.server_address[1])
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -84,13 +105,44 @@ class Peer:
 def peers() -> Iterator[Callable[..., Peer]]:
     made: list[Peer] = []
 
-    def make(version: Optional[Reply] = None, upgrade: Optional[Reply] = None) -> Peer:
-        made.append(Peer(version, upgrade))
+    def make(
+        version: Optional[Reply] = None,
+        upgrade: Optional[Reply] = None,
+        tls: Optional[ssl.SSLContext] = None,
+    ) -> Peer:
+        made.append(Peer(version, upgrade, tls))
         return made[-1]
 
     yield make
     for peer in made:
         peer.close()
+
+
+@pytest.fixture(scope="module")
+def certificate(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """A throwaway self-signed certificate for `localhost`, made for this run and never committed."""
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl is needed to make a test certificate")
+    folder = tmp_path_factory.mktemp("tls")
+    cert, key = folder / "cert.pem", folder / "key.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1"]
+        + ["-keyout", str(key), "-out", str(cert), "-subj", "/CN=localhost"]
+        + ["-addext", "subjectAltName=DNS:localhost"],
+        check=True,
+        capture_output=True,
+    )
+    return cert, key
+
+
+def serving(certificate: tuple[Path, Path]) -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*map(str, certificate))
+    return context
+
+
+def trusting(certificate: tuple[Path, Path]) -> ssl.SSLContext:
+    return ssl.create_default_context(cafile=str(certificate[0]))
 
 
 def answer(url: object) -> Reply:
@@ -300,6 +352,47 @@ def test_the_relay_serves_only_its_own_path_and_only_once(peers: Callable[..., P
         relay.close()
 
 
+def test_the_relay_speaks_tls_to_a_secure_origin(
+    peers: Callable[..., Peer], certificate: tuple[Path, Path]
+) -> None:
+    sandbox = peers(upgrade=accept, tls=serving(certificate))
+    secure = signed_origin(f"https://localhost:{sandbox.port}")
+    relay = CdpRelay(secure, BROWSER_PATH, ssl_context=trusting(certificate), timeout=5)
+    try:
+        received = handshake(relay.endpoint)
+        assert received.startswith(b"HTTP/1.1 101 ")
+        assert received.endswith(b"\x81\x05hello")
+        assert sandbox.upgrades == [(BROWSER_PATH, f"localhost:{sandbox.port}")]
+    finally:
+        relay.close()
+
+
+def test_a_certificate_the_relay_does_not_trust_fails_the_connect(
+    peers: Callable[..., Peer], certificate: tuple[Path, Path]
+) -> None:
+    sandbox = peers(upgrade=accept, tls=serving(certificate))
+    secure = signed_origin(f"https://localhost:{sandbox.port}")
+    relay = CdpRelay(secure, BROWSER_PATH, ssl_context=ssl.create_default_context(), timeout=5)
+    try:
+        assert handshake(relay.endpoint).startswith(b"HTTP/1.1 502 ")
+        assert sandbox.upgrades == []
+        assert relay.refused == "the TLS handshake with the signed preview host failed"
+    finally:
+        relay.close()
+
+
+def test_a_refused_dial_is_named_without_the_host(peers: Callable[..., Peer]) -> None:
+    closed = peers()
+    port = closed.port
+    closed.close()
+    relay = CdpRelay(origin(port), BROWSER_PATH, ssl_context=httpx.create_ssl_context(), timeout=5)
+    try:
+        assert handshake(relay.endpoint).startswith(b"HTTP/1.1 502 ")
+        assert relay.refused == "the signed preview host refused the connection"
+    finally:
+        relay.close()
+
+
 def test_closing_the_relay_twice_is_safe(peers: Callable[..., Peer]) -> None:
     relay = CdpRelay(
         origin(peers().port), BROWSER_PATH, ssl_context=httpx.create_ssl_context(), timeout=5
@@ -384,4 +477,51 @@ def test_a_redirect_at_the_upgrade_fails_the_connect(
         "could not connect to Chromium in the sandbox over CDP: the debugging port answered the "
         f"WebSocket upgrade with HTTP {status}, not 101"
     )
+    assert target.requests == []
+
+
+def test_an_oversized_version_answer_fails_the_connect(
+    monkeypatch: pytest.MonkeyPatch, peers: Callable[..., Peer]
+) -> None:
+    def huge(conn: socket.socket, headers: dict[str, str]) -> None:
+        body = b"{" + b" " * (MAX_VERSION * 4) + b"}"
+        conn.sendall(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode()
+        )
+        try:
+            conn.sendall(body)
+        except OSError:
+            pass  # the driver stopped reading
+
+    sandbox = peers(version=huge, upgrade=accept)
+    with pytest.raises(RuntimeError) as raised:
+        create(monkeypatch, sandbox)
+    assert str(raised.value) == (
+        "could not connect to Chromium in the sandbox over CDP: "
+        "Chromium's version endpoint answered with more than 64 KiB"
+    )
+    assert sandbox.upgrades == []
+
+
+def test_the_version_fetch_and_the_relay_share_one_tls_trust(
+    monkeypatch: pytest.MonkeyPatch, peers: Callable[..., Peer], certificate: tuple[Path, Path]
+) -> None:
+    """Over https end to end: the version answer is read and the relay dials the same origin, both
+    trusting what `httpx.create_ssl_context` trusts. A redirect on the upgrade is still refused."""
+    monkeypatch.setenv("SSL_CERT_FILE", str(certificate[0]))
+    target = peers()
+    sandbox = peers(
+        version=answer(f"ws://localhost:9222{BROWSER_PATH}"),
+        upgrade=redirect(302, elsewhere(target.port)),
+        tls=serving(certificate),
+    )
+    monkeypatch.setattr(DaytonaBrowser, "_launch", lambda self, chromium, headless: 9222)
+    signed = fake_sandbox()
+    signed.create_signed_preview_url.return_value = type(
+        "Signed", (), {"url": f"https://localhost:{sandbox.port}", "token": "signed-token"}
+    )()
+    with pytest.raises(RuntimeError, match="HTTP 302, not 101"):
+        DaytonaBrowser(signed, url_policy=None)
+    assert sandbox.requests == ["/json/version", BROWSER_PATH]
     assert target.requests == []

@@ -16,14 +16,18 @@ bytes in both directions.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import secrets
+import socket
 import ssl
 import threading
 from dataclasses import dataclass
 from typing import Any, Optional
 from urllib.parse import urlsplit
+
+import httpx
 
 log = logging.getLogger("daytona_claude_toolsets")
 
@@ -36,6 +40,9 @@ HEAD_END = b"\r\n\r\n"
 STATUS_LINE = re.compile(rb"HTTP/1\.[01] (\d{3})(?: |$)")
 BAD_GATEWAY = b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
 NOT_FOUND = b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+MAX_VERSION = 64 * 1024
+"""The most of the sandbox's `/json/version` answer the driver reads; Chromium's is a few hundred
+bytes."""
 
 
 class CdpRefused(Exception):
@@ -80,6 +87,34 @@ def debugger_path(answer: object) -> str:
             "Chromium's version endpoint named a debugger URL the driver does not connect to"
         )
     return match.group(1)
+
+
+def read_version(base: str, *, ssl_context: ssl.SSLContext, timeout: float) -> object:
+    """The `webSocketDebuggerUrl` in Chromium's `/json/version` answer at the signed URL.
+
+    The answer is the sandbox's to write, so the request follows no redirect, anything but a `200`
+    is refused, and at most `MAX_VERSION` bytes of it are read, uncompressed, before it is parsed.
+    """
+    with httpx.stream(
+        "GET",
+        f"{base}/json/version",
+        headers={"Accept-Encoding": "identity"},
+        timeout=timeout,
+        follow_redirects=False,
+        verify=ssl_context,
+    ) as response:
+        if response.status_code != 200:
+            raise CdpRefused(f"Chromium's version endpoint answered HTTP {response.status_code}")
+        body = bytearray()
+        for chunk in response.iter_raw():
+            body += chunk
+            if len(body) > MAX_VERSION:
+                raise CdpRefused("Chromium's version endpoint answered with more than 64 KiB")
+    try:
+        version = json.loads(body)
+    except ValueError:
+        raise CdpRefused("Chromium's version endpoint did not answer with JSON") from None
+    return version.get("webSocketDebuggerUrl") if isinstance(version, dict) else None
 
 
 async def _read_head(reader: asyncio.StreamReader) -> bytes:
@@ -239,5 +274,14 @@ class CdpRelay:
                 ),
                 self._timeout,
             )
+        # Named by kind only: the exception text would carry the signed host, which is the token.
         except asyncio.TimeoutError:
             raise CdpRefused("the signed preview host did not answer in time") from None
+        except ssl.SSLError:
+            raise CdpRefused("the TLS handshake with the signed preview host failed") from None
+        except socket.gaierror:
+            raise CdpRefused("the signed preview host could not be resolved") from None
+        except ConnectionRefusedError:
+            raise CdpRefused("the signed preview host refused the connection") from None
+        except OSError:
+            raise CdpRefused("the connection to the signed preview host failed") from None
