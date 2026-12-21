@@ -1,0 +1,80 @@
+packages/pydantic-ai-daytona/tests/unit_tests/test_session_errors.py
+  s_c29cab1abe1ca0::t_a012442b883a73 6-19,21,36,39,42,45,55,57,72-85,88-102,104-121,127,129-130,139,143,145,153-160,166,172-183
+packages/pydantic-ai-daytona/tests/unit_tests/test_capability.py
+  s_c29cab1abe1ca0::t_302b1f0eee11e9 45-47,49,51-71,111-112,114-122,124-126,128-129
+packages/pydantic-ai-daytona/pydantic_ai_daytona/_capability.py
+  s_c29cab1abe1ca0::t_6cdfdab0ec8792 13,44,63-64,66-67,71-72,74-76,80,100-101,110,112-115,125-126,129-130,133-134,137,140-142,144-146,152-154,192,231-240,261-262,266-267,269,319,321
+packages/pydantic-ai-daytona/tests/unit_tests/test_session_lifecycle.py
+  s_c29cab1abe1ca0::t_743cd6a03cce57 244
+  s_c29cab1abe1ca0::t_baa0f0e16efde2 245
+  s_c29cab1abe1ca0::t_a3a070c3d0caaa 8-9,21-41,43,45-47,51-80,83-91,95-102,104,109,112-119,159-176,209-243
+  s_c29cab1abe1ca0::t_a73617c195da89 246
+  s_c29cab1abe1ca0::t_06732ea14323bb 247-285,288-290
+packages/pydantic-ai-daytona/tests/integration_tests/test_live_sandbox.py
+  s_c29cab1abe1ca0::t_7e4d1d41e4266c 10-12,16-17,52-64,140-148,150,152-182,215,217,280-284,286,290,307-308,323-340
+packages/pydantic-ai-daytona/tests/unit_tests/test_toolset.py
+  s_c29cab1abe1ca0::t_8ac4ff87d7b13d 81,83
+packages/pydantic-ai-daytona/pydantic_ai_daytona/_toolset.py
+  s_c29cab1abe1ca0::t_25a1fe3014a992 52,54,76,78,110,112,146,148
+packages/pydantic-ai-daytona/README.md
+  s_c29cab1abe1ca0::t_e89387dd589e11 98
+  s_c29cab1abe1ca0::t_2cbbda579b0de2 11,13,23,40,53,65,72,75,77-83,86-87,90,106,116-117,121,124,126-129,131,139-156
+packages/pydantic-ai-daytona/tests/integration_tests/conftest.py
+  s_c29cab1abe1ca0::t_00aba4f5363e72 8-14,20-21,23-27,29-34,38-39,41-43,64,72-74,111-113,115-116,128-131
+  s_c29cab1abe1ca0::t_cd0e2c206a4e1e 122
+packages/pydantic-ai-daytona/tests/unit_tests/conftest.py
+  s_c29cab1abe1ca0::t_aa4ed501e9eb05 177-178
+  s_c29cab1abe1ca0::t_96e5e4bf0f53a1 1-6,8,12,15,18-46,50-52,55,57-70,73-97,100-116,121,123-136,138-139,142-144,151-176,179-198,200-201,203-212,214-224,226-227,231-232,234-236,244-255,259-261,263-264,266,274,277-280,290
+  s_c29cab1abe1ca0::t_4df797b3378229 11
+  s_c29cab1abe1ca0::t_7a383a16b557d8 296-300
+packages/pydantic-ai-daytona/pydantic_ai_daytona/_errors.py
+  s_c29cab1abe1ca0::t_8730d47c5b5f94 57,83
+  s_c29cab1abe1ca0::t_07a41f1300c317 76
+  s_c29cab1abe1ca0::t_1f8e76c8c4f302 3-5,11-34
+  s_c29cab1abe1ca0::t_77c28c55ae76ef 35-39,56,64-65,74,77-82,84-96
+packages/pydantic-ai-daytona/pydantic_ai_daytona/_session.py
+  s_c29cab1abe1ca0::t_a118f7133b1cd6 1,7,11,13-15,17-20,25,35-68,95,97,110-112,114,116,140-141,147,149-150,154-155,166-246,260,280,339,368
+  s_c29cab1abe1ca0::t_447d4527c8e7f7 315,321-326,336-338
+  s_d1e4730ecd5c58::t_73a1615d93e3db 247-257
+  s_c29cab1abe1ca0::t_5ad6a0dde8e2e6 258-259,261-279,281-284,340-347,379,388,397,400
+packages/pydantic-ai-daytona/tests/unit_tests/test_session_execution.py
+  s_c29cab1abe1ca0::t_acb23614fa76cb 3,12-13,34-35,37-94,148-149,151,158-159,161-162,166-167,169-171,201-214,232-239
+  s_d1e4730ecd5c58::t_70141ff16f83fc 215-224,230-231
+  s_c29cab1abe1ca0::t_ccdf67da32b9d9 240-241
+  s_d1e4730ecd5c58::t_79159443db5105 246-247
+  s_d1e4730ecd5c58::t_e68a05d69ac8f3 225-229
+packages/pydantic-ai-daytona/pyproject.toml
+  s_c29cab1abe1ca0::t_b2e27fba418d28 30-33
+packages/pydantic-ai-daytona/tests/unit_tests/test_session_shell.py
+  s_c29cab1abe1ca0::t_57c27e27bb6e88 4,7-8,11,21-24,28,32,41-43,60,71,87,93,95,100,108,115,122-123,125-127,129,134
+packages/pydantic-ai-daytona/tests/unit_tests/test_live_cleanup.py
+  s_c29cab1abe1ca0::t_0263dd5d6af056 3,6-7,14,19,26-27,38,42,45-46,56,59,68,79,84-85,98,104-105,122,127,134-135
+packages/pydantic-ai-daytona/pydantic_ai_daytona/_execution.py
+  s_c29cab1abe1ca0::t_3a7cc8f28cc462 13-14,21-25,45,51-52,71-75,77-93,119-121,126,141,143,145,149-153
+packages/pydantic-ai-daytona/tests/unit_tests/test_sdk_contract.py
+  s_c29cab1abe1ca0::t_39b1cbe1024862 1-56
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "480c5fbfe7a213d8a21e6982bee981c6b221911d",
+  "prompts": {},
+  "sessions": {
+    "s_c29cab1abe1ca0": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d8043c36dffedWU6e5mnk6olQA",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    },
+    "s_d1e4730ecd5c58": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d66aaebe1ffe1ZSoH7nJB2dHw7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
