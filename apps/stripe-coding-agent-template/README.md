@@ -64,11 +64,11 @@ The SDKs and the Stripe Projects providers use different variable names, so the 
 | SDK expects | Stripe Projects exports (`env --pull`) | Bridged in code |
 |---|---|---|
 | `DAYTONA_API_KEY` | `DAYTONA_SANDBOX_API_KEY` | ✅ |
-| — | `DAYTONA_SANDBOX_API_URL` | ❌ not used: SDK 2.x targets Daytona Cloud only, so this template doesn't support a self-hosted Daytona (see [Prerequisites](#prerequisites)) |
-| `DAYTONA_ORGANIZATION_ID` | `DAYTONA_SANDBOX_ORGANIZATION_ID` | ✅ |
-| `OPENROUTER_API_KEY` | `OPENROUTER_*_API_KEY` (service-prefixed) | ✅ (auto-discovered) |
+| — | `DAYTONA_SANDBOX_API_URL` | ❌ not used: the Daytona v2 API targets Daytona Cloud only, so this template doesn't support a self-hosted Daytona (see [Prerequisites](#prerequisites)) |
+| — | `DAYTONA_SANDBOX_ORGANIZATION_ID` | ❌ not used: the Daytona v2 API has no organization id (the API key selects the project) |
+| `OPENROUTER_API_KEY` | `OPENROUTER_API_API_KEY` (the `api` service key) | ✅ |
 
-The route reads `DAYTONA_API_KEY ?? DAYTONA_SANDBOX_API_KEY` (etc.), and discovers any `OPENROUTER_*_API_KEY` if the canonical `OPENROUTER_API_KEY` isn't set.
+The route uses `DAYTONA_API_KEY || DAYTONA_SANDBOX_API_KEY` and `OPENROUTER_API_KEY || OPENROUTER_API_API_KEY`, so a blank or unset canonical name falls back to the Stripe Projects name.
 
 ## The OpenRouter wiring (important)
 
@@ -121,25 +121,27 @@ The backend exposes 11 tools to the agent, all defined with `defineTool` from `@
 
 | Tool | What it does | Daytona SDK call |
 |---|---|---|
-| `createSandbox({envVars?, labels?, autoStopInterval?})` | Create an ephemeral sandbox (auto-deletes on stop) | `daytona.v0.create({ public: true, ephemeral: true, ... })` |
-| `runCommand({sandboxId, command, background?})` | Run a shell command; `background:true` for watchers/log tails | `process.executeCommand` / `executeSessionCommand({runAsync:true})` |
-| `writeFile({sandboxId, path, content})` | Overwrite a file with full new content | `fs.uploadFile` |
-| `readFile({sandboxId, path})` | Read a file's text | `fs.downloadFile` |
-| `listFiles({sandboxId, path})` | Directory listing with metadata | `fs.listFiles` |
-| `findFiles({sandboxId, path, pattern})` | Grep file CONTENTS | `fs.findFiles` |
-| `searchFiles({sandboxId, path, pattern})` | Glob file NAMES | `fs.searchFiles` |
-| `replaceInFiles({sandboxId, files, pattern, newValue})` | Codemod-style find/replace across files | `fs.replaceInFiles` |
-| `getFileDetails({sandboxId, path})` | File metadata | `fs.getFileDetails` |
-| `startWebServer({sandboxId, command, port})` | Start a dev server AND return its preview URL atomically (polls logs up to 90s) | `createSession` + `executeSessionCommand` + `getSessionCommandLogs` + `getPreviewLink` |
-| `getPreviewUrl({sandboxId, port})` | Public preview URL for an open port | `getPreviewLink` |
+| `createSandbox({envVars?, labels?, autoStopInterval?})` | Create an ephemeral sandbox from a Node.js image; it is deleted after `autoStopInterval` idle minutes (default 15) and at the latest 1 hour after creation. Returns its `home` directory | `daytona.v2.images.pull(...)` + `daytona.v2.create(image, { env, labels, lifecyclePolicy })` |
+| `runCommand({sandboxId, command, background?})` | Run a shell command; `background:true` for watchers/log tails | `sandbox.exec` / `process.start` |
+| `writeFile({sandboxId, path, content})` | Overwrite a file with full new content | `fs.writeText` |
+| `readFile({sandboxId, path})` | Read a file's text | `fs.readBytes` |
+| `listFiles({sandboxId, path})` | Directory listing with metadata | `fs.list` |
+| `findFiles({sandboxId, path, pattern})` | Grep file CONTENTS (literal text) | `fs.grep` |
+| `searchFiles({sandboxId, path, pattern})` | Glob file NAMES (recursive, matched against base names) | `fs.glob` |
+| `replaceInFiles({sandboxId, files, pattern, newValue})` | Codemod-style find/replace across files | `fs.replace` |
+| `getFileDetails({sandboxId, path})` | File metadata | `fs.stat` |
+| `startWebServer({sandboxId, command, port})` | Start a dev server AND return its public preview URL atomically (polls logs and the port up to 90s) | `process.start` + `logs` + `ports.isInUse` + `ports.expose(port, { public: true })` |
+| `getPreviewUrl({sandboxId, port})` | Public preview URL for an open port | `ports.expose(port, { public: true })` |
+
+The sandbox image defaults to `node:22-bookworm` (Node.js, npm, git, Python), because the default Daytona image has no Node.js; set `DAYTONA_IMAGE` to use another registry image. Files live under the sandbox user's home (`/root`). Previews are private by default on Daytona, so the two preview tools make the port public: anyone with the URL can open it, and that traffic does not count as sandbox activity.
 
 On the React side, `app/page.tsx` registers one `useRenderTool` per tool; each renders streaming `{ status, parameters, result }` as a card. The `PreviewCard` iframe stays mounted across turns so dev-server HMR reloads it in place when the agent edits files.
 
 ## Prerequisites
 
 - **Node.js 22.15+** (`engines.node` is `>=22.15.0`, which Vercel reads to pick a Node 22+ runtime)
-- Installs Daytona SDK 2.x (`@daytona/sdk` `^2.0.0`), used through its `daytona.v0` namespace
-- Self-hosted / custom API URL: SDK 2.x targets Daytona Cloud only, so this template doesn't support a self-hosted Daytona. The last version built on Daytona SDK 0.x is the template at [`b69e306`](https://github.com/daytona/integrations/tree/b69e306b58fb2722acebd784c7c84f9ac8b7ede0/apps/stripe-coding-agent-template).
+- Installs Daytona SDK 2.x (`@daytona/sdk` `^2.13.0`), used through its `daytona.v2` namespace (the Daytona v2 API)
+- Self-hosted / custom API URL: the Daytona v2 API targets Daytona Cloud only, so this template doesn't support a self-hosted Daytona. The last version built on the v0 API (`daytona.v0`) is the template at [`dfe6775`](https://github.com/daytona/integrations/tree/dfe6775725bf3e2de1a78238cf191dbde06b06ca/apps/stripe-coding-agent-template); the last one built on Daytona SDK 0.x is at [`b69e306`](https://github.com/daytona/integrations/tree/b69e306b58fb2722acebd784c7c84f9ac8b7ede0/apps/stripe-coding-agent-template).
 - A **Daytona** key (or `daytona/sandbox` via Stripe Projects) — note a Daytona plan must be active before a sandbox can be provisioned
 - An **OpenRouter** key (or `openrouter/api` via Stripe Projects). The default model needs the `pay_as_you_go` plan; on the `free` plan, set `OPENROUTER_MODEL` to a free model
 
