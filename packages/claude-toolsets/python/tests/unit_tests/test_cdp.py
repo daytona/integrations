@@ -15,6 +15,7 @@ import socketserver
 import ssl
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Optional
@@ -30,6 +31,7 @@ from daytona_claude_toolsets._cdp import (
     CdpRelay,
     MAX_VERSION,
     debugger_path,
+    read_version,
     signed_origin,
 )
 from .conftest import fake_sandbox
@@ -528,3 +530,33 @@ def test_the_version_fetch_and_the_relay_share_one_tls_trust(
         DaytonaBrowser(signed, url_policy=None)
     assert sandbox.requests == ["/json/version", BROWSER_PATH]
     assert target.requests == []
+
+
+def slow_version(pause: float, *, trickle: bool) -> Reply:
+    """A version answer whose body never finishes in time: a byte every `pause` seconds, or the
+    headers and then nothing."""
+
+    def reply(conn: socket.socket, headers: dict[str, str]) -> None:
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+        try:
+            for _ in range(1000 if trickle else 1):
+                time.sleep(pause)
+                if trickle:
+                    conn.sendall(b" ")
+        except OSError:
+            pass  # the driver gave up
+
+    return reply
+
+
+@pytest.mark.parametrize("trickle", [True, False], ids=["trickling", "stalled"])
+def test_the_version_answer_must_arrive_within_the_timeout(
+    peers: Callable[..., Peer], trickle: bool
+) -> None:
+    sandbox = peers(version=slow_version(0.1 if trickle else 10, trickle=trickle))
+    started = time.monotonic()
+    with pytest.raises(CdpRefused, match="did not answer within 1 seconds"):
+        read_version(
+            f"http://127.0.0.1:{sandbox.port}", ssl_context=httpx.create_ssl_context(), timeout=1
+        )
+    assert time.monotonic() - started < 2.5

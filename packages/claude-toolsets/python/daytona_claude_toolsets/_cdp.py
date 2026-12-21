@@ -23,6 +23,7 @@ import secrets
 import socket
 import ssl
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 from urllib.parse import urlsplit
@@ -94,22 +95,33 @@ def read_version(base: str, *, ssl_context: ssl.SSLContext, timeout: float) -> o
 
     The answer is the sandbox's to write, so the request follows no redirect, anything but a `200`
     is refused, and at most `MAX_VERSION` bytes of it are read, uncompressed, before it is parsed.
+    The whole answer must arrive within `timeout`: httpx times each read on its own, so a sandbox
+    trickling bytes is cut off at the deadline, at the latest one stalled read past it.
     """
-    with httpx.stream(
-        "GET",
-        f"{base}/json/version",
-        headers={"Accept-Encoding": "identity"},
-        timeout=timeout,
-        follow_redirects=False,
-        verify=ssl_context,
-    ) as response:
-        if response.status_code != 200:
-            raise CdpRefused(f"Chromium's version endpoint answered HTTP {response.status_code}")
-        body = bytearray()
-        for chunk in response.iter_raw():
-            body += chunk
-            if len(body) > MAX_VERSION:
-                raise CdpRefused("Chromium's version endpoint answered with more than 64 KiB")
+    deadline = time.monotonic() + timeout
+    late = CdpRefused(f"Chromium's version endpoint did not answer within {timeout:g} seconds")
+    try:
+        with httpx.stream(
+            "GET",
+            f"{base}/json/version",
+            headers={"Accept-Encoding": "identity"},
+            timeout=timeout,
+            follow_redirects=False,
+            verify=ssl_context,
+        ) as response:
+            if response.status_code != 200:
+                raise CdpRefused(
+                    f"Chromium's version endpoint answered HTTP {response.status_code}"
+                )
+            body = bytearray()
+            for chunk in response.iter_raw():
+                body += chunk
+                if len(body) > MAX_VERSION:
+                    raise CdpRefused("Chromium's version endpoint answered with more than 64 KiB")
+                if time.monotonic() > deadline:
+                    raise late
+    except httpx.TimeoutException:
+        raise late from None
     try:
         version = json.loads(body)
     except ValueError:
