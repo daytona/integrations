@@ -50,7 +50,7 @@ import {
   type WebSocketRoute,
 } from "playwright-core";
 
-import { CdpRefusedError, CdpRelay, debuggerPath, signedOrigin } from "./cdp.js";
+import { CdpRefusedError, CdpRelay, debuggerPath, readVersion, signedOrigin } from "./cdp.js";
 import { createChromiumPaths, launch, shellQuote, type ChromiumPaths } from "./chromium.js";
 import { DaytonaFilePolicy, isUnder } from "./files.js";
 import { PLAYWRIGHT, parseChord, playwrightChord, splitSequence } from "./keys.js";
@@ -278,10 +278,7 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
     try {
       const base = trimTrailingSlashes(url);
       const origin = signedOrigin(base);
-      const response = await fetch(`${base}/json/version`, { redirect: "error", signal: AbortSignal.timeout(30_000) });
-      if (response.status !== 200) throw new CdpRefusedError(`Chromium's version endpoint answered HTTP ${response.status}`);
-      const version: unknown = await response.json();
-      const path = debuggerPath(isRecord(version) ? version["webSocketDebuggerUrl"] : undefined);
+      const path = debuggerPath(await readVersion(base, 30_000));
       this.relay = await CdpRelay.open(origin, path, 30_000);
       browser = await playwrightChromium.connectOverCDP(this.relay.endpoint, { timeout: 30_000 });
     } catch (error: unknown) {

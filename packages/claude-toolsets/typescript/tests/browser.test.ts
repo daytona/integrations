@@ -176,7 +176,7 @@ const routeDouble = (url: string, navigation = false) => {
 
 beforeEach(() => {
   mocks.connectOverCDP.mockReset(); mocks.launch.mockClear(); mocks.routes.length = 0; mocks.sockets.length = 0;
-  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ webSocketDebuggerUrl: "ws://127.0.0.1/devtools/browser/id" }) })));
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1/devtools/browser/id" })));
 });
 
 describe("DaytonaBrowser construction and completeness", () => {
@@ -191,12 +191,12 @@ describe("DaytonaBrowser construction and completeness", () => {
     await browser.close();
   });
   it("refuses a debugger URL it does not recognise before Playwright connects", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ webSocketDebuggerUrl: "ws://192.0.2.10/devtools/browser/id" }) })));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ webSocketDebuggerUrl: "ws://192.0.2.10/devtools/browser/id" })));
     await expect(makeBrowser()).rejects.toThrow("named a debugger URL the driver does not connect to");
     expect(mocks.connectOverCDP).not.toHaveBeenCalled();
   });
   it("refuses a 3xx from the version endpoint before Playwright connects", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 302, json: async () => ({}) })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 302 })));
     await expect(makeBrowser()).rejects.toThrow("Chromium's version endpoint answered HTTP 302");
     expect(mocks.connectOverCDP).not.toHaveBeenCalled();
   });

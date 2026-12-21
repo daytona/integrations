@@ -15,7 +15,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { createServer, isIP, connect as tcpConnect, type AddressInfo, type Server, type Socket } from "node:net";
-import { connect as tlsConnect } from "node:tls";
+import { connect as tlsConnect, type ConnectionOptions } from "node:tls";
 
 import { debug, errorName } from "./logging.js";
 
@@ -37,6 +37,9 @@ const HEAD_END = "\r\n\r\n";
 const STATUS_LINE = /^HTTP\/1\.[01] (\d{3})(?: |$)/u;
 const BAD_GATEWAY = "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 const NOT_FOUND = "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+/** The most of the sandbox's `/json/version` answer the driver reads; Chromium's is a few hundred bytes. */
+export const MAX_VERSION = 64 * 1024;
+const NETWORK_FAILURES = new Set(["ECONNRESET", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "EPIPE"]);
 
 /** The scheme, host and port of the signed preview URL: the only place the CDP connection may go. */
 export const signedOrigin = (signedUrl: string): CdpOrigin => {
@@ -58,6 +61,49 @@ export const debuggerPath = (answer: unknown): string => {
   const path = typeof answer === "string" ? DEBUGGER_URL.exec(answer)?.[1] : undefined;
   if (path === undefined) throw new CdpRefusedError("Chromium's version endpoint named a debugger URL the driver does not connect to");
   return path;
+};
+
+/**
+ * The `webSocketDebuggerUrl` in Chromium's `/json/version` answer at the signed URL.
+ *
+ * The answer is the sandbox's to write, so the request follows no redirect, anything but a `200` is
+ * refused, and at most {@link MAX_VERSION} bytes of it are read, uncompressed, before it is parsed.
+ */
+export const readVersion = async (base: string, timeoutMs: number): Promise<unknown> => {
+  const response = await fetch(`${base}/json/version`, {
+    redirect: "error", headers: { "accept-encoding": "identity" }, signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new CdpRefusedError(`Chromium's version endpoint answered HTTP ${response.status}`);
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = response.body?.getReader();
+  while (reader !== undefined) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_VERSION) {
+      await reader.cancel();
+      throw new CdpRefusedError("Chromium's version endpoint answered with more than 64 KiB");
+    }
+    chunks.push(value);
+  }
+  let version: unknown;
+  try { version = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  catch { throw new CdpRefusedError("Chromium's version endpoint did not answer with JSON"); }
+  return typeof version === "object" && version !== null && "webSocketDebuggerUrl" in version ? version.webSocketDebuggerUrl : undefined;
+};
+
+/** A failed dial named by its kind only: the error's own text would carry the signed host, which is the token. */
+const dialFailure = (error: Error, secure: boolean): string => {
+  if (error instanceof CdpRefusedError) return error.message;
+  const code = (error as NodeJS.ErrnoException).code ?? "";
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "the signed preview host could not be resolved";
+  if (code === "ECONNREFUSED") return "the signed preview host refused the connection";
+  if (secure && !NETWORK_FAILURES.has(code)) return "the TLS handshake with the signed preview host failed";
+  return "the connection to the signed preview host failed";
 };
 
 type Head = { readonly head: string; readonly rest: Buffer };
@@ -104,14 +150,16 @@ export class CdpRelay {
     private readonly origin: CdpOrigin,
     private readonly path: string,
     private readonly timeoutMs: number,
+    private readonly tls: ConnectionOptions,
   ) {}
 
   /** Where Playwright connects: loopback, a port the kernel picked, and the relay's random path. */
   get endpoint(): string { return `ws://127.0.0.1:${this.port}/${this.secret}`; }
 
-  static async open(origin: CdpOrigin, path: string, timeoutMs: number): Promise<CdpRelay> {
+  /** `tls` adds to the TLS options of the dial (a test's own CA); it cannot change where it goes. */
+  static async open(origin: CdpOrigin, path: string, timeoutMs: number, tls: ConnectionOptions = {}): Promise<CdpRelay> {
     const server = createServer();
-    const relay = new CdpRelay(server, randomBytes(16).toString("hex"), origin, path, timeoutMs);
+    const relay = new CdpRelay(server, randomBytes(16).toString("hex"), origin, path, timeoutMs, tls);
     server.on("connection", (socket) => { void relay.serve(socket); });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -179,11 +227,11 @@ export class CdpRelay {
     const { secure, host, port } = this.origin;
     return new Promise((resolve, reject) => {
       const socket = secure
-        ? tlsConnect({ host, port, ...(isIP(host) === 0 ? { servername: host } : {}), ALPNProtocols: ["http/1.1"] }, () => { settle(); })
+        ? tlsConnect({ ...this.tls, host, port, ...(isIP(host) === 0 ? { servername: host } : {}), ALPNProtocols: ["http/1.1"] }, () => { settle(); })
         : tcpConnect({ host, port }, () => { settle(); });
       const timer = setTimeout(() => { socket.destroy(new CdpRefusedError("the signed preview host did not answer in time")); }, this.timeoutMs);
       const settle = (): void => { clearTimeout(timer); socket.off("error", fail); resolve(socket); };
-      const fail = (error: Error): void => { clearTimeout(timer); reject(error); };
+      const fail = (error: Error): void => { clearTimeout(timer); reject(new CdpRefusedError(dialFailure(error, secure))); };
       socket.once("error", fail);
     });
   }

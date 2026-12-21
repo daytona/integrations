@@ -1,11 +1,16 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 import type { AddressInfo, Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DaytonaBrowser } from "../src/browser.js";
-import { CdpRefusedError, CdpRelay, debuggerPath, signedOrigin } from "../src/cdp.js";
+import { CdpRefusedError, CdpRelay, MAX_VERSION, debuggerPath, signedOrigin } from "../src/cdp.js";
 import { mockSandbox } from "./helpers.js";
 
 vi.mock("../src/chromium.js", async (original) => {
@@ -39,13 +44,15 @@ afterEach(async () => {
 const peer = async (
   version?: (response: ServerResponse) => void,
   upgrade?: (request: IncomingMessage, socket: Socket) => void,
+  tls?: { readonly key: Buffer; readonly cert: Buffer },
 ): Promise<Peer> => {
   const requests: string[] = []; const upgrades: Upgrade[] = [];
-  const server = createServer((request, response) => {
+  const serve = (request: IncomingMessage, response: ServerResponse): void => {
     requests.push(request.url ?? "");
     if (version !== undefined && request.url === "/json/version") { version(response); return; }
     response.writeHead(404).end();
-  });
+  };
+  const server = tls === undefined ? createServer(serve) : createSecureServer(tls, serve);
   server.on("upgrade", (request: IncomingMessage, socket: Socket) => {
     upgraded.push(socket);
     requests.push(request.url ?? ""); upgrades.push({ url: request.url, host: request.headers.host });
@@ -72,6 +79,30 @@ const accept = (request: IncomingMessage, socket: Socket): void => {
 };
 
 const origin = (port: number) => signedOrigin(`http://127.0.0.1:${port}`);
+
+type Certificate = { readonly key: Buffer; readonly cert: Buffer };
+/** A throwaway self-signed certificate for `localhost`, made for this run and never committed; the TLS tests skip without `openssl`. */
+const certificate = ((): Certificate | undefined => {
+  const folder = mkdtempSync(join(tmpdir(), "cdp-tls-"));
+  try {
+    execFileSync("openssl", [
+      "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout", join(folder, "key.pem"),
+      "-out", join(folder, "cert.pem"), "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+    ], { stdio: "ignore" });
+    return { key: readFileSync(join(folder, "key.pem")), cert: readFileSync(join(folder, "cert.pem")) };
+  } catch { return undefined; }
+})();
+const withTls = (): Certificate => {
+  if (certificate === undefined) throw new Error("openssl is needed to make a test certificate");
+  return certificate;
+};
+
+/** Opens a raw WebSocket through `url`; resolves with the first message, or `undefined` if it failed. */
+const firstMessage = (url: string) => new Promise<string | undefined>((resolve) => {
+  const socket = new WebSocket(url);
+  socket.addEventListener("message", (event) => { socket.close(); resolve(String(event.data)); });
+  socket.addEventListener("error", () => { resolve(undefined); });
+});
 const elsewhere = (port: number): string => `ws://127.0.0.1:${port}${BROWSER_PATH}`;
 
 describe("debuggerPath", () => {
@@ -154,6 +185,34 @@ describe("CdpRelay", () => {
     relay.close();
   });
 
+  it.skipIf(certificate === undefined)("speaks TLS to a secure origin and pipes the upgrade", async () => {
+    const tls = withTls();
+    const sandbox = await peer(undefined, accept, tls);
+    const relay = await CdpRelay.open(signedOrigin(`https://localhost:${sandbox.port}`), BROWSER_PATH, 5_000, { ca: tls.cert });
+    expect(await firstMessage(relay.endpoint)).toBe("hello");
+    expect(sandbox.upgrades).toEqual([{ url: BROWSER_PATH, host: `localhost:${sandbox.port}` }]);
+    relay.close();
+  });
+
+  it.skipIf(certificate === undefined)("fails the connect on a certificate it does not trust, and says so", async () => {
+    const sandbox = await peer(undefined, accept, withTls());
+    const relay = await CdpRelay.open(signedOrigin(`https://localhost:${sandbox.port}`), BROWSER_PATH, 5_000);
+    await expect(chromium.connectOverCDP(relay.endpoint, { timeout: 5_000 })).rejects.toThrow(/502/u);
+    expect(sandbox.upgrades).toEqual([]);
+    expect(relay.refused).toBe("the TLS handshake with the signed preview host failed");
+    relay.close();
+  });
+
+  it("names a refused dial without the host", async () => {
+    const closed = await peer();
+    const { port } = closed;
+    await new Promise<void>((resolve) => { closed.server.close(() => { resolve(); }); });
+    const relay = await CdpRelay.open(origin(port), BROWSER_PATH, 5_000);
+    expect(await firstMessage(relay.endpoint)).toBeUndefined();
+    expect(relay.refused).toBe("the signed preview host refused the connection");
+    relay.close();
+  });
+
   it("serves only its own path, and only once", async () => {
     const sandbox = await peer(undefined, accept);
     const relay = await CdpRelay.open(origin(sandbox.port), BROWSER_PATH, 5_000);
@@ -209,6 +268,16 @@ describe("DaytonaBrowser connects only to the signed origin", () => {
     const sandbox = await peer(answer(`ws://localhost:9222${BROWSER_PATH}`), redirect(status, elsewhere(target.port)));
     await expect(create(sandbox)).rejects.toThrow(`could not connect to Chromium in the sandbox over CDP: the debugging port answered the WebSocket upgrade with HTTP ${status}, not 101`);
     expect(target.requests).toEqual([]);
+  });
+
+  it("fails the connect on a version answer larger than it reads", async () => {
+    const sandbox = await peer((response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.on("error", () => { /* the driver stopped reading */ });
+      response.end(`{${" ".repeat(MAX_VERSION * 4)}}`);
+    }, accept);
+    await expect(create(sandbox)).rejects.toThrow("could not connect to Chromium in the sandbox over CDP: Chromium's version endpoint answered with more than 64 KiB");
+    expect(sandbox.upgrades).toEqual([]);
   });
 
   it("fails the connect on any other answer from the version endpoint", async () => {
