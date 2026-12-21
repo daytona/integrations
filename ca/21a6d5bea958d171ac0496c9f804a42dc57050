@@ -1,0 +1,41 @@
+packages/claude-toolsets/typescript/src/cdp.ts
+  s_822f4302d1f97b::t_0c9b92f7105b1b 99
+  s_822f4302d1f97b::t_d7060a22d81866 1-16,18-34,36-98,100-108,112-119,121-181,183-190
+  s_822f4302d1f97b::t_8833eba77dc0b7 182
+  s_822f4302d1f97b::t_a0932ac4525539 35
+  s_822f4302d1f97b::t_cf654c95232735 17
+  s_822f4302d1f97b::t_c71704c0a50698 109-111,120
+packages/claude-toolsets/typescript/src/browser.ts
+  s_822f4302d1f97b::t_b813e2b0ea4447 120
+  s_822f4302d1f97b::t_5f56ca9a96eb25 239
+  s_822f4302d1f97b::t_3169bffbb571d6 268-273,280-282,284-290
+  s_822f4302d1f97b::t_4687a94ae46ac7 53
+  s_822f4302d1f97b::t_32de3f9963542f 134
+packages/claude-toolsets/typescript/tests/logging.test.ts
+  s_822f4302d1f97b::t_5f058aca8f3500 143
+packages/claude-toolsets/typescript/tests/browser.test.ts
+  s_822f4302d1f97b::t_d9dd91d2b23b97 179
+  s_822f4302d1f97b::t_138dfb79dea9ec 187-202
+packages/claude-toolsets/typescript/tests/cdp.test.ts
+  s_822f4302d1f97b::t_d5c9790942e786 1-27,30,32-49,51-218
+  s_822f4302d1f97b::t_ea05351442a448 28-29,31
+  s_822f4302d1f97b::t_9c1016fe563a0e 50
+packages/claude-toolsets/typescript/README.md
+  s_822f4302d1f97b::t_2aec72a03f1b09 146-147
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ca21a6d5bea958d171ac0496c9f804a42dc57050",
+  "prompts": {},
+  "sessions": {
+    "s_822f4302d1f97b": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d6820b72cffempSLarwH1DAAOD",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
