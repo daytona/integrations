@@ -187,7 +187,8 @@ def test_create_sandbox_default_image_is_persistent_with_auto_stop(client: Any) 
     kwargs = client.create_from_build.await_args.kwargs
     assert kwargs["persistent"] is True
     assert kwargs["lifecycle_policy"] == {
-        "timeout_seconds": 365 * 24 * 60 * 60,
+        # The plan maximum on current Daytona plans; a longer lifetime is refused at create.
+        "timeout_seconds": 86400,
         "on_timeout": "stop",
         "wake_on_request": True,
         "idle_expiry_seconds": 900,
@@ -200,6 +201,15 @@ def test_create_sandbox_default_image_is_persistent_with_auto_stop(client: Any) 
     )
     assert kwargs["build_timeout"] + kwargs["wait_seconds"] <= _client.CREATE_DEADLINE_SECONDS < 180
     assert "name" not in kwargs and "resources" not in kwargs and "env" not in kwargs
+
+
+@pytest.mark.parametrize("persistent", [True, False])
+@pytest.mark.parametrize("idle_minutes", [0, 15])
+def test_lifetime_stays_within_the_plan_maximum(persistent: bool, idle_minutes: int) -> None:
+    # Daytona refuses a create whose lifetime exceeds the organization's plan maximum
+    # (86400 seconds on current plans) with a 400.
+    policy = _client.lifecycle_policy(persistent=persistent, idle_minutes=idle_minutes)
+    assert 0 < policy["timeout_seconds"] <= 86400
 
 
 def test_create_sandbox_retries_a_dropped_connection_with_the_same_key(client: Any) -> None:

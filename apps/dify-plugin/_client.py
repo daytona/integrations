@@ -43,8 +43,10 @@ DEFAULT_PYTHON_PACKAGES = (
 
 # A sandbox made by create_sandbox is persistent so it can be stopped, started, paused and
 # resumed. Daytona requires a lifetime for every sandbox: after this long it is stopped
-# (not deleted), keeping its disk.
-PERSISTENT_LIFETIME_SECONDS = 365 * 24 * 60 * 60
+# (not deleted), keeping its disk. The countdown restarts on every start, so this stops
+# only a sandbox that runs this long without a break. An organization's plan caps the
+# lifetime (one day on current plans) and a create asking for more is refused.
+PERSISTENT_LIFETIME_SECONDS = 24 * 60 * 60
 
 # Safety net for the temporary sandboxes run_code and run_command create (and delete when
 # they finish): Daytona deletes one this long after creation even if the plugin could not.
@@ -289,7 +291,7 @@ async def create_sandbox(
             await sandbox.wait(until="started", timeout=deadline.left())
         except DaytonaError as e:
             # Nobody gets its id, so delete it rather than leave it running (or, when
-            # persistent, stopped for a year).
+            # persistent, stopped with its disk kept until someone deletes it).
             state = sandbox.state
             with contextlib.suppress(DaytonaError):
                 await daytona.delete(sandbox.id)
