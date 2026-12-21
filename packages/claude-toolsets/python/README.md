@@ -113,6 +113,8 @@ Before running either toolset, read **"Running a browser toolset safely"** / **"
 
 How the browser is reached: the driver connects through a **short-lived signed preview URL scoped to the debugging port**, and never sends the sandbox-wide preview token. That URL expires two minutes after it is issued — an established connection outlives that — and `close()` revokes it. It never appears in logs or error text, and member errors are fixed phrases (`The navigation failed (net::ERR_NAME_NOT_RESOLVED).`) with no URLs, paths or exception text.
 
+The CDP connection goes only to the scheme, host and port of that signed URL. Chromium's `/json/version` answer comes from inside the sandbox, so the driver takes nothing from it but the `/devtools/browser/<id>` path, and refuses an answer in any other shape before connecting. The version request follows no redirects. Playwright connects to a single-use relay on `127.0.0.1` in your process rather than to the sandbox. The relay opens the WebSocket to the signed URL itself, and fails the connection on any answer other than `101 Switching Protocols`, so a redirect on the upgrade cannot move it to another host.
+
 That covers the driver's own credential, not the sandbox's. The sandbox-wide preview token `get_preview_link` hands back is not scoped to a port: it reaches the debugging port as well, and every other preview port with it, the toolbox and terminal included. Treat that token as a credential for the whole running sandbox — keep it out of logs, out of error text and out of anything a model can read.
 
 ### Files
