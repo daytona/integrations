@@ -68,8 +68,18 @@ export const debuggerPath = (answer: unknown): string => {
  *
  * The answer is the sandbox's to write, so the request follows no redirect, anything but a `200` is
  * refused, and at most {@link MAX_VERSION} bytes of it are read, uncompressed, before it is parsed.
+ * The whole answer must arrive within `timeoutMs`.
  */
 export const readVersion = async (base: string, timeoutMs: number): Promise<unknown> => {
+  try { return await fetchVersion(base, timeoutMs); }
+  catch (error: unknown) {
+    // One signal bounds the request and every read of the body, so a trickled answer is cut off too.
+    if (error instanceof Error && error.name === "TimeoutError") throw new CdpRefusedError(`Chromium's version endpoint did not answer within ${timeoutMs / 1000} seconds`);
+    throw error;
+  }
+};
+
+const fetchVersion = async (base: string, timeoutMs: number): Promise<unknown> => {
   const response = await fetch(`${base}/json/version`, {
     redirect: "error", headers: { "accept-encoding": "identity" }, signal: AbortSignal.timeout(timeoutMs),
   });
@@ -150,16 +160,16 @@ export class CdpRelay {
     private readonly origin: CdpOrigin,
     private readonly path: string,
     private readonly timeoutMs: number,
-    private readonly tls: ConnectionOptions,
+    private readonly ca: ConnectionOptions["ca"],
   ) {}
 
   /** Where Playwright connects: loopback, a port the kernel picked, and the relay's random path. */
   get endpoint(): string { return `ws://127.0.0.1:${this.port}/${this.secret}`; }
 
-  /** `tls` adds to the TLS options of the dial (a test's own CA); it cannot change where it goes. */
-  static async open(origin: CdpOrigin, path: string, timeoutMs: number, tls: ConnectionOptions = {}): Promise<CdpRelay> {
+  /** `ca` replaces the trusted CAs of the dial (a test's own); nothing else about the dial can be passed in. */
+  static async open(origin: CdpOrigin, path: string, timeoutMs: number, ca?: ConnectionOptions["ca"]): Promise<CdpRelay> {
     const server = createServer();
-    const relay = new CdpRelay(server, randomBytes(16).toString("hex"), origin, path, timeoutMs, tls);
+    const relay = new CdpRelay(server, randomBytes(16).toString("hex"), origin, path, timeoutMs, ca);
     server.on("connection", (socket) => { void relay.serve(socket); });
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -227,7 +237,7 @@ export class CdpRelay {
     const { secure, host, port } = this.origin;
     return new Promise((resolve, reject) => {
       const socket = secure
-        ? tlsConnect({ ...this.tls, host, port, ...(isIP(host) === 0 ? { servername: host } : {}), ALPNProtocols: ["http/1.1"] }, () => { settle(); })
+        ? tlsConnect({ ...(this.ca === undefined ? {} : { ca: this.ca }), host, port, ...(isIP(host) === 0 ? { servername: host } : {}), ALPNProtocols: ["http/1.1"] }, () => { settle(); })
         : tcpConnect({ host, port }, () => { settle(); });
       const timer = setTimeout(() => { socket.destroy(new CdpRefusedError("the signed preview host did not answer in time")); }, this.timeoutMs);
       const settle = (): void => { clearTimeout(timer); socket.off("error", fail); resolve(socket); };

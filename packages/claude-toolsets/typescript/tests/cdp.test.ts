@@ -10,7 +10,7 @@ import { chromium } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DaytonaBrowser } from "../src/browser.js";
-import { CdpRefusedError, CdpRelay, MAX_VERSION, debuggerPath, signedOrigin } from "../src/cdp.js";
+import { CdpRefusedError, CdpRelay, MAX_VERSION, debuggerPath, readVersion, signedOrigin } from "../src/cdp.js";
 import { mockSandbox } from "./helpers.js";
 
 vi.mock("../src/chromium.js", async (original) => {
@@ -159,6 +159,20 @@ describe("Playwright on its own", () => {
   });
 });
 
+describe("readVersion", () => {
+  it.each([["trickling", true], ["stalled", false]])("requires the whole answer within the timeout when it is %s", async (_case, trickle) => {
+    const sandbox = await peer((response) => {
+      response.writeHead(200, { "content-length": "1000" });
+      response.flushHeaders();
+      const timer = setInterval(() => { if (trickle) response.write(" "); }, 100);
+      response.on("close", () => { clearInterval(timer); });
+    });
+    const started = performance.now();
+    await expect(readVersion(`http://127.0.0.1:${sandbox.port}`, 1_000)).rejects.toThrow("Chromium's version endpoint did not answer within 1 seconds");
+    expect(performance.now() - started).toBeLessThan(2_500);
+  });
+});
+
 describe("CdpRelay", () => {
   it("re-sends the upgrade to the signed origin with its Host and the validated path, then pipes", async () => {
     const sandbox = await peer(undefined, accept);
@@ -188,7 +202,7 @@ describe("CdpRelay", () => {
   it.skipIf(certificate === undefined)("speaks TLS to a secure origin and pipes the upgrade", async () => {
     const tls = withTls();
     const sandbox = await peer(undefined, accept, tls);
-    const relay = await CdpRelay.open(signedOrigin(`https://localhost:${sandbox.port}`), BROWSER_PATH, 5_000, { ca: tls.cert });
+    const relay = await CdpRelay.open(signedOrigin(`https://localhost:${sandbox.port}`), BROWSER_PATH, 5_000, tls.cert);
     expect(await firstMessage(relay.endpoint)).toBe("hello");
     expect(sandbox.upgrades).toEqual([{ url: BROWSER_PATH, host: `localhost:${sandbox.port}` }]);
     relay.close();
