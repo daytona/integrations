@@ -1,0 +1,57 @@
+apps/opencode-workspaces-plugin/package-lock.json
+  s_b2d1e1575165de::t_4154f7cbc9ec04 12,366-368,375-377,384-386,389-393,396-401,404,412,415,421,430-432,1022-1024,1027-1028,1038-1040,1053-1074,1077-1078,1088-1090,1093-1094,1105-1107,1110-1111,1121-1123,1126-1127,1222-1224,1227,1238-1240,1639-1641,1646,2037-2039,2816-2818,2821
+apps/opencode-workspaces-plugin/test/integration.test.ts
+  s_3d3f8835e74c1f::t_ed73125b7a4bc3 160,164,214-216,219-220,223-226,266-267,269-270,272-273,275-276,278
+  s_b2d1e1575165de::t_e5011751ad91e9 268
+apps/opencode-workspaces-plugin/.opencode/plugin/daytona/index.ts
+  s_b2d1e1575165de::t_d957ef7b37ee0b 19-28,32-33,35,37-38,42,49-51,54-60,63,68-79,82-90,92,94,103-126,136-138,140,143-146,161-163,166-168,171,173-175,180-196,198-200,204-205,207-210,217-239,241-245,247-259,263-265,268-306,335,371,373,375-405,415,418,422-425,455,464-465,468,472,474-479,482-483,494,498,502-506,513,516-521,526-527,532-535,539,543-545,547-549,551-553,555-559,561
+  s_8452f5ee4d1d45::t_78c21e2c4c9802 457-459,461
+  s_b2d1e1575165de::t_2a362c66691144 554,560
+apps/opencode-workspaces-plugin/package.json
+  s_b2d1e1575165de::t_0fdf5c2f890656 29
+apps/opencode-workspaces-plugin/README.md
+  s_b2d1e1575165de::t_9dfc4ee5c76c4c 11,35,37,68,70,73,77,80,82,84,102-111,118,172,187-188,191,252,254
+apps/opencode-workspaces-plugin/test/image.test.ts
+  s_b2d1e1575165de::t_09640417dba1c1 5,8-12,39,42-47,57-60,117,135,137,143,173-175,181-183,187,190,192-193,198-201,208-212,219,222-223,226,228-230
+apps/opencode-workspaces-plugin/.opencode/plugin/daytona/instructions.ts
+  s_b2d1e1575165de::t_9351c4e8adb326 42-44
+apps/opencode-workspaces-plugin/test/plugin.test.ts
+  s_b2d1e1575165de::t_6b043b5cb89fec 10-11,20-25,63-64,67,70,73-74,88-90,104-115,117
+apps/opencode-workspaces-plugin/test/adapter.test.ts
+  s_8452f5ee4d1d45::t_5f723c090df422 323-325
+  s_b2d1e1575165de::t_b820d67560ed9f 1-322,326-441
+apps/opencode-workspaces-plugin/test/e2e-tui.test.ts
+  s_b2d1e1575165de::t_131823c9fa555b 93-94,97,121,148,152-153,156,158,160,172-173,176-177
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d72f2f6d796b8c0531b45846b40bdde8fcfdb017",
+  "prompts": {},
+  "sessions": {
+    "s_3d3f8835e74c1f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d80430bfcffeojHHFWy0YWYH0h",
+        "model": "unknown"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    },
+    "s_8452f5ee4d1d45": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d6717465effeqjCitcL6nd6mJK",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    },
+    "s_b2d1e1575165de": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d7c10c45bffenO5lKWpzOmYmZJ",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
