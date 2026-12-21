@@ -1,0 +1,55 @@
+apps/inngest-agentkit-coding-agent/package-lock.json
+  s_45f2279b65dddf::t_f9ea2f16ee8975 12,375-377,384-386,393-395,398-402,405-410,413,421,424,430,860-862,865-866,876-878,891-893,896-900,910-912,915-916,927-929,932-933,943-945,948-949,1044-1046,1049,1060-1062,1268-1270,3601-3603,3608,4398-4400,5843-5851
+apps/inngest-agentkit-coding-agent/src/index.ts
+  s_f8e17341a42072::t_3fea5fcb5b55aa 321-323
+  s_45f2279b65dddf::t_26e4d08ec47e6e 10-11
+  s_450ac551abf6bb::t_9719d2ea245901 13-26,31,34-35,39,43,45-55,84,86-87,142,163,185,210-213,236-239,264-267,287,311,385-389,392,395
+  s_450ac551abf6bb::t_d73121b5f29f69 327,329
+apps/inngest-agentkit-coding-agent/package.json
+  s_45f2279b65dddf::t_48296fada57192 21
+apps/inngest-agentkit-coding-agent/.env.example
+  s_45f2279b65dddf::t_153eb5843301d4 4-10
+apps/inngest-agentkit-coding-agent/src/utils.ts
+  s_45f2279b65dddf::t_00047e09bbc095 1,3-5,8-19,34-89,93,99,103-123
+apps/inngest-agentkit-coding-agent/README.md
+  s_450ac551abf6bb::t_25beb6937fde0c 28
+  s_45f2279b65dddf::t_8a438bb718a474 33-38
+  s_f8e17341a42072::t_299e623282bcd1 92
+  s_45f2279b65dddf::t_16ffac837dfeda 20-21
+  s_45f2279b65dddf::t_e9247ef34f613a 87-91,93-94
+  s_45f2279b65dddf::t_6a763364f2fdcd 117
+apps/inngest-agentkit-coding-agent/src/sandboxTools.ts
+  s_45f2279b65dddf::t_6ecd0b62f56bd4 1-197
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7a48a478df9948cda9e8e092b15a9360ecb86af6",
+  "prompts": {},
+  "sessions": {
+    "s_450ac551abf6bb": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d8044353effeZ0VPcyJKDVx2bf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    },
+    "s_45f2279b65dddf": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d80438a5effeFwcbEhinCvm8Mr",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    },
+    "s_f8e17341a42072": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d6717642affeKGYwT0gXtEz8SS",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    }
+  }
+}
