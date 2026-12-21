@@ -17,18 +17,24 @@ This project demonstrates a fully autonomous coding agent capable of performing 
 ## Requirements
 
 - **Node.js:** Version 22.15 or higher is required.
-- **Daytona SDK:** `@daytona/sdk` 2.x (`^2.0.0`, v0 namespace).
-- Self-hosted / custom API URL: SDK 2.x targets Daytona Cloud only, so this app doesn't support a self-hosted Daytona. The last version built on Daytona SDK 0.x is the app at [`b69e306`](https://github.com/daytona/integrations/tree/b69e306b58fb2722acebd784c7c84f9ac8b7ede0/apps/inngest-agentkit-coding-agent).
+- **Daytona SDK:** `@daytona/sdk` 2.x (`^2.13.0`), using the Daytona **v2** API (`daytona.v2`).
+- **Daytona v0 API or self-hosted Daytona:** this app runs on the Daytona v2 API only, and the v2 API has no custom or self-hosted API URL. To stay on the v0 API, use the app at [`3bd4842`](https://github.com/daytona/integrations/tree/3bd48429d02d68d71bf1a335921298509c950143/apps/inngest-agentkit-coding-agent) (SDK 2.x, v0 namespace). The last version built on Daytona SDK 0.x, for a self-hosted Daytona, is the app at [`b69e306`](https://github.com/daytona/integrations/tree/b69e306b58fb2722acebd784c7c84f9ac8b7ede0/apps/inngest-agentkit-coding-agent).
 
 ## Environment Variables
 
 To run the coding agent, you need to set the following environment variables:
 
 - `DAYTONA_API_KEY`: Required for access to Daytona sandboxes. Get it from [Daytona Dashboard](https://app.daytona.io/dashboard/keys)
-- `ANTHROPIC_API_KEY`: Because Anthropic is the default model provider, you must set `ANTHROPIC_API_KEY` in your environment. By default the agent uses `claude-3-5-haiku-20241022` model with a preset token limit.
+- `ANTHROPIC_API_KEY`: Because Anthropic is the default model provider, you must set `ANTHROPIC_API_KEY` in your environment. By default the agent uses `claude-haiku-4-5` model with a preset token limit. Newer Claude models (such as Claude Haiku 5.5 or Claude Sonnet 5) can return `thinking` content blocks, which `@inngest/agent-kit` 0.13.2 cannot parse (the run fails with `TypeError: acc is not iterable`), and AgentKit does not forward a `thinking` setting to turn them off. Keep `claude-haiku-4-5` until AgentKit supports them.
 
 > [!Note] 
 > You can change the token setting and the model (see all available Anthropic models at [AgentKit Supported Models](https://agentkit.inngest.com/concepts/models#list-of-supported-models)). To use a different model provider, follow the instructions at [AgentKit Model Setup](https://agentkit.inngest.com/concepts/models#create-a-model-instance).
+
+Optional sandbox settings:
+
+- `DAYTONA_IMAGE`: The image the sandbox starts from. A registry reference (it contains `:` or `/`, for example `node:24-bookworm`) is pulled into your Daytona project first; any other value is used as the name or ID of an image that already exists in your project. When unset, the app builds `node:22-bookworm` plus `python3-venv` (needed by the Python code interpreter). Daytona reuses that build, so only the first run waits for it. A custom image needs Node.js and npm for the web apps the agent creates, and Python 3 with `venv` (or `ipykernel`) for Python code runs.
+- `DAYTONA_SANDBOX_TIMEOUT_SECONDS`: The maximum lifetime of the sandbox, after which Daytona deletes it. Default: `3600` (1 hour).
+- `DAYTONA_SANDBOX_IDLE_TIMEOUT_SECONDS`: Daytona deletes the sandbox after this many seconds without activity (tool calls or authenticated preview requests). Default: `900` (15 minutes).
 
 See the `.env.example` file for the exact structure and variable names. Copy `.env.example` to `.env` and fill in your API keys before running the agent.
 
@@ -78,6 +84,14 @@ Before proceeding with either Local or Docker setup, complete the following step
 
 - **Debug Logs:** Detailed agent flow tracking is disabled by default. Enable it by setting `ENABLE_DEBUG_LOGS=true` in your environment (for example, in your `.env` file). This will log all agent iterations and tool actions for transparency and troubleshooting.
 
+## Sandbox Behavior
+
+- **Lifecycle:** Every sandbox is created with an explicit lifecycle policy: Daytona deletes it after `DAYTONA_SANDBOX_TIMEOUT_SECONDS` (default 1 hour) or after `DAYTONA_SANDBOX_IDLE_TIMEOUT_SECONDS` without activity (default 15 minutes), whichever comes first. When the agent finishes without reporting a dev server port (`DEV_SERVER_PORT=<port>` in its output), the app deletes the sandbox right away. When it reports one, the sandbox stays up for the preview until one of these limits deletes it.
+- **Workspace:** The agent works in the sandbox user's home directory (`/root` on the default image). Relative paths in the file tools are resolved against it, and shell commands, code runs and the dev server start in it.
+- **Code runs:** Each `codeRunTool` call runs in a fresh, isolated interpreter (`python` by default, or `typescript`/`javascript`), with a 300-second limit. Command-line arguments (`argv`) are not supported; the tool returns an error message telling the agent to use `env` or a script file instead. Shell commands are stopped after 600 seconds.
+- **Dev server:** The dev server runs as a background process named `start-dev-server`. Starting it again stops the previous one first, and the health check reports whether the process is still running together with its output. The preview link reaches only servers that listen on all interfaces (`0.0.0.0`), and Vite also needs `server.allowedHosts: true`, because preview requests arrive with a host name it doesn't know; the agent's system prompt tells it to do both.
+- **Preview link:** The printed preview link is private. Open it in a browser signed in to your Daytona account, or send the `X-Daytona-Preview-Token` header from `sandbox.ports.previewLink(port)`. To share the app with someone without a Daytona account, create a signed link with `sandbox.ports.signedPreviewLink(port, { expiresInSeconds })`.
+
 ## Example Usage
 
 To showcase the agent, try running the default prompt in `src/index.ts`:
@@ -100,7 +114,7 @@ You can inspect the terminal logs to monitor what the agent is doing, observe it
 When the agent finishes, you should see terminal output like:
 
 > ✔️ App is ready!
-> Preview: https://5173-3a828150-1573-42e3-bf9f-9793a2c2c0c2.proxy.daytona.works
+> Preview: https://5173-&lt;sandbox&gt;.ash-1.daytonaproxy03.net/
 
 You can view the app on the given preview link above. The image below shows the result generated in this run:
 

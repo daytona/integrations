@@ -7,40 +7,52 @@ import {
   createTool,
   anthropic,
 } from "@inngest/agent-kit";
-// DaytonaError comes from the root on purpose: it also matches errors from a second loaded
-// copy of the SDK, which the `/v0` class doesn't.
+// DaytonaError comes from the root on purpose: it matches the v2 errors as well as errors from a
+// second loaded copy of the SDK.
 import { DaytonaError } from "@daytona/sdk";
-import { CodeRunParams } from "@daytona/sdk/v0";
-import { getSandbox, extractTextMessageContent, logDebug } from "./utils.js";
-import type { FileUpload } from "@daytona/sdk/v0";
-import { Buffer } from "buffer";
+import { extractTextMessageContent, logDebug } from "./utils.js";
+import type { SandboxState } from "./utils.js";
+import {
+  checkDevServerHealth,
+  createDirectory,
+  deleteDirectory,
+  deleteFile,
+  getPreviewUrl,
+  readFile,
+  runCode,
+  runShellCommand,
+  startDevServer,
+  uploadFiles,
+} from "./sandboxTools.js";
 
 async function main() {
   const codeRunTool = createTool({
     name: "codeRunTool",
-    description: `Executes code in the Daytona sandbox. Use this tool to run code snippets, scripts, or application entry points.
+    description: `Executes code in the Daytona sandbox. Use this tool to run code snippets or scripts. Each run starts in a fresh interpreter, so no variables carry over between runs.
 Parameters:
     - code: Code to execute.
-    - argv: Command line arguments to pass to the code.
+    - language: "python" (default), "typescript" or "javascript".
+    - argv: Not supported; always pass null. To pass arguments, use env or write the code to a file and run it with shellTool.
     - env: Environment variables for the code execution, as key-value pairs.`,
     parameters: z.object({
       code: z.string(),
+      language: z.enum(["python", "typescript", "javascript"]).nullable(),
       argv: z.array(z.string()).nullable(),
       env: z.record(z.string(), z.string()).nullable(),
     }),
-    handler: async ({ code, argv, env }, { network }) => {
+    handler: async ({ code, language, argv, env }, { network }) => {
       try {
-        const sandbox = await getSandbox(network);
-        const codeRunParams = new CodeRunParams();
-        codeRunParams.argv = argv ?? [];
-        codeRunParams.env = env ?? {};
-        console.log(`[TOOL: codeRunTool]\nParams: ${codeRunParams}\n${code}`);
-        const response = await sandbox.process.codeRun(code, codeRunParams);
-        const responseMessage = `Code run result: ${response.result}${
-          response.artifacts?.stdout
-            ? `\nStdout: ${response.artifacts.stdout}`
-            : ""
-        }`;
+        console.log(
+          `[TOOL: codeRunTool]\nLanguage: ${language ?? "python"}\nArgv: ${JSON.stringify(
+            argv
+          )}\nEnv: ${JSON.stringify(env)}\n${code}`
+        );
+        const responseMessage = await runCode(network.state.data, {
+          code,
+          argv,
+          env,
+          language,
+        });
         logDebug(responseMessage);
         return responseMessage;
       } catch (error) {
@@ -64,22 +76,15 @@ Parameters:
     }),
     handler: async ({ shellCommand, env }, { network }) => {
       try {
-        const sandbox = await getSandbox(network);
         console.log(
           `[TOOL: shellTool]\nCommand: ${shellCommand}\nEnv: ${JSON.stringify(
             env
           )}`
         );
-        const response = await sandbox.process.executeCommand(
+        const responseMessage = await runShellCommand(network.state.data, {
           shellCommand,
-          undefined,
-          env ?? {}
-        );
-        const responseMessage = `Command result: ${response.result}${
-          response.artifacts?.stdout
-            ? `\nStdout: ${response.artifacts.stdout}`
-            : ""
-        }`;
+          env,
+        });
         logDebug(responseMessage);
         return responseMessage;
       } catch (error) {
@@ -128,21 +133,13 @@ Note: Always use double quotes (") for the outer 'content' string property. When
               ? file.content
               : JSON.stringify(file.content, null, 2),
         }));
-        const sandbox = await getSandbox(network);
         console.log(`[TOOL: uploadFilesTool]`);
         logDebug(
           `Uploading files: ${files
             .map((f) => "Path: " + f.path + "\nContent: " + f.content)
             .join("\n\n")}`
         );
-        const filesToUpload: FileUpload[] = files.map((file) => ({
-          source: Buffer.from(file.content, "utf-8"),
-          destination: file.path,
-        }));
-        await sandbox.fs.uploadFiles(filesToUpload);
-        const uploadFilesMessage = `Successfully created or updated files: ${files
-          .map((f) => f.path)
-          .join(", ")}`;
+        const uploadFilesMessage = await uploadFiles(network.state.data, files);
         logDebug(uploadFilesMessage);
         return uploadFilesMessage;
       } catch (error) {
@@ -162,10 +159,8 @@ Note: Always use double quotes (") for the outer 'content' string property. When
     }),
     handler: async ({ filePath }, { network }) => {
       try {
-        const sandbox = await getSandbox(network);
         console.log(`[TOOL: readFileTool]\nFile path: ${filePath}`);
-        const fileBuffer = await sandbox.fs.downloadFile(filePath);
-        const fileContent = fileBuffer.toString("utf-8");
+        const fileContent = await readFile(network.state.data, filePath);
         const readFileMessage = `Successfully read file: ${filePath}\nContent:\n${fileContent}`;
         logDebug(readFileMessage);
         return fileContent;
@@ -186,10 +181,8 @@ Note: Always use double quotes (") for the outer 'content' string property. When
     }),
     handler: async ({ filePath }, { network }) => {
       try {
-        const sandbox = await getSandbox(network);
         console.log(`[TOOL: deleteFileTool]\nFile path: ${filePath}`);
-        await sandbox.fs.deleteFile(filePath);
-        const deleteFileMessage = `Successfully deleted file: ${filePath}`;
+        const deleteFileMessage = await deleteFile(network.state.data, filePath);
         logDebug(deleteFileMessage);
         return deleteFileMessage;
       } catch (error) {
@@ -211,12 +204,13 @@ Parameters:
     }),
     handler: async ({ directoryPath }, { network }) => {
       try {
-        const sandbox = await getSandbox(network);
         console.log(
           `[TOOL: createDirectoryTool]\nDirectory path: ${directoryPath}`
         );
-        await sandbox.fs.createFolder(directoryPath, "755");
-        const createDirectoryMessage = `Successfully created directory: ${directoryPath}`;
+        const createDirectoryMessage = await createDirectory(
+          network.state.data,
+          directoryPath
+        );
         logDebug(createDirectoryMessage);
         return createDirectoryMessage;
       } catch (error) {
@@ -236,12 +230,13 @@ Parameters:
     }),
     handler: async ({ directoryPath }, { network }) => {
       try {
-        const sandbox = await getSandbox(network);
         console.log(
           `[TOOL: deleteDirectoryTool]\nDirectory path: ${directoryPath}`
         );
-        await sandbox.fs.deleteFile(directoryPath, true);
-        const deleteDirectoryMessage = `Successfully deleted directory: ${directoryPath}`;
+        const deleteDirectoryMessage = await deleteDirectory(
+          network.state.data,
+          directoryPath
+        );
         logDebug(deleteDirectoryMessage);
         return deleteDirectoryMessage;
       } catch (error) {
@@ -263,26 +258,13 @@ Parameters:
     }),
     handler: async ({ startCommand }, { network }) => {
       try {
-        const sandbox = await getSandbox(network);
         console.log(
           `[TOOL: startDevServerTool]\nStart command: ${startCommand}`
         );
-        const sessionId = "start-dev-server-cmd";
-        network.state.data.devServerSessionId = sessionId;
-        const sessions = await sandbox.process.listSessions();
-        let session = sessions.find((s) => s.sessionId === sessionId);
-        if (!session) {
-          await sandbox.process.createSession(sessionId);
-          session = await sandbox.process.getSession(sessionId);
-        }
-        const sessionExecuteResponse =
-          await sandbox.process.executeSessionCommand(session.sessionId, {
-            command: startCommand,
-            runAsync: true,
-          });
-        network.state.data.devServerSessionCommandId =
-          sessionExecuteResponse.cmdId;
-        const startDevServerMessage = `Successfully started dev server with command: ${startCommand}`;
+        const startDevServerMessage = await startDevServer(
+          network.state.data,
+          startCommand
+        );
         logDebug(startDevServerMessage);
         return startDevServerMessage;
       } catch (error) {
@@ -302,13 +284,7 @@ Parameters:
       try {
         console.log(`[TOOL: checkDevServerHealthTool]`);
         await new Promise((resolve) => setTimeout(resolve, 1000));
-        const sandbox = await getSandbox(network);
-        const devServerCommandLogs =
-          await sandbox.process.getSessionCommandLogs(
-            network.state.data.devServerSessionId,
-            network.state.data.devServerSessionCommandId
-          );
-        const healthMessage = `Dev server health check result:\nStdout: ${devServerCommandLogs.stdout}\nStderr: ${devServerCommandLogs.stderr}`;
+        const healthMessage = await checkDevServerHealth(network.state.data);
         logDebug(healthMessage);
         return healthMessage;
       } catch (error) {
@@ -332,7 +308,7 @@ Capabilities:
 - You can create, upload, and organize files and directories to build basic applications and project structures.
 
 Workspace Instructions:
-- You do not need to define, set up, or specify the workspace directory. Assume you are already inside a default workspace directory that is ready for app creation.
+- You do not need to define, set up, or specify the workspace directory. Assume you are already inside a default workspace directory (the sandbox user's home directory) that is ready for app creation. Shell commands, code runs and the dev server all start in this directory.
 - All file and folder operations (create, upload, organize) should use paths relative to this default workspace.
 - Do not attempt to create or configure the workspace itself; focus only on the requested development tasks.
 
@@ -342,14 +318,15 @@ Guidelines:
 - When installing packages or running commands that may prompt for input, use flags (e.g., '-y') to avoid blocking.
 - If you are developing an app that is served with a development server (e.g. Next.js, React):
   1. Return the port information in the form: DEV_SERVER_PORT=$PORT (replace $PORT with the actual port number).
-  2. Start the development server.
-  3. After starting the dev server, always check its health in the next iteration. Only mark the task as complete if the health check passes: there must be no stderr output, no errors thrown, and the stdout content must not indicate a problem (such as error messages, stack traces, or failed startup). If any of these are present, diagnose and fix the issue before completing the task.
+  2. Make the dev server listen on all network interfaces (host 0.0.0.0), not only on localhost, or the preview link cannot reach it (for example "next dev -H 0.0.0.0"). For Vite, set server: { host: '0.0.0.0', allowedHosts: true } in the Vite config file, because Vite otherwise rejects requests that come through the preview link.
+  3. Start the development server.
+  4. After starting the dev server, always check its health in the next iteration. Only mark the task as complete if the health check passes: there must be no stderr output, no errors thrown, and the stdout content must not indicate a problem (such as error messages, stack traces, or failed startup). If any of these are present, diagnose and fix the issue before completing the task.
 - When you have completed the requested task, set the "TASK_COMPLETED" string in your output to signal that the app is finished.
 `,
     model: anthropic({
-      model: "claude-3-5-haiku-20241022",
+      model: "claude-haiku-4-5",
       defaultParameters: {
-        max_tokens: 1024,
+        max_tokens: 8192,
       },
     }),
     tools: [
@@ -405,16 +382,17 @@ Guidelines:
   );
 
   try {
-    const sandbox = await getSandbox(result);
-    const devServerPort = result.state.data.devServerPort;
-    if (devServerPort) {
-      const previewInfo = await sandbox.getPreviewLink(devServerPort);
+    const state: SandboxState = result.state.data;
+    const sandbox = state.sandbox;
+    const devServerPort = state.devServerPort;
+    if (sandbox && devServerPort) {
+      const previewUrl = await getPreviewUrl(state, devServerPort);
       console.log(
         "\x1b[32m✔ App is ready!\x1b[0m\n\x1b[36mPreview: " +
-          previewInfo.url +
+          previewUrl +
           "\x1b[0m"
       );
-    } else await sandbox.delete();
+    } else if (sandbox) await sandbox.delete();
   } catch (error) {
     console.error("An error occurred during the final phase:", error);
   }
