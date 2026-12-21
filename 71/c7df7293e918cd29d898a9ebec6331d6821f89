@@ -1,0 +1,58 @@
+packages/langchain-data-analysis/tests/unit_tests/conftest.py
+  s_e8f895b9b9d684::t_f80789921d0a1e 26-47
+  s_e8f895b9b9d684::t_dc3b956a11ee37 1-25
+packages/langchain-data-analysis/tests/unit_tests/test_event_loop.py
+  s_e8f895b9b9d684::t_a4211e93a202a4 1-82
+packages/langchain-data-analysis/langchain_daytona_data_analysis/tools.py
+  s_e8f895b9b9d684::t_ac04f5d8c35778 337-338,406
+  s_e8f895b9b9d684::t_929959bdeed927 28
+  s_e8f895b9b9d684::t_27c888e4addc65 339-345
+  s_e8f895b9b9d684::t_b7d3efb285bd96 403-405
+  s_e8f895b9b9d684::t_eaed3361cc616f 297-298,304-306
+  s_e8f895b9b9d684::t_82bd93b0157043 6-8,12-20,23,31-33,42-92,118-122,128-147,180,182-200,206,213,236,245,249-250,272-275,279-282,288,309,311-329,334,346-353,356-357,359,362-369,371,374-376,395,399-402,407-410,412-414,418,420-425,427,429-432,434,438-439,442,446,457,460,468,471
+  s_e8f895b9b9d684::t_c3d47052b2a603 21-22
+  s_e8f895b9b9d684::t_9cbfbde20dda98 285-287,289-292,295-296,299-303,307-308,310
+  s_e8f895b9b9d684::t_d5beaa60e1543f 9-11
+  s_e8f895b9b9d684::t_634d158a49bb7b 2-4
+  s_e8f895b9b9d684::t_285044bce4db73 29
+packages/langchain-data-analysis/tests/unit_tests/test_tool_output.py
+  s_e8f895b9b9d684::t_ee6279896333af 1-2,5-11,19-23,27-40,42-43,58-61,73-75,77-102,106,112-126,128,137,140
+  s_e8f895b9b9d684::t_7cd2190cdcbe59 144,146,156-170,172,175-176,178-211
+packages/langchain-data-analysis/tests/unit_tests/test_sandbox.py
+  s_e8f895b9b9d684::t_8a107b6e67d818 1-201
+  s_e8f895b9b9d684::t_856f8270eda03f 202-253
+packages/langchain-data-analysis/langchain_daytona_data_analysis/__init__.py
+  s_e8f895b9b9d684::t_c615312fc80a17 3,14
+packages/langchain-data-analysis/pyproject.toml
+  s_e8f895b9b9d684::t_03af55864dae8e 24
+packages/langchain-data-analysis/tests/integration_tests/test_tools.py
+  s_e8f895b9b9d684::t_f99cc0a1df23f8 189-203
+  s_e8f895b9b9d684::t_b3bf88e691b44a 1
+  s_e8f895b9b9d684::t_8a6f7d93dafce5 2,5,9-10,20-21,24-31,38-40,42-44,64,77-94,117,119-120,122,124-131,156-162,165,172-179,183-188,212-216
+packages/langchain-data-analysis/tests/unit_tests/test_tools.py
+  s_e8f895b9b9d684::t_90e66a0e5c8d6b 4-5,22-23
+packages/langchain-data-analysis/docs/tools.ipynb
+  s_e8f895b9b9d684::t_5b2e06207311ba 123,128-129
+packages/langchain-data-analysis/README.md
+  s_e8f895b9b9d684::t_3243e57b722a3e 11,13,40,45-46,50-53,59-88,91-107,131,152-153,160,165-166,172,186,205,212,215-216,221-222,224,229,232,238,259-268,272-284
+packages/langchain-data-analysis/tests/unit_tests/test_sdk_contract.py
+  s_e8f895b9b9d684::t_0be48a45dea9bf 70-71
+  s_e8f895b9b9d684::t_b56d7cf1462c08 1-55
+  s_e8f895b9b9d684::t_1111c5c01b0853 56-69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "71c7df7293e918cd29d898a9ebec6331d6821f89",
+  "prompts": {},
+  "sessions": {
+    "s_e8f895b9b9d684": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d8044000effeiGjf8g05Mq8DNI",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
