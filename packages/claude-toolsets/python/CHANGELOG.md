@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.2](https://github.com/daytona/integrations/compare/daytona-claude-toolsets-v1.0.1...daytona-claude-toolsets-v1.0.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **claude-toolsets-python:** connect CDP only to the signed preview origin ([#172](https://github.com/daytona/integrations/issues/172)) ([d122f09](https://github.com/daytona/integrations/commit/d122f0939d2f6ff8b844bdab2424cdaddd68b14b))
+
 ## [1.0.1](https://github.com/daytona/integrations/compare/daytona-claude-toolsets-v1.0.0...daytona-claude-toolsets-v1.0.1) (2026-11-30)
 
 
