@@ -50,6 +50,7 @@ import {
   type WebSocketRoute,
 } from "playwright-core";
 
+import { CdpRefusedError, CdpRelay, debuggerPath, readVersion, signedOrigin } from "./cdp.js";
 import { createChromiumPaths, launch, shellQuote, type ChromiumPaths } from "./chromium.js";
 import { DaytonaFilePolicy, isUnder } from "./files.js";
 import { PLAYWRIGHT, parseChord, playwrightChord, splitSequence } from "./keys.js";
@@ -116,7 +117,7 @@ class BrowserConnectionError extends Error { readonly name = "BrowserConnectionE
  * the private fields they are today.
  *
  * What IS separable is already separated, into single-purpose modules this class only
- * consumes: `chromium.ts` (launch + paths), `sandbox.ts` (lease lifecycle), `files.ts`
+ * consumes: `chromium.ts` (launch + paths), `cdp.ts` (where the CDP connection may go), `sandbox.ts` (lease lifecycle), `files.ts`
  * (upload policy), `keys.ts` (chord parsing), `pageJs.ts` (injected toolkit),
  * `tabs.ts` (tab record), `png.ts` (image scaling), `text.ts` (result vocabulary).
  * What remains is the irreducible adapter between that SDK contract and those modules.
@@ -130,6 +131,7 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
   private browser: Browser | undefined;
   private context: BrowserContext | undefined;
   private browserCdp: CDPSession | undefined;
+  private relay: CdpRelay | undefined;
   private signed: { readonly port: number; readonly token: string } | undefined;
   private readonly tabs = new Map<string, Tab>();
   private readonly byPage = new Map<Page, string>();
@@ -234,6 +236,7 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
       // no-excuse-ok: catch — best-effort teardown of a dead CDP connection.
       try { await browser.close(); } catch (error: unknown) { debug(`browser close step failed: ${errorName(error)}`); }
     }
+    this.relay?.close(); this.relay = undefined;
     if (lease === undefined) return;
     if (signed !== undefined) {
       // no-excuse-ok: catch — expiring an already-expired credential is best effort.
@@ -262,23 +265,26 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
     await this.connect(port);
   }
 
+  /**
+   * The CDP connection goes to the scheme, host and port of the signed preview URL and nowhere else.
+   * The sandbox answers `/json/version`, so its answer contributes a validated path and nothing
+   * more, the version request follows no redirect, and Playwright is pointed at a loopback relay
+   * that refuses a redirect on the upgrade (see `cdp.ts`) rather than at the sandbox itself.
+   */
   private async connect(port: number): Promise<void> {
     const { url, token } = await this.sandbox.getSignedPreviewUrl(port, 120);
     this.signed = { port, token };
     let browser: Browser;
     try {
       const base = trimTrailingSlashes(url);
-      const response = await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(30_000) });
-      if (!response.ok) throw new BrowserConnectionError("version endpoint failed");
-      const version: unknown = await response.json();
-      if (typeof version !== "object" || version === null || !("webSocketDebuggerUrl" in version) || typeof version.webSocketDebuggerUrl !== "string") {
-        throw new BrowserConnectionError("version endpoint returned invalid data");
-      }
-      const signedHost = new URL(base).host;
-      const path = new URL(version.webSocketDebuggerUrl).pathname;
-      browser = await playwrightChromium.connectOverCDP(`wss://${signedHost}${path}`, { timeout: 30_000 });
-    } catch {
-      throw new BrowserConnectionError("could not connect to Chromium in the sandbox over CDP");
+      const origin = signedOrigin(base);
+      const path = debuggerPath(await readVersion(base, 30_000));
+      this.relay = await CdpRelay.open(origin, path, 30_000);
+      browser = await playwrightChromium.connectOverCDP(this.relay.endpoint, { timeout: 30_000 });
+    } catch (error: unknown) {
+      // The signed URL is a credential: only the driver's own refusal reasons, which carry none, are kept.
+      const reason = error instanceof CdpRefusedError ? error.message : this.relay?.refused;
+      throw new BrowserConnectionError(`could not connect to Chromium in the sandbox over CDP${reason === undefined ? "" : `: ${reason}`}`);
     }
     this.browser = browser;
     browser.on("disconnected", () => { this.disconnected = true; });

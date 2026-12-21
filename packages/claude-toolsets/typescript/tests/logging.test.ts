@@ -140,7 +140,7 @@ const warnings = (): readonly string[] => warnSpy.mock.calls.map(([line]) => Str
 beforeEach(() => {
   mocks.connectOverCDP.mockReset(); mocks.launch.mockClear();
   mocks.routes.length = 0; mocks.sockets.length = 0;
-  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: "ws://127.0.0.1/devtools/browser/id" }) })));
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ webSocketDebuggerUrl: "ws://127.0.0.1/devtools/browser/id" })));
   debugSpy = silence("debug");
   warnSpy = silence("warn");
 });
