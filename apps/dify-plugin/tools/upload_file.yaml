@@ -53,11 +53,11 @@ parameters:
       ja_JP: Remote Path
       pt_BR: Remote Path
     human_description:
-      en_US: 'Absolute destination path inside the sandbox (e.g. /tmp/data.csv or /home/daytona/file.txt).'
-      zh_Hans: 'Absolute destination path inside the sandbox (e.g. /tmp/data.csv or /home/daytona/file.txt).'
-      ja_JP: 'Absolute destination path inside the sandbox (e.g. /tmp/data.csv or /home/daytona/file.txt).'
-      pt_BR: 'Absolute destination path inside the sandbox (e.g. /tmp/data.csv or /home/daytona/file.txt).'
-    llm_description: 'Absolute destination path inside the sandbox where the file will be written (e.g. "/tmp/data.csv", "/home/daytona/script.py").'
+      en_US: 'Destination path inside the sandbox (e.g. /tmp/data.csv or /root/file.txt). A relative path resolves against the home directory of the sandbox user.'
+      zh_Hans: 'Destination path inside the sandbox (e.g. /tmp/data.csv or /root/file.txt). A relative path resolves against the home directory of the sandbox user.'
+      ja_JP: 'Destination path inside the sandbox (e.g. /tmp/data.csv or /root/file.txt). A relative path resolves against the home directory of the sandbox user.'
+      pt_BR: 'Destination path inside the sandbox (e.g. /tmp/data.csv or /root/file.txt). A relative path resolves against the home directory of the sandbox user.'
+    llm_description: 'Absolute destination path inside the sandbox where the file will be written (e.g. "/tmp/data.csv", "/root/script.py"). A relative path is resolved against the home directory of the sandbox user (/root on the default image).'
     form: llm
 extra:
   python:

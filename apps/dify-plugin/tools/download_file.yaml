@@ -38,11 +38,11 @@ parameters:
       ja_JP: Remote Path
       pt_BR: Remote Path
     human_description:
-      en_US: 'Absolute path of the file inside the sandbox (e.g. /home/daytona/output.csv).'
-      zh_Hans: 'Absolute path of the file inside the sandbox (e.g. /home/daytona/output.csv).'
-      ja_JP: 'Absolute path of the file inside the sandbox (e.g. /home/daytona/output.csv).'
-      pt_BR: 'Absolute path of the file inside the sandbox (e.g. /home/daytona/output.csv).'
-    llm_description: 'Absolute path of the file inside the sandbox to download (e.g. "/home/daytona/output.csv", "/tmp/result.png").'
+      en_US: 'Path of the file inside the sandbox (e.g. /root/output.csv). A relative path resolves against the home directory of the sandbox user.'
+      zh_Hans: 'Path of the file inside the sandbox (e.g. /root/output.csv). A relative path resolves against the home directory of the sandbox user.'
+      ja_JP: 'Path of the file inside the sandbox (e.g. /root/output.csv). A relative path resolves against the home directory of the sandbox user.'
+      pt_BR: 'Path of the file inside the sandbox (e.g. /root/output.csv). A relative path resolves against the home directory of the sandbox user.'
+    llm_description: 'Absolute path of the file inside the sandbox to download (e.g. "/root/output.csv", "/tmp/result.png"). A relative path is resolved against the home directory of the sandbox user (/root on the default image).'
     form: llm
 extra:
   python:

@@ -5,15 +5,22 @@ from typing import Any
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from _client import build_client, get_sandbox, to_int
+from _client import (
+    create_sandbox,
+    delete_quietly,
+    get_sandbox,
+    lifecycle_policy,
+    resolve_path,
+    run,
+    to_int,
+)
 
 
 class RunCommandTool(Tool):
     def _invoke(self, tool_parameters: dict[str, Any]) -> Generator[ToolInvokeMessage]:
-        daytona = build_client(self.runtime.credentials)
+        credentials = self.runtime.credentials
 
         sandbox_id = tool_parameters.get("sandbox_id", "")
-        ephemeral = not sandbox_id
 
         command = tool_parameters.get("command")
         if not command:
@@ -26,26 +33,47 @@ class RunCommandTool(Tool):
         if timeout is not None and timeout < 0:
             raise ValueError("timeout must be greater than or equal to 0 (0 means no timeout)")
 
-        if sandbox_id:
-            sandbox = get_sandbox(daytona, sandbox_id)
-        else:
-            sandbox = daytona.v0.create()
+        async def run_command(daytona: Any) -> tuple[str, Any]:
+            if sandbox_id:
+                sandbox = await get_sandbox(daytona, sandbox_id)
+            else:
+                sandbox = await create_sandbox(
+                    daytona,
+                    credentials,
+                    lifecycle_policy=lifecycle_policy(persistent=False),
+                )
+            try:
+                if cwd:
+                    workdir = await resolve_path(sandbox, cwd)
+                else:
+                    workdir = None
+                # The sandbox kills the command when execution_timeout runs out.
+                result = await sandbox.exec(
+                    command, cwd=workdir, env=env_vars, execution_timeout=timeout or None
+                )
+                return sandbox.id, result
+            finally:
+                if not sandbox_id:
+                    await delete_quietly(sandbox)
 
-        try:
-            response = sandbox.process.exec(command, cwd=cwd, env=env_vars, timeout=timeout)
+        used_sandbox_id, response = run(credentials, run_command)
 
-            yield self.create_text_message(response.result or "(no output)")
-            yield self.create_json_message({
-                "exit_code": response.exit_code,
-                "output": response.result or "",
-                "sandbox_id": sandbox.id,
-            })
-        finally:
-            if ephemeral:
-                try:
-                    sandbox.delete()
-                except Exception:
-                    pass
+        exit_code = response.exit_code
+        output = response.output or ""
+        if response.reason == "timed_out":
+            output += f"\n[command timed out after {timeout} seconds]"
+        if exit_code is None:
+            # Killed by a signal or by the timeout, or the sandbox lost the process.
+            exit_code = -1
+
+        yield self.create_text_message(output or "(no output)")
+        yield self.create_json_message({
+            "exit_code": exit_code,
+            "output": output,
+            "stdout": response.stdout,
+            "stderr": response.stderr,
+            "sandbox_id": used_sandbox_id,
+        })
 
     @staticmethod
     def _parse_env_vars(raw: Any) -> dict[str, str] | None:

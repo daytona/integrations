@@ -8,11 +8,11 @@ identity:
     pt_BR: Gerir Sandbox
 description:
   human:
-    en_US: Start, stop, or archive a Daytona sandbox to manage its lifecycle and costs.
-    zh_Hans: Start, stop, or archive a Daytona sandbox to manage its lifecycle and costs.
-    ja_JP: Start, stop, or archive a Daytona sandbox to manage its lifecycle and costs.
-    pt_BR: Inicia, para ou arquiva um sandbox Daytona para gerir o seu ciclo de vida e custos.
-  llm: "Manage the lifecycle of an existing Daytona sandbox. Actions: 'start' (resume a stopped or archived sandbox), 'stop' (pause a running sandbox to reduce costs — filesystem is preserved), 'archive' (compress for long-term storage at minimal cost — slower to resume). Use 'stop' for temporary pauses and 'archive' for longer-term storage."
+    en_US: Start, stop, pause, or resume a Daytona sandbox to manage its lifecycle and costs.
+    zh_Hans: Start, stop, pause, or resume a Daytona sandbox to manage its lifecycle and costs.
+    ja_JP: Start, stop, pause, or resume a Daytona sandbox to manage its lifecycle and costs.
+    pt_BR: Inicia, para, pausa ou retoma um sandbox Daytona para gerir o seu ciclo de vida e custos.
+  llm: "Manage the lifecycle of an existing persistent Daytona sandbox (one made by create_sandbox). Actions: 'start' (start a stopped or paused sandbox; running processes and memory are not restored), 'stop' (stop a running sandbox to reduce costs — the filesystem is preserved, processes end), 'pause' (suspend a running sandbox, keeping its memory and running processes), 'resume' (continue a paused sandbox where it left off). Tools that work inside an existing sandbox (given its sandbox_id) need it to be running."
 parameters:
   - name: sandbox_id
     type: string
@@ -27,7 +27,7 @@ parameters:
       zh_Hans: The ID of the sandbox to manage.
       ja_JP: The ID of the sandbox to manage.
       pt_BR: O ID do sandbox a gerir.
-    llm_description: The ID of the Daytona sandbox to start, stop, or archive.
+    llm_description: The ID of the Daytona sandbox to start, stop, pause, or resume.
     form: llm
   - name: action
     type: select
@@ -38,11 +38,11 @@ parameters:
       ja_JP: Action
       pt_BR: Ação
     human_description:
-      en_US: 'The lifecycle action to perform: start (resume), stop (pause), or archive (compress).'
-      zh_Hans: 'The lifecycle action to perform: start (resume), stop (pause), or archive (compress).'
-      ja_JP: 'The lifecycle action to perform: start (resume), stop (pause), or archive (compress).'
-      pt_BR: 'A ação de ciclo de vida a executar: start (retomar), stop (pausar), ou archive (comprimir).'
-    llm_description: 'Lifecycle action: start (resume a stopped/archived sandbox), stop (pause to reduce costs), or archive (compress for long-term storage).'
+      en_US: 'The lifecycle action to perform: start, stop (keeps the disk), pause (keeps memory and processes), or resume (continues a paused sandbox).'
+      zh_Hans: 'The lifecycle action to perform: start, stop (keeps the disk), pause (keeps memory and processes), or resume (continues a paused sandbox).'
+      ja_JP: 'The lifecycle action to perform: start, stop (keeps the disk), pause (keeps memory and processes), or resume (continues a paused sandbox).'
+      pt_BR: 'A ação de ciclo de vida a executar: start (iniciar), stop (parar, mantém o disco), pause (pausar, mantém a memória e os processos) ou resume (retomar um sandbox pausado).'
+    llm_description: 'Lifecycle action: start (start a stopped or paused sandbox), stop (stop it to reduce costs, keeping its disk), pause (suspend it, keeping memory and processes), or resume (continue a paused sandbox).'
     form: llm
     options:
       - value: start
@@ -57,12 +57,18 @@ parameters:
           zh_Hans: Stop
           ja_JP: Stop
           pt_BR: Parar
-      - value: archive
+      - value: pause
         label:
-          en_US: Archive
-          zh_Hans: Archive
-          ja_JP: Archive
-          pt_BR: Arquivar
+          en_US: Pause
+          zh_Hans: Pause
+          ja_JP: Pause
+          pt_BR: Pausar
+      - value: resume
+        label:
+          en_US: Resume
+          zh_Hans: Resume
+          ja_JP: Resume
+          pt_BR: Retomar
 extra:
   python:
     source: tools/manage_sandbox.py

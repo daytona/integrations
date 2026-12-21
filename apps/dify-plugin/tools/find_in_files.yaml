@@ -38,11 +38,11 @@ parameters:
       ja_JP: Path
       pt_BR: Path
     human_description:
-      en_US: 'Absolute directory path inside the sandbox to search within (e.g. /home/daytona).'
-      zh_Hans: 'Absolute directory path inside the sandbox to search within (e.g. /home/daytona).'
-      ja_JP: 'Absolute directory path inside the sandbox to search within (e.g. /home/daytona).'
-      pt_BR: 'Absolute directory path inside the sandbox to search within (e.g. /home/daytona).'
-    llm_description: 'Absolute directory path inside the sandbox to search within (e.g. "/home/daytona", "/tmp", "/").'
+      en_US: 'Directory path inside the sandbox to search within (e.g. /root). A relative path resolves against the home directory of the sandbox user.'
+      zh_Hans: 'Directory path inside the sandbox to search within (e.g. /root). A relative path resolves against the home directory of the sandbox user.'
+      ja_JP: 'Directory path inside the sandbox to search within (e.g. /root). A relative path resolves against the home directory of the sandbox user.'
+      pt_BR: 'Directory path inside the sandbox to search within (e.g. /root). A relative path resolves against the home directory of the sandbox user.'
+    llm_description: 'Absolute directory path inside the sandbox to search within (e.g. "/root", "/tmp", "/"). A relative path is resolved against the home directory of the sandbox user (/root on the default image).'
     form: llm
   - name: pattern
     type: string
@@ -57,7 +57,7 @@ parameters:
       zh_Hans: 'Text pattern to search for inside file contents.'
       ja_JP: 'Text pattern to search for inside file contents.'
       pt_BR: 'Text pattern to search for inside file contents.'
-    llm_description: 'Text pattern to search for inside file contents (e.g. "def main", "ERROR", "TODO").'
+    llm_description: 'Literal text to search for inside file contents (e.g. "def main", "ERROR", "TODO"); not a regular expression.'
     form: llm
 extra:
   python:

@@ -8,11 +8,11 @@ identity:
     pt_BR: Get Preview URL
 description:
   human:
-    en_US: Get a public URL that previews a service (web app, API, dashboard) running on a port inside a Daytona sandbox.
-    zh_Hans: Get a public URL that previews a service (web app, API, dashboard) running on a port inside a Daytona sandbox.
-    ja_JP: Get a public URL that previews a service (web app, API, dashboard) running on a port inside a Daytona sandbox.
-    pt_BR: Get a public URL that previews a service (web app, API, dashboard) running on a port inside a Daytona sandbox.
-  llm: 'Get the HTTPS URL that exposes a port from inside a Daytona sandbox. Use this after you start a web server (Flask, Streamlit, Next.js, etc.) so the user can open the running app in their browser. The URL has no expiry and lives as long as the sandbox runs. For private sandboxes, the returned token must be sent in the x-daytona-preview-token header; for public sandboxes the URL works on its own.'
+    en_US: Get a URL that previews a service (web app, API, dashboard) running on a port inside a Daytona sandbox.
+    zh_Hans: Get a URL that previews a service (web app, API, dashboard) running on a port inside a Daytona sandbox.
+    ja_JP: Get a URL that previews a service (web app, API, dashboard) running on a port inside a Daytona sandbox.
+    pt_BR: Get a URL that previews a service (web app, API, dashboard) running on a port inside a Daytona sandbox.
+  llm: 'Get the HTTPS URL that exposes a port from inside a Daytona sandbox. Use this after you start a web server (Flask, Streamlit, Next.js, etc.) so the user can open the running app in their browser. The URL lives as long as the sandbox; the port is private: a user opens it in a browser after signing in to Daytona, and a program sends the returned token in the X-Daytona-Preview-Token header (the token expires at token_expires_at; call this tool again for a new one). A port made public in Daytona needs no token (token is empty).'
 parameters:
   - name: sandbox_id
     type: string

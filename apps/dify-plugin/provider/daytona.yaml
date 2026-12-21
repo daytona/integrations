@@ -12,6 +12,8 @@ identity:
     ja_JP: Secure sandbox infrastructure for AI agents. Create and manage isolated sandboxes — run code and commands, manage files, clone Git repositories, run background services, and expose preview URLs — via Daytona.
     pt_BR: Secure sandbox infrastructure for AI agents. Create and manage isolated sandboxes — run code and commands, manage files, clone Git repositories, run background services, and expose preview URLs — via Daytona.
   icon: icon.png
+  tags:
+    - utilities
 credentials_for_provider:
   api_key:
     description:
@@ -32,6 +34,29 @@ credentials_for_provider:
     required: true
     type: secret-input
     url: https://app.daytona.io/dashboard/keys
+  default_image:
+    description:
+      en_US: Image for sandboxes the plugin creates without an image of their own
+      zh_Hans: Image for sandboxes the plugin creates without an image of their own
+      ja_JP: Image for sandboxes the plugin creates without an image of their own
+      pt_BR: Image for sandboxes the plugin creates without an image of their own
+    help:
+      en_US: Optional. The name or img_ ID of an image registered in your Daytona project, for example daytona-base (Daytona's minimal default image, which starts fastest). Leave empty to use the plugin's default image (Python 3.12 with pandas, numpy, scipy, matplotlib, seaborn, scikit-learn, git and curl), which Daytona builds once per project on first use.
+      zh_Hans: Optional. The name or img_ ID of an image registered in your Daytona project, for example daytona-base (Daytona's minimal default image, which starts fastest). Leave empty to use the plugin's default image (Python 3.12 with pandas, numpy, scipy, matplotlib, seaborn, scikit-learn, git and curl), which Daytona builds once per project on first use.
+      ja_JP: Optional. The name or img_ ID of an image registered in your Daytona project, for example daytona-base (Daytona's minimal default image, which starts fastest). Leave empty to use the plugin's default image (Python 3.12 with pandas, numpy, scipy, matplotlib, seaborn, scikit-learn, git and curl), which Daytona builds once per project on first use.
+      pt_BR: Optional. The name or img_ ID of an image registered in your Daytona project, for example daytona-base (Daytona's minimal default image, which starts fastest). Leave empty to use the plugin's default image (Python 3.12 with pandas, numpy, scipy, matplotlib, seaborn, scikit-learn, git and curl), which Daytona builds once per project on first use.
+    label:
+      en_US: Default Image
+      zh_Hans: Default Image
+      ja_JP: Default Image
+      pt_BR: Default Image
+    required: false
+    type: text-input
+    placeholder:
+      en_US: daytona-base
+      zh_Hans: daytona-base
+      ja_JP: daytona-base
+      pt_BR: daytona-base
 tools:
   - tools/create_sandbox.yaml
   - tools/run_code.yaml

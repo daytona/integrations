@@ -5,7 +5,7 @@ from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 from dify_plugin.file.file import File
 
-from _client import MAX_FILE_SIZE, build_client, get_sandbox
+from _client import MAX_FILE_SIZE, get_sandbox, resolve_path, run
 
 
 class UploadFileTool(Tool):
@@ -39,13 +39,18 @@ class UploadFileTool(Tool):
                 f"({MAX_FILE_SIZE} bytes)."
             )
 
-        daytona = build_client(self.runtime.credentials)
-        sandbox = get_sandbox(daytona, sandbox_id)
-        sandbox.fs.upload_file(blob, remote_path)
+        async def upload(daytona: Any) -> str:
+            sandbox = await get_sandbox(daytona, sandbox_id)
+            path = await resolve_path(sandbox, remote_path)
+            # Creates missing parent directories.
+            await sandbox.fs.write_bytes(path, blob)
+            return path
+
+        path = run(self.runtime.credentials, upload)
 
         yield self.create_json_message({
             "success": True,
             "sandbox_id": sandbox_id,
-            "remote_path": remote_path,
+            "remote_path": path,
             "size_bytes": len(blob),
         })
