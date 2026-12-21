@@ -1,0 +1,147 @@
+packages/adk-plugin/examples/patterns/with_app.py
+  s_450ac551abf6bb::t_a5ee6ae06e4214 27
+  s_450ac551abf6bb::t_1afad12a59e120 32
+packages/adk-plugin/tests/test_tools_offline.py
+  s_b73d634394fa6d::t_439125e3480bd6 418-449
+  s_450ac551abf6bb::t_2885870591b802 400-416,456,460-461,465-466
+  s_b73d634394fa6d::t_4060d746faa3e8 6
+  s_b73d634394fa6d::t_7af7359196997f 69-80
+  s_450ac551abf6bb::t_c4f62e608368cf 450-451,455,457-459,462-464
+  s_450ac551abf6bb::t_3fcbd3a0b9ee44 1-5,7-68,81-155,157-395,452-454
+  s_b73d634394fa6d::t_d21a51a7f3e408 396-399
+  s_450ac551abf6bb::t_418490cfffe7a6 156
+  s_d1e4730ecd5c58::t_550639b399d1b4 417
+packages/adk-plugin/examples/multi_language_execution.py
+  s_450ac551abf6bb::t_98ba3031b29531 22
+  s_450ac551abf6bb::t_95e38ef5d5a7d9 46
+packages/adk-plugin/pyproject.toml
+  s_450ac551abf6bb::t_34a87ca063846d 28
+packages/adk-plugin/daytona_adk/tools.py
+  s_b73d634394fa6d::t_a5bc47b0486766 500
+  s_450ac551abf6bb::t_063904945e61e4 510-511
+  s_450ac551abf6bb::t_1421dff2fee40e 512-517
+  s_b73d634394fa6d::t_8c41cfa4500a7f 133-149
+  s_450ac551abf6bb::t_80fd6f60615339 6,8-10,18-34,36-132,150,153,180-182,212,219-222,224,226-232,234-244,251,254,276-279,309-324,330,333,351-354,378-382,388,391,407-410,429-433,439,442,446-449,468-471,491-492,496-499,501-509
+  s_450ac551abf6bb::t_7be0eaaadf486c 225,233
+  s_b73d634394fa6d::t_7980b760c333cc 12
+packages/adk-plugin/examples/patterns/with_runner.py
+  s_450ac551abf6bb::t_1487a257939e1f 29
+  s_450ac551abf6bb::t_1901c7012e864f 44
+packages/adk-plugin/tests/test_plugin.py
+  s_b73d634394fa6d::t_e05be4573951d7 11-18
+  s_b73d634394fa6d::t_07f238c4f66aa1 539,547-550,552-560,565,570,572-573
+  s_b73d634394fa6d::t_46213f7778efa4 171-172
+  s_450ac551abf6bb::t_9fa84a4d957923 1,6-7,24,27-37,42,45-51,54-59,61-76,83-88,95-114,117-140,148-149,151-153,160,162-164,166,169,173-177,179,182-183,185-284,379-386,388-389,391-431,433-434,436,438-440,443-444,446-482,486,513,562-564,566,568-569
+  s_b73d634394fa6d::t_a243e3f0461638 540,546
+  s_b73d634394fa6d::t_cb03f8552aa94a 40-41
+  s_450ac551abf6bb::t_d1bcbcdd8c64ac 3-5,10,23,115-116,141-147,150,154-159,161,165,167-168,170,178
+  s_b73d634394fa6d::t_d4921dfa155058 80-82
+  s_b73d634394fa6d::t_9496638c341044 52-53
+  s_b73d634394fa6d::t_4556297cb1587d 534-538,541-544,574-576
+  s_bf22d3afa2a392::t_16d38a95920277 286-287,532-533
+  s_b73d634394fa6d::t_aad8c7b2304c24 44
+  s_450ac551abf6bb::t_0f155cf99e4faf 21,585-597,599,601-603,605-606
+  s_b73d634394fa6d::t_49a6df213e0f5d 77-79,89-94
+  s_450ac551abf6bb::t_c2d48af5d33d2a 180-181,184,387,390,432,435,437,441-442,445,567
+  s_450ac551abf6bb::t_1c5b9d343db279 285,510-512,514-524,526-531,545,551,561,571,577-584,598,600,604
+  s_450ac551abf6bb::t_fa87b822e6ebfd 483-485,487-509
+  s_b73d634394fa6d::t_c48314ab9dfd0a 60
+  s_b73d634394fa6d::t_4875073cd063d5 288-378
+  s_b73d634394fa6d::t_cc4e0a760f817d 38-39,43
+packages/adk-plugin/tests/test_sdk_contract.py
+  s_b73d634394fa6d::t_b1574b1b5b07c8 92
+  s_b73d634394fa6d::t_2f99afb132568b 22,24-26
+  s_b73d634394fa6d::t_d1369bf8dbdc1a 70
+  s_450ac551abf6bb::t_05c267c395ca52 9-19,34-35,38-39,41-46,67-69,71-79
+  s_b73d634394fa6d::t_a2865958cf33fe 54-65
+  s_450ac551abf6bb::t_3ff4cb20e54247 1-8,20-21,23,27-33,36-37,40,47-53,66,80-91,93-94
+packages/adk-plugin/README.md
+  s_a7059053b34d33::t_5c3a54bcf74c44 11,161,166-169,172,174-176,179,183,187-189,200-201,205-224,254-257,264-265,270
+  s_450ac551abf6bb::t_926279dd71955a 13
+  s_450ac551abf6bb::t_917ea31118bac2 46,73,107,132
+packages/adk-plugin/tests/test_tools.py
+  s_450ac551abf6bb::t_32cf0eb6bb7886 138,156,169,183,387,395,401,448,450-451
+  s_450ac551abf6bb::t_6ce4420deeea77 472,486,499
+  s_3d3f8835e74c1f::t_7425e78b22eb2b 1,3,5-6,30-34,36,40,46-58,73,86,102,118,129-137,139-155,157-168,170-182,184-185,191,203,216,229-245,254,267,280,296,308,326,342,361,371,379-386,388-394,396-400,402-404,410,423-424,426,430-432,434-447,449,452,460,510
+packages/adk-plugin/daytona_adk/plugin.py
+  s_b73d634394fa6d::t_e0bba8784c0f9b 148-149
+  s_450ac551abf6bb::t_23dd61f6838bf0 14
+  s_b73d634394fa6d::t_b0f020c4bd5d16 23-31
+  s_b73d634394fa6d::t_8d95fa614da6ba 213-215,217-260,262-272,275,280-286,288,290
+  s_450ac551abf6bb::t_34fd4cdf7e5241 9,47-48,125-134,413
+  s_36e99a6937405f::t_9b46127032838a 314
+  s_b73d634394fa6d::t_4eb5ab028f08df 299-301
+  s_450ac551abf6bb::t_753a174a11d0fd 50-62
+  s_b73d634394fa6d::t_bb1c05ab1ac34f 315-320
+  s_450ac551abf6bb::t_7da5459d8c6eeb 7-8,10,12-13,15,41-43,73-76,135-147,150-152,155,157-161,164-212,216,261,273-274,276-279,287,289,291-298,302-313,321-328,385-399,401,405-406,409-412,414
+  s_450ac551abf6bb::t_5b4d1bc8ce59a9 44,49,78
+  s_b73d634394fa6d::t_30b54f976763f4 415
+  s_450ac551abf6bb::t_db2faebcf38c03 77
+  s_450ac551abf6bb::t_cc0a8b68e31aca 86-93,105,108-113,117-124
+  s_b73d634394fa6d::t_41d53df0239106 404
+  s_b73d634394fa6d::t_7d244e9d264027 114-116
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e25f5ab4abb5a8e8948928088d8aad49da46ccca",
+  "prompts": {},
+  "sessions": {
+    "s_36e99a6937405f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d66aadef9ffeZAY9W8DSGMtEoj",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    },
+    "s_3d3f8835e74c1f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d80430bfcffeojHHFWy0YWYH0h",
+        "model": "unknown"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    },
+    "s_450ac551abf6bb": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d8044353effeZ0VPcyJKDVx2bf",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    },
+    "s_a7059053b34d33": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d8042c579ffeAuZbnJpE44bAoV",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    },
+    "s_b73d634394fa6d": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d66aaf895ffe8brKSEfNUnSwoA",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    },
+    "s_bf22d3afa2a392": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d66afa87dffe0xI5owv4k9iixu",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    },
+    "s_d1e4730ecd5c58": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d66aaebe1ffe1ZSoH7nJB2dHw7",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
