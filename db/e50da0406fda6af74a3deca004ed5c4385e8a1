@@ -1,0 +1,21 @@
+packages/claude-toolsets/typescript/tests/cdp.test.ts
+  s_822f4302d1f97b::t_628a36a6075c07 13,162-175,205
+packages/claude-toolsets/typescript/src/cdp.ts
+  s_822f4302d1f97b::t_628a36a6075c07 71,74-82,163,169-170,172,240
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "dbe50da0406fda6af74a3deca004ed5c4385e8a1",
+  "prompts": {},
+  "sessions": {
+    "s_822f4302d1f97b": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d6820b72cffempSLarwH1DAAOD",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
