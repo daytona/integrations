@@ -12,11 +12,11 @@ tab map, the per-tab CDP sessions and isolated worlds, and the state changes que
 report — that the Playwright event handlers write to while a member is waiting on the network.
 Splitting the class across collaborators would mean threading that state between them for no
 isolation gained. What does not need it lives next door, each testable on its own: starting
-Chromium in the sandbox in `_chromium.py`, the sandbox lease in `_sandbox.py`, the file policy in
-`_files.py`, one tab's console and network records in `_tabs.py`, the URL, ranking and
-value-formatting vocabulary in `_text.py`, the key tables in `_keys.py`, the in-page JavaScript in
-`_page_js.py`. Read what is left by its section banners: setup, events, helpers, then the members
-in the toolset's own groups.
+Chromium in the sandbox in `_chromium.py`, where the CDP connection may go in `_cdp.py`, the
+sandbox lease in `_sandbox.py`, the file policy in `_files.py`, one tab's console and network
+records in `_tabs.py`, the URL, ranking and value-formatting vocabulary in `_text.py`, the key
+tables in `_keys.py`, the in-page JavaScript in `_page_js.py`. Read what is left by its section
+banners: setup, events, helpers, then the members in the toolset's own groups.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ import secrets
 import shlex
 import time
 from typing import Any, Literal, Optional, Union
-from urllib.parse import urlsplit
 
 import httpx
 from anthropic.tools import ToolError, ToolsetConfigError
@@ -87,7 +86,7 @@ from daytona import Daytona
 from daytona.v0 import Sandbox
 from typing_extensions import override
 
-from . import _chromium, _page_js
+from . import _cdp, _chromium, _page_js
 from ._files import DaytonaFilePolicy as DaytonaFilePolicy, is_under
 from ._keys import parse_chord, playwright_chord, split_sequence, PLAYWRIGHT
 from ._sandbox import CreateParams, OnClose, SandboxLease
@@ -251,6 +250,7 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         self._context: Optional[BrowserContext] = None
         self._browser_cdp: Optional[CDPSession] = None
         self._signed: Optional[tuple[int, str]] = None
+        self._relay: Optional[_cdp.CdpRelay] = None
         self._tabs: dict[str, Tab] = {}
         self._by_page: dict[Page, str] = {}
         self._recent: list[str] = []
@@ -311,6 +311,9 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
                     step()
                 except Exception as exc:  # the connection may be gone already
                     log.debug("browser close step failed: %s", type(exc).__name__)
+        relay, self._relay = self._relay, None
+        if relay is not None:
+            relay.close()
         lease, self._lease = self._lease, None
         if lease is None:
             return
@@ -354,20 +357,45 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
 
     def _connect(self, port: int) -> None:
         """Connect Playwright over a signed preview URL for the debugging port, then open the first
-        tab in a fresh browser context."""
+        tab in a fresh browser context.
+
+        The CDP connection goes to the scheme, host and port of the signed URL and nowhere else.
+        The sandbox answers `/json/version`, so its answer contributes a validated path and nothing
+        more, the version request follows no redirect, and Playwright is pointed at a loopback
+        relay that refuses a redirect on the upgrade (see `_cdp.py`) rather than at the sandbox."""
         signed = self.sandbox.create_signed_preview_url(port, expires_in_seconds=120)
         self._signed = (port, signed.token)
         try:
             base = signed.url.rstrip("/")
-            version = httpx.get(f"{base}/json/version", timeout=30).raise_for_status().json()
-            path = urlsplit(str(version["webSocketDebuggerUrl"])).path
+            origin = _cdp.signed_origin(base)
+            tls = httpx.create_ssl_context()
+            response = httpx.get(
+                f"{base}/json/version", timeout=30, follow_redirects=False, verify=tls
+            )
+            if response.status_code != 200:
+                raise _cdp.CdpRefused(
+                    f"Chromium's version endpoint answered HTTP {response.status_code}"
+                )
+            version = response.json()
+            path = _cdp.debugger_path(
+                version.get("webSocketDebuggerUrl") if isinstance(version, dict) else None
+            )
+            self._relay = _cdp.CdpRelay(origin, path, ssl_context=tls, timeout=30)
             self._playwright = sync_playwright().start()
             browser = self._playwright.chromium.connect_over_cdp(
-                "wss://" + urlsplit(base).netloc + path, timeout=30000
+                self._relay.endpoint, timeout=30000
             )
-        except Exception:
-            # The signed URL is a credential: its text stays out of the error and the traceback.
-            raise RuntimeError("could not connect to Chromium in the sandbox over CDP") from None
+        except Exception as exc:
+            # The signed URL is a credential: only the driver's own refusal reasons, which carry
+            # none, reach the error, and the traceback is dropped.
+            if isinstance(exc, _cdp.CdpRefused):
+                reason: Optional[str] = str(exc)
+            else:
+                reason = self._relay.refused if self._relay is not None else None
+            suffix = f": {reason}" if reason else ""
+            raise RuntimeError(
+                f"could not connect to Chromium in the sandbox over CDP{suffix}"
+            ) from None
         self._browser = browser
         browser.on("disconnected", lambda _browser: self._on_disconnected())
         width, height = self._viewport
