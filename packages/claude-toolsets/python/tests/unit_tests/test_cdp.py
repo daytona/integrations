@@ -202,7 +202,10 @@ def handshake(endpoint: str) -> bytes:
             "Sec-WebSocket-Version: 13\r\n\r\n".encode()
         )
         received = b""
-        while not received.endswith(b"hello") and not received.endswith(b"\r\n\r\n"):
+        # The head and the first frame may arrive in one read or in two; after a 101, wait for both.
+        while b"\r\n\r\n" not in received or (
+            received.startswith(b"HTTP/1.1 101 ") and not received.endswith(b"hello")
+        ):
             chunk = conn.recv(4096)
             if not chunk:
                 break
