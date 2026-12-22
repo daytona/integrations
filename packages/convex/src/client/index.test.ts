@@ -72,6 +72,30 @@ describe("Daytona client configuration", () => {
   });
 });
 
+describe("v2 lifecycle and port helpers", () => {
+  test("pauseSandbox and exposePort forward the config and their arguments", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const ctx: RunActionCtx = {
+      ...nullCtx,
+      runAction: async (_ref, args) => {
+        sent.push(args as Record<string, unknown>);
+        return null;
+      },
+    };
+    const daytona = new Daytona(components.daytona, {
+      apiKey: "opt-key",
+      apiUrl: "https://daytona.example",
+    });
+    await daytona.pauseSandbox(ctx, { sandboxId: "sbx-1" });
+    await daytona.exposePort(ctx, { sandboxId: "sbx-1", port: 8080, public: true });
+    const config = { apiKey: "opt-key", apiUrl: "https://daytona.example" };
+    expect(sent).toEqual([
+      { config, sandboxId: "sbx-1" },
+      { config, sandboxId: "sbx-1", port: 8080, public: true },
+    ]);
+  });
+});
+
 describe("writeFileBytes content normalization", () => {
   const capture = () => {
     let sent: { content?: ArrayBuffer } | undefined;

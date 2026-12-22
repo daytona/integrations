@@ -10,16 +10,19 @@ export const sandboxFields = {
   /** Daytona sandbox ID (external — not a Convex document ID). */
   sandboxId: v.string(),
   name: v.optional(v.string()),
-  /** Last observed Daytona sandbox state (e.g. "started", "stopped"). */
-  state: v.string(),
   /**
-   * Snapshot the sandbox was created from. Absent for an image-built sandbox.
-   * The API returns JSON null in that case; rows store a missing field, not
-   * null (see `upsertSandbox`).
+   * Last observed sandbox state, in the Daytona SDKs' names: "started",
+   * "stopped", "paused", "destroyed", "error", … (decoded from `status`).
    */
-  snapshot: v.optional(v.string()),
-  target: v.optional(v.string()),
-  public: v.optional(v.boolean()),
+  state: v.string(),
+  /** Last observed Daytona v2 wire status ("running", "deleted", "failed", …). */
+  status: v.optional(v.string()),
+  /** Image the sandbox was created from: its name, or its `img_…` ID if unnamed. */
+  image: v.optional(v.string()),
+  /** Region the sandbox runs in (e.g. "us-east-iad-2"). */
+  region: v.optional(v.string()),
+  /** Whether the sandbox keeps its disk across stop/start (and memory across pause/resume). */
+  persistent: v.optional(v.boolean()),
   /**
    * Absent when the sandbox has no labels. The API column is nullable, and a
    * refresh that sees JSON null removes a map stored earlier.
@@ -32,17 +35,24 @@ export const sandboxFields = {
   userKey: v.optional(v.string()),
   lastError: v.optional(v.string()),
   /**
-   * Ordering watermark (ms) for `state`: the time of the newest state
-   * observation, from either source — Daytona's event `updatedAt` when a
-   * webhook is applied, or Convex's clock when the component observes state
-   * through the API (create/start/stop/refresh/remove). Webhook events at or
-   * older than it are discarded, so duplicate and out-of-order deliveries
-   * can't overwrite newer state. Not purely provider-sourced: comparisons
-   * across the two clocks are subject to clock skew.
+   * Ordering watermark (ms, with microsecond fractions) for `state`: the time
+   * of the newest state observation, from either source — Daytona's event
+   * `occurred_at` when a webhook is applied, or Convex's clock when the
+   * component observes state through the API (create/start/stop/refresh/
+   * remove). Webhook events older than it are discarded, so duplicate and
+   * out-of-order deliveries can't overwrite newer state. Not purely
+   * provider-sourced: comparisons across the two clocks are subject to clock
+   * skew.
    */
   remoteUpdatedAt: v.optional(v.number()),
   createdAt: v.number(),
   updatedAt: v.number(),
+  /** Written by 2.x (Daytona v0) only; kept so existing rows still validate. */
+  snapshot: v.optional(v.string()),
+  /** Written by 2.x (Daytona v0) only; kept so existing rows still validate. */
+  target: v.optional(v.string()),
+  /** Written by 2.x (Daytona v0) only; kept so existing rows still validate. */
+  public: v.optional(v.boolean()),
 };
 
 /** One row per command/code execution — history readable via reactive queries. */
@@ -61,8 +71,15 @@ export const executionFields = {
   exitCode: v.optional(v.number()),
   /** Combined output (truncated for storage — full output is the action's return value). */
   result: v.optional(v.string()),
-  /** Set for background executions: the toolbox session/command driving them. */
+  /** Set for background executions: the toolbox process running the command. */
+  processId: v.optional(v.string()),
+  /** Background executions: the log cursor the poller has read up to. */
+  logCursor: v.optional(v.string()),
+  /** Set while `cancelExecution` kills the command, so the poller leaves the row to it. */
+  cancelRequestedAt: v.optional(v.number()),
+  /** Written by 2.x (Daytona v0 toolbox sessions) only. */
   sessionId: v.optional(v.string()),
+  /** Written by 2.x (Daytona v0 toolbox sessions) only. */
   commandId: v.optional(v.string()),
   /** Function handle invoked when a background execution reaches a terminal state. */
   onComplete: v.optional(v.string()),

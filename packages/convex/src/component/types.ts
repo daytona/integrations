@@ -10,101 +10,178 @@ import { v, type Infer } from "convex/values";
  * down to the component in `convex.config.ts` instead (see `process.ts`).
  */
 export const configValidator = v.object({
-  /** Daytona API key (create one at https://app.daytona.io/dashboard/keys). */
+  /** Daytona API key (create one at https://app.daytona.com/dashboard/keys). */
   apiKey: v.string(),
-  /** API base URL. Defaults to Daytona Cloud (`https://app.daytona.io/api`). */
+  /** API base URL. Defaults to the Daytona v2 API (`https://api.daytona.com`). */
   apiUrl: v.optional(v.string()),
 });
 
 export type DaytonaConfig = Infer<typeof configValidator>;
 
-/** A Daytona volume to mount into a sandbox at creation (wire shape: `SandboxVolume`). */
+/** A Daytona volume to mount into a sandbox at creation (wire shape: `VolumeMount`). */
 export const volumeMountValidator = v.object({
-  /** Volume ID or name — Daytona resolves a name to its ID on create. */
-  volumeId: v.string(),
+  /** Volume name or `vol_…` ID. */
+  volume: v.string(),
   /** Absolute path inside the sandbox where the volume is mounted. */
   mountPath: v.string(),
-  /** Mount only this prefix within the volume. Omit to mount the entire volume. */
+  /** Mount only this subdirectory (disk) or key prefix (bucket) of the volume. */
   subpath: v.optional(v.string()),
+  /** Mount without write access. Supported only for bucket volumes. */
+  readOnly: v.optional(v.boolean()),
 });
 
 export type VolumeMount = Infer<typeof volumeMountValidator>;
 
-export const DEFAULT_API_URL = "https://app.daytona.io/api";
+export const DEFAULT_API_URL = "https://api.daytona.com";
 
-/** Mirrors the Daytona API SandboxState enum (wire values, api-client v0.214). */
+/**
+ * Resolve the API base URL. A blank value, and the Daytona v0 URL that 2.x
+ * used as its default (and that deployments may still have stored in
+ * `DAYTONA_API_URL`), mean "use the v2 default".
+ */
+export function resolveApiUrl(apiUrl: string | undefined): string {
+  const trimmed = apiUrl?.trim().replace(/\/+$/, "");
+  if (!trimmed) return DEFAULT_API_URL;
+  let host: string;
+  try {
+    host = new URL(trimmed).host;
+  } catch {
+    return trimmed;
+  }
+  return host === "app.daytona.io" ? DEFAULT_API_URL : trimmed;
+}
+
+/**
+ * Sandbox states as the component records them. These are the names the
+ * Daytona SDKs use (and close to the v0 names 2.x stored), decoded from the
+ * v2 wire `status` — see `decodeStatus`.
+ */
 export type SandboxState =
+  | "queued"
   | "creating"
-  | "restoring"
   | "starting"
   | "started"
   | "stopping"
   | "stopped"
   | "pausing"
   | "paused"
-  | "resuming"
-  | "archiving"
-  | "archived"
   | "destroying"
   | "destroyed"
-  | "resizing"
-  | "snapshotting"
-  | "forking"
-  | "pulling_snapshot"
-  | "building_snapshot"
-  | "pending_build"
-  | "build_failed"
   | "error"
   | "unknown";
 
-/**
- * `GET /sandbox/{id}` body. Daytona serializes unset nullable columns as JSON
- * `null` (not a missing field): `snapshot` is null for a sandbox built from an
- * image, and `labels` is a nullable column the same way. `name`, `target`, and
- * `public` are copied into the component table on the same path, so a null
- * there is typed too — Convex `v.optional` rejects null.
- */
+/** v2 wire status → state name (the SDKs' decoding table). */
+const STATUS_TO_STATE: Record<string, SandboxState> = {
+  queued: "queued",
+  pending: "creating",
+  assigned: "creating",
+  booting: "starting",
+  running: "started",
+  pausing: "pausing",
+  paused: "paused",
+  stopping: "stopping",
+  stopped: "stopped",
+  deleting: "destroying",
+  deleted: "destroyed",
+  failed: "error",
+  lost: "error",
+};
+
+export function decodeStatus(status: string | undefined | null): SandboxState {
+  return status && Object.prototype.hasOwnProperty.call(STATUS_TO_STATE, status)
+    ? STATUS_TO_STATE[status]
+    : "unknown";
+}
+
+/** States a sandbox can't leave: waits stop on them. */
+export const TERMINAL_STATES: ReadonlySet<SandboxState> = new Set([
+  "destroyed",
+  "error",
+]);
+
+/** `GET /sandboxes/{id}` body (the fields this component reads). */
 export interface ApiSandbox {
   id: string;
   name?: string | null;
-  state: SandboxState;
-  target?: string | null;
-  /** Null when the sandbox was built from an image rather than a snapshot. */
-  snapshot?: string | null;
-  /** Null when the sandbox has no labels. */
+  status: string;
+  error?: string | null;
+  region_id?: string | null;
+  persistent?: boolean | null;
   labels?: Record<string, string> | null;
-  public?: boolean | null;
-  toolboxProxyUrl?: string;
-  /** Nullable column; present as null when the sandbox has no error. */
-  errorReason?: string | null;
+  image?: { id: string; name?: string | null } | null;
+  toolbox_proxy_url?: string | null;
   [k: string]: unknown;
 }
 
+/** `POST /sandboxes` 202 body. */
+export interface ApiSandboxCreateOperation {
+  id: string;
+  name: string;
+  status: string;
+  toolbox_proxy_url: string;
+  image?: { id: string; name?: string | null } | null;
+  [k: string]: unknown;
+}
+
+export interface LifecyclePolicyRequest {
+  timeout_seconds?: number;
+  on_timeout?: "stop" | "pause" | "delete";
+  idle_expiry_seconds?: number;
+  on_idle_timeout?: "stop" | "pause" | "delete";
+}
+
+/** `POST /sandboxes` body (the fields this component sends). */
 export interface CreateSandboxRequest {
   name?: string;
-  snapshot?: string;
-  buildInfo?: { dockerfileContent: string };
+  image?: string;
+  region_id?: string;
   user?: string;
   env?: Record<string, string>;
   labels?: Record<string, string>;
-  public?: boolean;
-  target?: string;
   cpu?: number;
-  memory?: number;
-  disk?: number;
-  autoStopInterval?: number;
-  autoArchiveInterval?: number;
-  autoDeleteInterval?: number;
-  volumes?: VolumeMount[];
+  memory_mib?: number;
+  disk_mib?: number;
+  persistent: boolean;
+  lifecycle_policy: LifecyclePolicyRequest;
+  volumes?: Array<{
+    volume: string;
+    mount_path: string;
+    subpath?: string;
+    read_only?: boolean;
+  }>;
+  idempotency_key: string;
+  wait_seconds: number;
 }
 
-export interface ProcessExecutionResponse {
-  exitCode: number;
-  result: string;
-  artifacts?: {
-    stdout?: string;
-    charts?: Array<Record<string, unknown>>;
-  };
+/** One frame of a toolbox process log page. */
+export interface LogFrame {
+  channel: string;
+  data: string;
+  cursor?: string;
+}
+
+export interface LogPage {
+  frames: LogFrame[];
+  nextCursor: string;
+  eof: boolean;
+}
+
+/** Toolbox `ProcessDto` (the fields this component reads). */
+export interface ProcessRecord {
+  id: string;
+  state?: string;
+  exitCode?: number | null;
+  reason?: string | null;
+  signal?: string | null;
+  logs?: LogPage | null;
+  [k: string]: unknown;
+}
+
+/** Toolbox `ExitResult` from `GET /processes/{id}/wait`. */
+export interface ExitResult {
+  exitCode?: number | null;
+  reason?: string | null;
+  signal?: string | null;
 }
 
 export interface FileInfo {
@@ -112,18 +189,19 @@ export interface FileInfo {
   isDir: boolean;
   size?: number;
   modTime?: string;
-  mode?: string;
-  permissions?: string;
-  owner?: string;
-  group?: string;
   [k: string]: unknown;
 }
 
 export interface PreviewUrlResponse {
   url: string;
-  token?: string;
+  token: string;
+  expires_at?: string;
+}
+
+export interface SandboxPortResponse {
   port: number;
-  [k: string]: unknown;
+  public: boolean;
+  url: string;
 }
 
 /** Cap stored execution output so documents stay far below Convex's 1 MiB doc limit. */

@@ -5,7 +5,8 @@
 
 /**
  * Live end-to-end test: runs the example app on a real (anonymous local)
- * Convex deployment against real Daytona sandboxes. Exercises the component
+ * Convex deployment against real Daytona v2 sandboxes, calling every public
+ * function of the component through the example app. Exercises the component
  * inside Convex's actual runtime — which convex-test's edge-runtime simulation
  * cannot fully match (e.g. it caught a `URLSearchParams.size` incompatibility
  * that dropped query strings). Needs DAYTONA_API_KEY.
@@ -22,6 +23,8 @@ if (!apiKey) {
   console.error("DAYTONA_API_KEY is required for live tests");
   process.exit(1);
 }
+const purpose = process.env.LIVE_LABEL_PURPOSE || "convex-live-e2e";
+const runId = randomBytes(4).toString("hex");
 
 // Invoke the locally installed Convex CLI through the current Node binary —
 // no npx, no shell: works identically on every platform and never re-parses
@@ -43,6 +46,20 @@ const run = (fn, args = {}) => {
   return stdout.trim() ? JSON.parse(stdout) : null;
 };
 
+/** Run a function that is expected to throw; returns the error output. */
+const runFails = (fn, args = {}) => {
+  try {
+    execFileSync(process.execPath, [convexBin, "run", fn, JSON.stringify(args)], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 300_000,
+    });
+  } catch (error) {
+    return `${error.stdout ?? ""}${error.stderr ?? ""}`;
+  }
+  throw new Error(`${fn} was expected to fail`);
+};
+
 const assert = (condition, message) => {
   if (!condition) throw new Error(`Assertion failed: ${message}`);
   console.log(`✓ ${message}`);
@@ -50,11 +67,23 @@ const assert = (condition, message) => {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// The component mounts existing volumes but doesn't manage them, so the suite
-// creates and deletes its volume straight through the Daytona REST API.
-const daytonaApiUrl = (
-  process.env.DAYTONA_API_URL || "https://app.daytona.io/api"
-).replace(/\/+$/, "");
+/** Poll `check` every second until it returns a truthy value (or time out). */
+const eventually = async (check, seconds = 60) => {
+  for (let i = 0; i < seconds; i++) {
+    const value = check();
+    if (value) return value;
+    await sleep(1000);
+  }
+  return check();
+};
+
+// The suite also calls the Daytona API directly: for the shared volume it
+// mounts and to confirm cleanup.
+const configuredUrl = process.env.DAYTONA_API_URL?.trim().replace(/\/+$/, "");
+const daytonaApiUrl =
+  configuredUrl && new URL(configuredUrl).host !== "app.daytona.io"
+    ? configuredUrl
+    : "https://api.daytona.com";
 const daytonaApi = async (method, path, body) => {
   const response = await fetch(`${daytonaApiUrl}${path}`, {
     method,
@@ -74,20 +103,28 @@ const daytonaApi = async (method, path, body) => {
   return text ? JSON.parse(text) : null;
 };
 
-// Daytona refuses to delete a volume that is still provisioning (400) or still
-// mounted by a sandbox (409), and sandbox deletion finishes asynchronously, so
-// retry those for a while. Any other error surfaces immediately.
-const deleteVolume = async (volumeId) => {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await daytonaApi("DELETE", `/volumes/${volumeId}`);
-      return;
-    } catch (error) {
-      if (error.status === 404) return;
-      const transient = error.status === 400 || error.status === 409;
-      if (!transient || attempt >= 30) throw error;
-      await sleep(2000);
+/**
+ * A bucket volume shared by every run (each run mounts its own subpath).
+ * It is never deleted: Daytona can take hours to release a volume after its
+ * sandbox is deleted. Returns null where volumes aren't enabled.
+ */
+const sharedVolume = async () => {
+  const name = "convex-live-e2e";
+  try {
+    return await daytonaApi("GET", `/volumes/${name}`);
+  } catch (error) {
+    if (error.status !== 404) throw error;
+  }
+  try {
+    return await daytonaApi("POST", "/volumes", { name, type: "bucket" });
+  } catch (error) {
+    // Another run created it in the meantime.
+    if (error.status === 409) return await daytonaApi("GET", `/volumes/${name}`);
+    if (error.status === 403) {
+      console.log(`- volumes not enabled for this project, skipping mount checks (${error.message})`);
+      return null;
     }
+    throw error;
   }
 };
 
@@ -117,98 +154,100 @@ const devProcess = spawn(process.execPath, [convexBin, "dev"], {
 // the assertions finish; the exit handler then reaps it.
 devProcess.unref();
 process.on("exit", () => devProcess.kill());
-await new Promise((resolve) => setTimeout(resolve, 5000));
+await sleep(5000);
 console.log("✓ example app deployed to local Convex with the daytona component");
 
-let sandboxId;
-let volumeId;
+const sandboxIds = [];
 try {
-  let volume = await daytonaApi("POST", "/volumes", {
-    name: `convex-live-e2e-${randomBytes(4).toString("hex")}`,
-  });
-  volumeId = volume.id;
-  for (let i = 0; i < 60 && volume.state !== "ready" && volume.state !== "error"; i++) {
-    await sleep(2000);
-    volume = await daytonaApi("GET", `/volumes/${volumeId}`);
-  }
-  assert(
-    volume.state === "ready",
-    `volume ${volume.name} is ready to mount (state: ${volume.state})`,
-  );
-
-  const created = run("example:createSandbox", {
-    // Background commands don't reset the idle timer — never auto-stop a sandbox
-    // that hosts the long-running cancellation target.
-    autoStopInterval: 0,
-    volumes: [{ volumeId, mountPath: "/home/daytona/volume" }],
-  });
-  sandboxId = created.sandboxId;
+  const volume = await sharedVolume();
+  const mountPath = "/mnt/live";
+  // No volume on this one: Daytona can't pause a sandbox with a volume attached.
+  const created = run("example:createSandbox", { labels: { purpose, run: runId } });
+  const sandboxId = created.sandboxId;
+  sandboxIds.push(sandboxId);
   assert(created.state === "started", `createSandbox → started (${sandboxId})`);
+  const record = run("example:sandbox", { sandboxId });
+  assert(
+    record.persistent === true && record.image === "daytona-base" && Boolean(record.region),
+    `getSandbox: persistent, image ${record.image}, region ${record.region}`,
+  );
+  const page = run("example:sandboxesPage", { numItems: 10, cursor: null });
+  assert(page.page.some((s) => s.sandboxId === sandboxId), "listSandboxesPaginated includes it");
+  assert(
+    run("example:sandboxes", { state: "started" }).some((s) => s.sandboxId === sandboxId),
+    "listSandboxes({ state: 'started' }) includes it",
+  );
 
-  const mount = run("example:runCommand", {
+  const exec = run("example:runCommand", {
     sandboxId,
-    command: "grep -qs ' /home/daytona/volume ' /proc/mounts && echo mounted",
+    command: 'echo "live-e2e $GREETING"; pwd; echo warn >&2; id -un',
+    cwd: "/tmp",
+    envs: { GREETING: "hi" },
   });
   assert(
-    mount.exitCode === 0 && mount.result.includes("mounted"),
-    "createSandbox mounted the volume at /home/daytona/volume",
+    exec.exitCode === 0 &&
+      exec.stdout === "live-e2e hi\n/tmp\nroot\n" &&
+      exec.stderr === "warn\n" &&
+      exec.result.includes("warn"),
+    "run: exit code, cwd, env, separate stdout/stderr",
   );
-  const onVolume = run("example:writeAndReadFile", {
-    sandboxId,
-    path: "/home/daytona/volume/live-e2e.txt",
-    content: "convex-live-e2e-volume",
-  });
-  assert(onVolume === "convex-live-e2e-volume", "writeFile/readFile round-trip on the mounted volume");
-
-  const exec = run("example:runCommand", { sandboxId, command: "echo live-e2e" });
-  assert(exec.exitCode === 0 && exec.result.includes("live-e2e"), "runCommand round-trip");
+  const failing = run("example:runCommand", { sandboxId, command: "exit 3" });
+  assert(failing.exitCode === 3, "run reports a non-zero exit code");
 
   const py = run("example:runPython", { sandboxId, code: "print(6*7)" });
-  assert(py.result.trim() === "42", "runCode(python) returns 42");
+  assert(py.result.trim() === "42" && py.exitCode === 0, "runCode(python) prints 42");
+  const expr = run("example:runPython", { sandboxId, code: "40 + 2" });
+  assert(expr.outputs.some((o) => o["text/plain"] === "42"), "runCode returns the last expression as a MIME bundle");
+  const raised = run("example:runPython", { sandboxId, code: "raise ValueError('boom')" });
+  assert(
+    raised.exitCode === 1 && raised.error?.name === "ValueError" && raised.result.includes("ValueError"),
+    "runCode reports an exception",
+  );
+  const withEnv = run("example:runPython", {
+    sandboxId,
+    code: "import os; print(os.environ['LIVE_X'])",
+    envs: { LIVE_X: "isolated-env" },
+  });
+  assert(withEnv.result.trim() === "isolated-env", "runCode with envs runs in its own context");
 
   const content = run("example:writeAndReadFile", {
     sandboxId,
-    path: "/home/daytona/live-e2e.txt",
-    content: "convex-live-e2e",
+    path: "/root/live-e2e.txt",
+    content: "convex-live-e2e ✓",
   });
-  assert(content === "convex-live-e2e", "writeFile/readFile round-trip (upload-v2)");
-
+  assert(content === "convex-live-e2e ✓", "writeFile/readFile round-trip");
   const binary = run("example:binaryRoundTrip", { sandboxId });
+  assert(binary.roundTripOk, "writeFileBytes/readFileBytes round-trip all 256 byte values intact");
+  assert(binary.pngSignatureOk, "readFileBytes reads a sandbox-generated binary (PNG signature) intact");
+  const listing = run("example:listFiles", { sandboxId, path: "/root" });
+  assert(listing.some((f) => f.name === "live-e2e.txt" && !f.isDir), "listFiles lists the written file");
+  run("example:deleteFile", { sandboxId, path: "/root/live-e2e.txt" });
   assert(
-    binary.roundTripOk,
-    "writeFileBytes/readFileBytes round-trip all 256 byte values intact",
-  );
-  assert(
-    binary.pngSignatureOk,
-    "readFileBytes reads a sandbox-generated binary (PNG signature) intact",
+    !run("example:listFiles", { sandboxId, path: "/root" }).some((f) => f.name === "live-e2e.txt"),
+    "deleteFile removed it",
   );
 
   const bg = run("example:runBackgroundCommand", {
     sandboxId,
-    command: "sleep 5 && echo background-done",
+    command: 'for i in 1 2 3; do echo "tick $i $WHO"; sleep 1; done; echo background-done',
+    cwd: "/tmp",
+    envs: { WHO: "bg" },
     withCallback: true,
   });
   assert(typeof bg.executionId === "string", "runBackground returned immediately with executionId");
-  let bgRow;
-  for (let i = 0; i < 30; i++) {
-    const executions = run("example:executions", { sandboxId });
-    bgRow = executions.find((e) => e._id === bg.executionId);
-    if (bgRow && bgRow.status !== "running") break;
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-  }
+  const bgRow = await eventually(() => {
+    const row = run("example:execution", { executionId: bg.executionId });
+    return row && row.status !== "running" ? row : null;
+  });
   assert(
-    bgRow?.status === "completed" && bgRow.result.includes("background-done"),
-    `background execution completed via scheduler polling (exit ${bgRow?.exitCode})`,
+    bgRow?.status === "completed" &&
+      bgRow.exitCode === 0 &&
+      bgRow.result === "tick 1 bg\ntick 2 bg\ntick 3 bg\nbackground-done\n",
+    "background execution completed via scheduled long-polls, with its full output",
   );
-
-  let notification;
-  for (let i = 0; i < 10; i++) {
-    notification = run("example:notifications", {}).find(
-      (n) => n.executionId === bg.executionId,
-    );
-    if (notification) break;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
+  const notification = await eventually(() =>
+    run("example:notifications", {}).find((n) => n.executionId === bg.executionId),
+  );
   assert(
     notification?.status === "completed" && notification.exitCode === 0,
     "onComplete callback wrote a notification into the app's table",
@@ -219,114 +258,159 @@ try {
     command: "sleep 600",
     withCallback: true,
   });
-  run("example:cancelBackgroundCommand", {
-    executionId: cancelTarget.executionId,
+  run("example:cancelBackgroundCommand", { executionId: cancelTarget.executionId });
+  assert(
+    run("example:execution", { executionId: cancelTarget.executionId })?.status === "cancelled",
+    "cancelExecution killed the command and marked the row cancelled",
+  );
+  const cancelNote = await eventually(() =>
+    run("example:notifications", {}).find((n) => n.executionId === cancelTarget.executionId),
+  );
+  assert(cancelNote?.status === "cancelled", "onComplete fired for the cancelled execution too");
+  const sleeping = run("example:runCommand", {
+    sandboxId,
+    command: "grep -lx sleep /proc/[0-9]*/comm 2>/dev/null | wc -l",
   });
-  const cancelledRow = run("example:executions", { sandboxId }).find(
-    (e) => e._id === cancelTarget.executionId,
-  );
-  assert(
-    cancelledRow?.status === "cancelled",
-    "cancelExecution stopped the command and marked the row cancelled",
-  );
-  let cancelNote;
-  for (let i = 0; i < 10; i++) {
-    cancelNote = run("example:notifications", {}).find(
-      (n) => n.executionId === cancelTarget.executionId,
-    );
-    if (cancelNote) break;
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
-  assert(
-    cancelNote?.status === "cancelled",
-    "onComplete fired for the cancelled execution too",
-  );
+  assert(sleeping.result.trim() === "0", "the cancelled command is no longer running");
 
-  const siteUrlMatch = readFileSync(".env.local", "utf8").match(
-    /CONVEX_SITE_URL=(\S+)/,
-  );
+  // A server for the preview checks, run as a background execution.
+  const server = run("example:runBackgroundCommand", {
+    sandboxId,
+    command: "python3 -m http.server 8080 --bind 0.0.0.0",
+  });
+  const signed = run("example:previewUrl", { sandboxId, port: 8080, expiresInSeconds: 300 });
   assert(
-    siteUrlMatch?.[1],
-    ".env.local provides CONVEX_SITE_URL for the webhook route",
+    signed.url.startsWith("https://") && typeof signed.expiresAt === "string",
+    "signed preview URL with expiry",
   );
-  const siteUrl = siteUrlMatch[1];
-  const deliverStateEvent = async (newState, secret = webhookSecret) => {
-    const now = new Date().toISOString();
+  // The server needs a moment to start listening.
+  let signedStatus = 0;
+  for (let i = 0; i < 30 && signedStatus !== 200; i++) {
+    signedStatus = await fetch(signed.url).then((r) => r.status, () => 0);
+    if (signedStatus !== 200) await sleep(1000);
+  }
+  assert(signedStatus === 200, "signed preview URL serves the port");
+  const privateUrl = run("example:previewUrl", { sandboxId, port: 8080, signed: false });
+  assert((await fetch(privateUrl.url, { redirect: "manual" })).status === 401, "private preview URL refuses requests without the token");
+  assert(
+    (await fetch(privateUrl.url, { headers: { "x-daytona-preview-token": privateUrl.token } })).status === 200,
+    "private preview URL serves requests with the x-daytona-preview-token header",
+  );
+  const exposed = run("example:exposePort", { sandboxId, port: 8080, public: true });
+  assert(exposed.public === true, "exposePort made the port public");
+  let publicOk = false;
+  for (let i = 0; i < 10 && !publicOk; i++) {
+    publicOk = (await fetch(exposed.url)).status === 200;
+    if (!publicOk) await sleep(1000);
+  }
+  assert(publicOk, "public port serves requests without a token");
+  run("example:cancelBackgroundCommand", { executionId: server.executionId });
+
+  // Webhook route (Daytona can't reach a local backend, so the suite signs a
+  // v2 delivery itself with the endpoint secret).
+  const siteUrl = readFileSync(".env.local", "utf8").match(/CONVEX_SITE_URL=(\S+)/)?.[1];
+  assert(siteUrl, ".env.local provides CONVEX_SITE_URL for the webhook route");
+  const deliverStatusEvent = async (status, secret = webhookSecret) => {
     const body = JSON.stringify({
-      event: "sandbox.state.updated",
-      timestamp: now,
-      id: sandboxId,
-      organizationId: "live-test",
-      oldState: "started",
-      newState,
-      updatedAt: now,
+      type: "v2.sandbox.status_changed",
+      timestamp: new Date().toISOString(),
+      organization_id: "live-test",
+      project_id: "live-test",
+      occurred_at: new Date(Date.now() + 1000).toISOString(),
+      from_status: "running",
+      sandbox: {
+        id: sandboxId,
+        name: "live",
+        status,
+        class: "linux",
+        region_id: record.region,
+        labels: {},
+        created_at: new Date().toISOString(),
+        error: null,
+      },
     });
     const msgId = `msg_live_${Date.now()}`;
     const ts = String(Math.floor(Date.now() / 1000));
     const key = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
-    const signature = createHmac("sha256", key)
-      .update(`${msgId}.${ts}.${body}`)
-      .digest("base64");
+    const signature = createHmac("sha256", key).update(`${msgId}.${ts}.${body}`).digest("base64");
     return fetch(`${siteUrl}/daytona/webhook`, {
       method: "POST",
-      headers: {
-        "svix-id": msgId,
-        "svix-timestamp": ts,
-        "svix-signature": `v1,${signature}`,
-      },
+      headers: { "svix-id": msgId, "svix-timestamp": ts, "svix-signature": `v1,${signature}` },
       body,
     });
   };
-  const forged = await deliverStateEvent(
-    "archived",
-    `whsec_${randomBytes(24).toString("base64")}`,
-  );
+  const forged = await deliverStatusEvent("deleted", `whsec_${randomBytes(24).toString("base64")}`);
   assert(forged.status === 401, "webhook route rejects a wrongly-signed delivery");
-  const delivered = await deliverStateEvent("stopped");
-  const synced = run("example:sandboxes", {}).find(
-    (s) => s.sandboxId === sandboxId,
-  );
+  const delivered = await deliverStatusEvent("stopped");
+  const synced = run("example:sandbox", { sandboxId });
   assert(
-    delivered.status === 200 && synced?.state === "stopped",
-    "signed sandbox.state.updated webhook synced the sandbox record",
+    delivered.status === 200 && synced.state === "stopped" && synced.status === "stopped",
+    "signed v2.sandbox.status_changed webhook synced the sandbox record",
   );
+  const refreshed = run("example:refreshSandbox", { sandboxId });
+  assert(refreshed?.state === "started", "refreshSandbox re-read the real state (started)");
 
-  const preview = run("example:previewUrl", { sandboxId, port: 3000 });
-  assert(
-    typeof preview.url === "string" && preview.url.startsWith("https://"),
-    `signed preview URL (${preview.url})`,
-  );
+  // Lifecycle: stop, auto-start on run, pause, resume.
+  assert(run("example:stopSandbox", { sandboxId }).state === "stopped", "stopSandbox → stopped");
+  const afterStop = run("example:runCommand", { sandboxId, command: "cat /root/all-bytes.bin | wc -c" });
+  assert(afterStop.result.trim() === "256", "run auto-started the stopped sandbox; its disk was kept");
+  assert(run("example:pauseSandbox", { sandboxId }).state === "paused", "pauseSandbox → paused");
+  assert(run("example:startSandbox", { sandboxId }).state === "started", "startSandbox resumed the paused sandbox");
 
   const executions = run("example:executions", { sandboxId });
-  const byStatus = (status) =>
-    executions.filter((e) => e.status === status).length;
+  const byStatus = (status) => executions.filter((e) => e.status === status).length;
   assert(
-    executions.length === 6 && byStatus("completed") === 5 && byStatus("cancelled") === 1,
-    "executions table recorded 5 completed runs + 1 cancelled",
+    executions.length === 12 && byStatus("completed") === 10 && byStatus("cancelled") === 2,
+    `executions table recorded ${executions.length} runs (${byStatus("completed")} completed, ${byStatus("cancelled")} cancelled)`,
   );
 
-  run("example:deleteSandbox", { sandboxId });
-  const sandboxes = run("example:sandboxes", {});
-  const record = sandboxes.find((s) => s.sandboxId === sandboxId);
-  assert(record?.state === "destroyed", "deleteSandbox marks record destroyed");
-  sandboxId = undefined;
+  // A second, non-persistent sandbox from a registry image, with the volume.
+  const fromRef = run("example:createSandbox", {
+    imageRef: "python:3.12-slim",
+    persistent: false,
+    labels: { purpose, run: runId },
+    ...(volume ? { volumes: [{ volume: volume.name, mountPath, subpath: `run-${runId}` }] } : {}),
+  });
+  sandboxIds.push(fromRef.sandboxId);
+  assert(fromRef.state === "started", `createSandbox({ imageRef }) pulled the image and started (${fromRef.sandboxId})`);
+  const version = run("example:runCommand", { sandboxId: fromRef.sandboxId, command: "python3 --version" });
+  assert(version.result.startsWith("Python 3.12"), `sandbox runs the pulled image (${version.result.trim()})`);
+  if (volume) {
+    const onVolume = run("example:writeAndReadFile", {
+      sandboxId: fromRef.sandboxId,
+      path: `${mountPath}/live-e2e.txt`,
+      content: `convex-live-e2e-volume ${runId}`,
+    });
+    assert(onVolume === `convex-live-e2e-volume ${runId}`, "createSandbox mounted the bucket volume (subpath)");
+    run("example:deleteFile", { sandboxId: fromRef.sandboxId, path: `${mountPath}/live-e2e.txt` });
+  }
+  assert(
+    runFails("example:stopSandbox", { sandboxId: fromRef.sandboxId }).includes("only persistent sandboxes"),
+    "stopSandbox explains that a non-persistent sandbox can't stop",
+  );
+
+  for (const id of [...sandboxIds]) {
+    run("example:deleteSandbox", { sandboxId: id });
+    assert(run("example:sandbox", { sandboxId: id }).state === "destroyed", `deleteSandbox marks ${id} destroyed`);
+  }
+  const gone = await eventually(() => run("example:refreshSandbox", { sandboxId }) === null, 30);
+  assert(gone, "refreshSandbox returns null for the deleted sandbox");
+  sandboxIds.length = 0;
+
+  const purged = run("example:purge", { olderThanMs: 0 });
+  assert(
+    purged.executions.deleted >= 13 && purged.sandboxes.deleted >= 2,
+    `purgeExecutions/purgeSandboxes cleared ${purged.executions.deleted} executions and ${purged.sandboxes.deleted} sandbox rows`,
+  );
 
   console.log("\nALL LIVE E2E CHECKS PASSED");
 } finally {
-  if (sandboxId) {
+  for (const id of sandboxIds) {
     try {
-      run("example:deleteSandbox", { sandboxId });
-      console.log(`✓ cleanup: deleted sandbox ${sandboxId}`);
+      run("example:deleteSandbox", { sandboxId: id });
+      console.log(`✓ cleanup: deleted sandbox ${id}`);
     } catch (error) {
-      console.error(`cleanup failed for sandbox ${sandboxId}:`, error.message);
-    }
-  }
-  if (volumeId) {
-    try {
-      await deleteVolume(volumeId);
-      console.log(`✓ cleanup: deleted volume ${volumeId}`);
-    } catch (error) {
-      console.error(`cleanup failed for volume ${volumeId}:`, error.message);
+      console.error(`cleanup failed for sandbox ${id}:`, error.message);
     }
   }
 }
