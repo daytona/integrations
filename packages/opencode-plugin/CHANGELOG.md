@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/daytona/integrations/compare/opencode-plugin-v2.0.0...opencode-plugin-v2.0.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **opencode-plugin:** keep the SSH access token out of process arguments ([#186](https://github.com/daytona/integrations/issues/186)) ([5684d22](https://github.com/daytona/integrations/commit/5684d22fcd11c9a43b376224d4afa75825080bf4))
+
 ## [2.0.0](https://github.com/daytona/integrations/compare/opencode-plugin-v1.0.2...opencode-plugin-v2.0.0) (2026-12-16)
 
 
