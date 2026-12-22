@@ -7,8 +7,9 @@ import { logger } from '../core/logger'
 import type { HostKeyVerification } from './gateway-host-key'
 import { knownHostsHost } from './gateway-host-key'
 import { spawnSync } from 'child_process'
-import { realpathSync } from 'fs'
-import { isAbsolute, resolve as pathResolve } from 'path'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { isAbsolute, join, resolve as pathResolve } from 'path'
 
 type ExecResult = {
   ok: boolean
@@ -43,11 +44,42 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
-// Environment for the git invocations that talk to the sandbox gateway. The short-lived
-// access token is the SSH username; it is supplied here, to this one child process, and
-// never becomes part of the remote URL - so it is not written to .git/config, to
-// FETCH_HEAD, or to logs that print the URL.
+// Runs `fn` with the environment for the git invocations that talk to the sandbox
+// gateway. The short-lived access token is the SSH username. It never becomes part of the
+// remote URL, so it is not written to .git/config, to FETCH_HEAD, or to logs that print
+// the URL. It is not passed as an ssh option either: GIT_SSH_COMMAND runs through sh, so
+// `-o User=...` would sit in the arguments of the sh and ssh processes, which other
+// local users can read from the process list. Instead it goes into an owner-only
+// ssh_config file in a fresh private directory, handed to ssh with -F; only the path is
+// in the arguments, and the directory is removed as soon as `fn` returns.
 //
+// -F replaces the default config files, so the private file includes them again after
+// the User line (first value wins, so the token stays the user): the user's config
+// first, then the system config, the order ssh reads them in without -F.
+function withTransferEnv<T>(
+  token: string,
+  verification: HostKeyVerification,
+  fn: (env: NodeJS.ProcessEnv) => T,
+): T {
+  // A line break would end the User line and let the rest be read as further directives.
+  if (!token || /[\0\r\n]/.test(token)) {
+    throw new Error('The SSH access token for sandbox transfers is empty or contains a line break')
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'daytona-ssh-'))
+  try {
+    const configFile = join(dir, 'config')
+    const config = [`User=${token}`, 'Include ~/.ssh/config', 'Include /etc/ssh/ssh_config', '']
+    writeFileSync(configFile, config.join('\n'), { mode: 0o600, flag: 'wx' })
+    return fn(transferEnv(configFile, verification))
+  } finally {
+    try {
+      rmSync(dir, { recursive: true, force: true })
+    } catch (err) {
+      logger.warn(`Failed to remove the temporary SSH config directory ${dir}: ${err}`)
+    }
+  }
+}
+
 // The plugin owns this command completely. OpenSSH honors the FIRST value it sees for an
 // option, so appending `User`/pinning options to a user-supplied GIT_SSH_COMMAND would
 // silently lose to whatever that command already sets (a `-l git` there would make the
@@ -67,12 +99,12 @@ function shellQuote(value: string): string {
 // list (inner double quotes keep a spaced path as one file). OpenSSH's config grammar
 // has no escape for a literal double quote inside a quoted value, so such paths are
 // rejected instead of being silently mis-pinned.
-function transferEnv(token: string, verification: HostKeyVerification): NodeJS.ProcessEnv {
+function transferEnv(configFile: string, verification: HostKeyVerification): NodeJS.ProcessEnv {
   const binary = process.env.DAYTONA_SSH_BINARY?.trim() || 'ssh'
   if (binary !== 'ssh' && !isAbsolute(binary)) {
     throw new Error('DAYTONA_SSH_BINARY must be an absolute path to an OpenSSH client binary')
   }
-  const parts = [binary === 'ssh' ? 'ssh' : shellQuote(binary), '-o', shellQuote(`User=${token}`)]
+  const parts = [binary === 'ssh' ? 'ssh' : shellQuote(binary), '-F', shellQuote(configFile)]
   if (verification.mode !== 'inherited') {
     if (verification.knownHostsFile.includes('"')) {
       throw new Error('The known_hosts path for sandbox transfers must not contain a double quote (") character')
@@ -297,7 +329,7 @@ export class HostGitManager {
    * Pushes local changes to the sandbox remote.
    * @param remoteName Numbered remote (e.g. sandbox-2) matching opencode/N.
    * @param remoteUrl Credential-free SSH URL of the sandbox repository.
-   * @param token Short-lived access token, supplied to the git invocation only.
+   * @param token Short-lived access token, supplied to the git invocation only, through a private ssh config file.
    * @param verification How the gateway host key is verified for this transfer.
    * @param branch The branch to push to.
    * @param cwd Worktree path to run git in.
@@ -328,7 +360,9 @@ export class HostGitManager {
       this.setRemote(remoteName, remoteUrl, cwd)
       let attempts = 0
       while (attempts < 3) {
-        const pushRes = execGit(['push', remoteName, `HEAD:${branch}`], { cwd, env: transferEnv(token, verification) })
+        const pushRes = withTransferEnv(token, verification, (env) =>
+          execGit(['push', remoteName, `HEAD:${branch}`], { cwd, env }),
+        )
         if (pushRes.ok) {
           logger.info(`✓ Pushed local changes to ${remoteName}`)
           return
@@ -404,7 +438,9 @@ export class HostGitManager {
           if (localBranch) {
             // Fetch into FETCH_HEAD only (never into refs/heads) so we don't hit
             // "refusing to fetch into branch checked out" when this branch is checked out.
-            const fetchRes = execGit(['fetch', remoteName, branch], { cwd, env: transferEnv(token, verification) })
+            const fetchRes = withTransferEnv(token, verification, (env) =>
+              execGit(['fetch', remoteName, branch], { cwd, env }),
+            )
             if (!fetchRes.ok) throw new Error(fetchRes.stderr)
 
             const updateRefRes = execGit(['update-ref', `refs/heads/${localBranch}`, 'FETCH_HEAD'], { cwd })
@@ -420,7 +456,9 @@ export class HostGitManager {
 
             logger.info(`✓ Force pulled latest changes from sandbox into ${localBranch}`)
           } else {
-            const pullRes = execGit(['pull', remoteName, branch], { cwd, env: transferEnv(token, verification) })
+            const pullRes = withTransferEnv(token, verification, (env) =>
+              execGit(['pull', remoteName, branch], { cwd, env }),
+            )
             if (!pullRes.ok) throw new Error(pullRes.stderr)
             logger.info('✓ Pulled latest changes from sandbox')
           }
