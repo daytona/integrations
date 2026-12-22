@@ -2,33 +2,33 @@
 import { sleep } from 'n8n-workflow';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import * as sandboxCreate from '../nodes/Daytona/actions/sandbox/create.operation';
-import * as sandboxDelete from '../nodes/Daytona/actions/sandbox/delete.operation';
-import * as sandboxGet from '../nodes/Daytona/actions/sandbox/get.operation';
-import * as sandboxGetMany from '../nodes/Daytona/actions/sandbox/getMany.operation';
-import * as sandboxGetPreviewUrl from '../nodes/Daytona/actions/sandbox/getPreviewUrl.operation';
-import * as sandboxStart from '../nodes/Daytona/actions/sandbox/start.operation';
-import * as sandboxStop from '../nodes/Daytona/actions/sandbox/stop.operation';
-import * as codeRunCode from '../nodes/Daytona/actions/code/runCode.operation';
-import * as codeRunCommand from '../nodes/Daytona/actions/code/runCommand.operation';
-import * as fileCreateFolder from '../nodes/Daytona/actions/file/createFolder.operation';
-import * as fileDelete from '../nodes/Daytona/actions/file/delete.operation';
-import * as fileDownload from '../nodes/Daytona/actions/file/download.operation';
-import * as fileList from '../nodes/Daytona/actions/file/list.operation';
-import * as fileMove from '../nodes/Daytona/actions/file/move.operation';
-import * as fileUpload from '../nodes/Daytona/actions/file/upload.operation';
-import * as gitAdd from '../nodes/Daytona/actions/git/add.operation';
-import * as gitCheckout from '../nodes/Daytona/actions/git/checkout.operation';
-import * as gitClone from '../nodes/Daytona/actions/git/clone.operation';
-import * as gitCommit from '../nodes/Daytona/actions/git/commit.operation';
-import * as gitStatus from '../nodes/Daytona/actions/git/status.operation';
+import * as sandboxCreate from '../../nodes/Daytona/v1/actions/sandbox/create.operation';
+import * as sandboxDelete from '../../nodes/Daytona/v1/actions/sandbox/delete.operation';
+import * as sandboxGet from '../../nodes/Daytona/v1/actions/sandbox/get.operation';
+import * as sandboxGetMany from '../../nodes/Daytona/v1/actions/sandbox/getMany.operation';
+import * as sandboxGetPreviewUrl from '../../nodes/Daytona/v1/actions/sandbox/getPreviewUrl.operation';
+import * as sandboxStart from '../../nodes/Daytona/v1/actions/sandbox/start.operation';
+import * as sandboxStop from '../../nodes/Daytona/v1/actions/sandbox/stop.operation';
+import * as codeRunCode from '../../nodes/Daytona/v1/actions/code/runCode.operation';
+import * as codeRunCommand from '../../nodes/Daytona/v1/actions/code/runCommand.operation';
+import * as fileCreateFolder from '../../nodes/Daytona/v1/actions/file/createFolder.operation';
+import * as fileDelete from '../../nodes/Daytona/v1/actions/file/delete.operation';
+import * as fileDownload from '../../nodes/Daytona/v1/actions/file/download.operation';
+import * as fileList from '../../nodes/Daytona/v1/actions/file/list.operation';
+import * as fileMove from '../../nodes/Daytona/v1/actions/file/move.operation';
+import * as fileUpload from '../../nodes/Daytona/v1/actions/file/upload.operation';
+import * as gitAdd from '../../nodes/Daytona/v1/actions/git/add.operation';
+import * as gitCheckout from '../../nodes/Daytona/v1/actions/git/checkout.operation';
+import * as gitClone from '../../nodes/Daytona/v1/actions/git/clone.operation';
+import * as gitCommit from '../../nodes/Daytona/v1/actions/git/commit.operation';
+import * as gitStatus from '../../nodes/Daytona/v1/actions/git/status.operation';
 
-import { createMockExecuteContext, makeBinaryInput } from './helpers/mock-execute';
-import { getTestCredentials, shouldRunIntegration, TEST_DEFAULTS } from './helpers/test-config';
+import { createMockExecuteContext, makeBinaryInput } from '../helpers/mock-execute';
+import { getV1TestCredentials, shouldRunV1Integration, TEST_DEFAULTS } from '../helpers/test-config';
 
-const credentials = getTestCredentials();
+const credentials = getV1TestCredentials();
 
-describe.skipIf(!shouldRunIntegration())('Daytona n8n node — integration', () => {
+describe.skipIf(!shouldRunV1Integration())('Daytona n8n node — integration', () => {
 	const sharedState: { sandboxId?: string } = {};
 
 	beforeAll(async () => {

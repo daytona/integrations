@@ -1,15 +1,15 @@
 /* eslint-disable @n8n/community-nodes/no-restricted-imports */
 import { describe, expect, it } from 'vitest';
 
-import * as codeRunCode from '../nodes/Daytona/actions/code/runCode.operation';
-import * as codeRunCommand from '../nodes/Daytona/actions/code/runCommand.operation';
+import * as codeRunCode from '../../nodes/Daytona/v1/actions/code/runCode.operation';
+import * as codeRunCommand from '../../nodes/Daytona/v1/actions/code/runCommand.operation';
 
-import { createMockExecuteContext } from './helpers/mock-execute';
-import { getTestCredentials, shouldRunEphemeral } from './helpers/test-config';
+import { createMockExecuteContext } from '../helpers/mock-execute';
+import { getV1TestCredentials, shouldRunV1Ephemeral } from '../helpers/test-config';
 
-const credentials = getTestCredentials();
+const credentials = getV1TestCredentials();
 
-describe.skipIf(!shouldRunEphemeral())('Daytona n8n node — ephemeral mode', () => {
+describe.skipIf(!shouldRunV1Ephemeral())('Daytona n8n node — ephemeral mode', () => {
 	it('Code.RunCommand — ephemeral sandbox is created, used, and deleted', async () => {
 		const ctx = createMockExecuteContext({
 			credentials: credentials!,

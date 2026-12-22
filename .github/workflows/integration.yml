@@ -237,7 +237,10 @@ jobs:
           node-version: "lts/*"
       - name: Install
         working-directory: packages/n8n-nodes-daytona
-        run: npm ci
+        # --ignore-scripts: the tests need no install script, and isolated-vm (pulled in
+        # through n8n-workflow's expression runtime) fails to compile its native addon
+        # on the newest Node that lts/* resolves to. Same as the n8n job in ci.yml.
+        run: npm ci --ignore-scripts
       - name: Integration tests (live Daytona)
         working-directory: packages/n8n-nodes-daytona
         env:

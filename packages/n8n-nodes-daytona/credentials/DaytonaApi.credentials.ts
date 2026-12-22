@@ -30,18 +30,18 @@ export class DaytonaApi implements ICredentialType {
 			displayName: 'Base URL',
 			name: 'baseUrl',
 			type: 'string',
-			default: 'https://app.daytona.io/api',
-			placeholder: 'https://app.daytona.io/api',
+			default: 'https://api.daytona.com',
+			placeholder: 'https://api.daytona.com',
 			description:
-				'Daytona API base URL. Override only when targeting a self-hosted Daytona instance. Leave the default for Daytona Cloud.',
+				'Daytona API base URL. Leave the default for Daytona Cloud. The old default <code>https://app.daytona.io/api</code> (Daytona v0) is read as the default. The deprecated node version 1 keeps calling the v0 API at <code>https://app.daytona.io/api</code> unless this points to another v0 server.',
 		},
 		{
-			displayName: 'Organization ID',
+			displayName: 'Organization ID (Node Version 1 Only)',
 			name: 'organizationId',
 			type: 'string',
 			default: '',
 			description:
-				'Required when using a JWT token. Optional with API keys (Daytona accepts the header on every request). Sent as the <code>X-Daytona-Organization-ID</code> header.',
+				'Only for the deprecated node version 1 (Daytona v0 API) with a JWT token, sent as the <code>X-Daytona-Organization-ID</code> header. API keys and node version 2 do not use it.',
 		},
 	];
 
@@ -50,15 +50,18 @@ export class DaytonaApi implements ICredentialType {
 		properties: {
 			headers: {
 				Authorization: '=Bearer {{$credentials.apiKey}}',
-				'X-Daytona-Organization-ID': '={{$credentials.organizationId || ""}}',
 			},
 		},
 	};
 
+	// `GET /sandboxes/search` exists only on the v2 API, so a v0 base URL fails the
+	// test (`/api-keys/current` answers on both and would hide it).
 	test: ICredentialTestRequest = {
 		request: {
-			baseURL: '={{$credentials.baseUrl}}',
-			url: '/api-keys/current',
+			baseURL:
+				'={{ ["", "https://app.daytona.io", "https://app.daytona.io/", "https://app.daytona.io/api", "https://app.daytona.io/api/"].includes(String($credentials.baseUrl || "").trim().toLowerCase()) ? "https://api.daytona.com" : String($credentials.baseUrl).trim() }}',
+			url: '/sandboxes/search',
+			qs: { limit: 1 },
 		},
 	};
 }

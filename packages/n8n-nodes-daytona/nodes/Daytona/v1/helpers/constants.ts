@@ -2,6 +2,13 @@ export const CREDENTIAL_TYPE = 'daytonaApi';
 
 export const DEFAULT_BASE_URL = 'https://app.daytona.io/api';
 
+/**
+ * The credential's default base URL is the Daytona v2 API, which node version 2
+ * uses. Version 1 talks to the v0 API, so it reads that default (or an empty
+ * value) as its own v0 default.
+ */
+export const V2_DEFAULT_BASE_URL = 'https://api.daytona.com';
+
 export const API_ENDPOINTS = {
 	sandbox: {
 		create: '/sandbox',

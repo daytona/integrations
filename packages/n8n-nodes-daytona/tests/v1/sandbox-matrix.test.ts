@@ -2,26 +2,26 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { sleep } from 'n8n-workflow';
 
-import * as sandboxCreate from '../nodes/Daytona/actions/sandbox/create.operation';
-import * as sandboxDelete from '../nodes/Daytona/actions/sandbox/delete.operation';
-import * as snapshotActivate from '../nodes/Daytona/actions/snapshot/activate.operation';
-import * as snapshotGet from '../nodes/Daytona/actions/snapshot/get.operation';
-import * as codeRunCommand from '../nodes/Daytona/actions/code/runCommand.operation';
-import * as volumeCreate from '../nodes/Daytona/actions/volume/create.operation';
-import * as volumeDelete from '../nodes/Daytona/actions/volume/delete.operation';
-import * as volumeGet from '../nodes/Daytona/actions/volume/get.operation';
+import * as sandboxCreate from '../../nodes/Daytona/v1/actions/sandbox/create.operation';
+import * as sandboxDelete from '../../nodes/Daytona/v1/actions/sandbox/delete.operation';
+import * as snapshotActivate from '../../nodes/Daytona/v1/actions/snapshot/activate.operation';
+import * as snapshotGet from '../../nodes/Daytona/v1/actions/snapshot/get.operation';
+import * as codeRunCommand from '../../nodes/Daytona/v1/actions/code/runCommand.operation';
+import * as volumeCreate from '../../nodes/Daytona/v1/actions/volume/create.operation';
+import * as volumeDelete from '../../nodes/Daytona/v1/actions/volume/delete.operation';
+import * as volumeGet from '../../nodes/Daytona/v1/actions/volume/get.operation';
 
-import { createMockExecuteContext } from './helpers/mock-execute';
+import { createMockExecuteContext } from '../helpers/mock-execute';
 import {
-	getTestCredentials,
-	shouldRunCreateMatrix,
+	getV1TestCredentials,
+	shouldRunV1CreateMatrix,
 	TEST_DEFAULTS,
 	TEST_MATRIX_DEFAULTS,
-} from './helpers/test-config';
+} from '../helpers/test-config';
 
-const credentials = getTestCredentials();
+const credentials = getV1TestCredentials();
 
-describe.skipIf(!shouldRunCreateMatrix())(
+describe.skipIf(!shouldRunV1CreateMatrix())(
 	'Sandbox.Create — combinations matrix (opt-in via DAYTONA_TEST_INCLUDE_CREATE_MATRIX=1)',
 	() => {
 		const created: string[] = [];

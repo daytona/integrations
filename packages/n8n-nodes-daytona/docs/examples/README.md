@@ -1,6 +1,6 @@
 # Example workflows
 
-Three importable n8n workflow JSONs demonstrating common Daytona node patterns.
+Three importable n8n workflow JSONs demonstrating common Daytona node patterns. They use node version 2 (Daytona v2 API).
 
 ## How to import
 
@@ -16,24 +16,24 @@ The simplest possible code-execution workflow. AI agents and ad-hoc analysis use
 Manual Trigger → Daytona.RunCode (ephemeral, python)
 ```
 
-A single Daytona node creates a temporary sandbox, runs Python, and auto-deletes the sandbox afterward. ~10 seconds end-to-end.
+A single Daytona node creates a temporary non-persistent sandbox, runs Python, and deletes the sandbox afterwards. A few seconds end to end.
 
 ### `clone-build-download.json`
 
-CI-style flow against a persistent sandbox.
+CI-style flow that creates a sandbox, uses it across the workflow steps, and deletes it.
 
 ```
 Manual Trigger → Sandbox.Create → Git.Clone → Code.RunCommand (build) → File.Download → Sandbox.Delete
 ```
 
-Demonstrates passing `sandboxId` between operations using `={{ $('Create Sandbox').item.json.id }}` expressions, and cleanup via Sandbox.Delete on the success path. For production, also route failures into a Sandbox.Delete (e.g. via an error branch) so a mid-workflow error doesn't leak the sandbox.
+Demonstrates passing `sandboxId` between operations using `={{ $('Create Sandbox').item.json.id }}` expressions, and cleanup via Sandbox.Delete on the success path. The sandbox is created with a 1-hour lifetime and a 15-minute idle timeout, so the platform deletes it even when a mid-workflow error skips the Delete node; for production, also route failures into a Sandbox.Delete (for example via an error branch).
 
 ### `web-app-with-preview.json`
 
-Run a long-lived web service in a sandbox and return a public URL.
+Run a web service in a sandbox and return a shareable preview URL.
 
 ```
 Manual Trigger → Sandbox.Create → Code.RunCommand (start server) → Sandbox.GetPreviewUrl
 ```
 
-The sandbox is configured with `public: true` and `autoStopInterval: 30`, so it auto-stops after 30 minutes **of inactivity** (the preview URL stops working once it does). The Get Preview URL node returns a signed URL with the auth token embedded — share it directly without needing custom headers. Auto-stop doesn't delete the sandbox, so add a Sandbox.Delete node when you're done to free resources.
+The server binds `0.0.0.0` so the preview proxy can reach it. The sandbox has a 1-hour lifetime and a 30-minute idle timeout, after which it is deleted (the preview URL stops working then). The Get Preview URL node returns a signed URL with the token embedded, valid for 1 hour: share it directly without custom headers. Add a Sandbox.Delete node to free the sandbox earlier.
