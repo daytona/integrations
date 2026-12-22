@@ -1,0 +1,86 @@
+packages/agentenv-daytona/tests/integration_tests/test_live_provider.py
+  s_471f2593c13d64::t_63c567495a13f7 1,6,16-20,23-24,28-39,44-46,57,59,88,96-105,107,116-117,123-139,149,152-163,170,176,178
+  s_471f2593c13d64::t_d27a634e29f104 189-201
+packages/agentenv-daytona/agentenv_daytona/lifecycle.py
+  s_471f2593c13d64::t_106ca1aeb4ba3a 1-9,21,28-34,40-41,47,49-51,128,147,168-170,177-178,183-202,205-211,217,226-227,231-233,239,241,249-251,253-254,258,261
+  s_471f2593c13d64::t_9bc55085318841 260,262,264-265,268-278,280
+packages/agentenv-daytona/tests/unit_tests/test_network.py
+  s_471f2593c13d64::t_9f7604ef428a25 1,7-11,13,27-29,32-33,41,43-44,49,54-55,58-59,62-66,70-75,84-85,88-93,96,99-100,103-104
+packages/agentenv-daytona/tests/integration_tests/conftest.py
+  s_471f2593c13d64::t_c7cb83c1f15d12 6-7,27-28,32-35,38,43-46,49,51-59,76
+packages/agentenv-daytona/agentenv_daytona/image.py
+  s_471f2593c13d64::t_756bb89aff8e0b 167-168,171
+  s_471f2593c13d64::t_a3dc5403ed0ac9 1,3-8,13-28,30-32,34-49,51-52,55-61,63-81,83-166,169-170,172-173
+  s_471f2593c13d64::t_d25f0450e5549c 174-182
+packages/agentenv-daytona/tests/unit_tests/test_host_shim.py
+  s_471f2593c13d64::t_f10ca5158c9d60 1-104
+  s_471f2593c13d64::t_aa32dbfd2ba9bf 105-126
+packages/agentenv-daytona/tests/unit_tests/test_sandbox_exec.py
+  s_471f2593c13d64::t_4b7607a2d27157 1,7,13,16-23,26-27,40,44,52,59,62-63,65,69-79,86,93-94,96-98,112,159-160,162,164-165,168-172,174-175,178-181,183-184
+  s_471f2593c13d64::t_2975c6bfb810af 195,198-199,203,205,207
+packages/agentenv-daytona/agentenv_daytona/sandbox.py
+  s_471f2593c13d64::t_8b6bdf798543aa 3-6,20,23,28,31-32,39-40,46-47,62,73-91,93,97,99,149,154-156,159-164,172-192,195,226-227,229,231-233
+  s_471f2593c13d64::t_6ef2b67bea97c6 235,239,244
+packages/agentenv-daytona/agentenv_daytona/network.py
+  s_471f2593c13d64::t_fd7b7d45a4f592 1,3-4,13,15,26,31-33,35-36,48-49,51-52,54,56-57,60-62,65-71,73-79
+packages/agentenv-daytona/tests/unit_tests/fakes.py
+  s_471f2593c13d64::t_f52bc310a3f49b 1,3-6,13-35,38-39,42-43,47-57,62,66-83,87-90,92-93,101-102,104,107-172,177,179-181,184,187-194,201-204,206,214,219-269,273-330,334-337,340,343-353,356-384,386
+  s_471f2593c13d64::t_8b4ade5a64b833 392-415
+packages/agentenv-daytona/agentenv_daytona/config.py
+  s_471f2593c13d64::t_0dd15d467d2c05 1,13-31,44,47-48,64-68,76-78,81-82,90-91,98-102,104-109,113-123,133-134,149
+  s_471f2593c13d64::t_b16d1d460636c3 150
+packages/agentenv-daytona/tests/unit_tests/test_image.py
+  s_471f2593c13d64::t_6ddba57aa0a7d1 1,3-14,18,20,22-30,33-38,41,44-52,56-57,60,63,67-76,79-80,86-177
+  s_471f2593c13d64::t_a2d2ce460f384a 178-180,182-183,185-186
+packages/agentenv-daytona/tests/unit_tests/test_provider_config.py
+  s_471f2593c13d64::t_47da53d55712b8 1,7,13,21-22,27-31,39-40,45,58,60,62-63,73-83,90,92-104,106-109
+  s_471f2593c13d64::t_52118d43e133b3 110-111,114-117,133
+packages/agentenv-daytona/tests/unit_tests/test_provider_create.py
+  s_471f2593c13d64::t_7b450a894e411f 6-7,15-16,19-30,34-36,38,40,59,66-82,97-98,100-122,124,126-127,132-150,154-156,159-160,162,164,175,178,183-184,198,201,211,214-231,235-236,238,241-242,249-253,256-257,259,261-268,272-273,276,279,281-282,285-291,293,295-298,300,303-312,314,316-317,320-324,326,328-329,332-334,336,340-342,345-349,351,353,356-358,361-364,366,368-369,371-372,375-379,381,383-384,386-387,390-393,395-397,399,401,403,406-410,412,414-415,417,420-422,424-426,429,432-434,436,438-439,441,444-447,450-452,454-455,457,460,462-463,466-467,469-470,489-495,504-505,508-543,553,557,564,568,571,574,576,581,584-614
+  s_471f2593c13d64::t_6ca10ee415ae3f 615-657
+packages/agentenv-daytona/README.md
+  s_471f2593c13d64::t_30fa1111c3a644 3-6,8,11-15,24-26,30,46-47,49,53-54,61,63,65,67-68,71,76-77,81,86-88,98-99,102,104,107,110-112,119-120,127,139,143,153-157,159-173,177-188,192-207,211,213-216,218-221,223-234,236-239,243-245,247-265
+  s_471f2593c13d64::t_8055e7e252a35d 266-268,278-279
+packages/agentenv-daytona/agentenv_daytona/provider.py
+  s_471f2593c13d64::t_6d43ffdfe3a783 1,3-5,11,21,25-32,38,44-46,51-62,81-93,103,117,125,136-142,147-155,159,163-171,187,190-191,206,208-212,214-223,225,227-228,238-241,245
+  s_471f2593c13d64::t_c9fa70296e8838 248-249,263,300-311,318
+packages/agentenv-daytona/tests/unit_tests/test_contract.py
+  s_471f2593c13d64::t_6020438450290e 1-106
+  s_471f2593c13d64::t_5a24d0b48c0642 107-115
+packages/agentenv-daytona/agentenv_daytona/__init__.py
+  s_471f2593c13d64::t_28314f3cf54f11 1,3-4,7,11
+packages/agentenv-daytona/agentenv_daytona/host/container-ca
+  s_471f2593c13d64::t_671f7501765bc6 1-52
+packages/agentenv-daytona/agentenv_daytona/host/runc
+  s_471f2593c13d64::t_0da63f2e4eac01 1-8
+packages/agentenv-daytona/agentenv_daytona/preview_domain.py
+  s_471f2593c13d64::t_45ff2709f47384 3-5,18,50
+packages/agentenv-daytona/agentenv_daytona/transfer.py
+  s_471f2593c13d64::t_dea5996b1f2956 3-6,22,57,99
+packages/agentenv-daytona/pyproject.toml
+  s_471f2593c13d64::t_efae2d78cf7b31 8,26-35,49,61
+packages/agentenv-daytona/tests/integration_tests/test_live_cli.py
+  s_471f2593c13d64::t_bf236c3d9e37fd 1,10,20,29,50
+packages/agentenv-daytona/tests/unit_tests/test_preview_domain.py
+  s_471f2593c13d64::t_2735fba5f321a9 9,19-22
+packages/agentenv-daytona/tests/unit_tests/test_registration.py
+  s_471f2593c13d64::t_02ae5f0de774fb 20,36-37,43,52,58,66,69-78
+packages/agentenv-daytona/tests/unit_tests/test_sandbox_files.py
+  s_471f2593c13d64::t_55b6b39cce1dee 1,9,14-15,17,19,47-52,60,103-104,121-122,135,141-142,147,161,163,167-168,172-189,198-203,208-209,217,219,222,227-228,233
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "500c1fdeb8945e08d82be63d5bc7878ec79921eb",
+  "prompts": {},
+  "sessions": {
+    "s_471f2593c13d64": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d62cc7948ffeKD1Hq6f0iu60TM",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
