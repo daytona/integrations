@@ -1,5 +1,16 @@
 # Changelog
 
+## [3.0.0](https://github.com/daytona/integrations/compare/convex-v2.2.1...convex-v3.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **convex:** migrate to the Daytona v2 API ([#190](https://github.com/daytona/integrations/issues/190))
+
+### Features
+
+* **convex:** migrate to the Daytona v2 API ([#190](https://github.com/daytona/integrations/issues/190)) ([cb8a14f](https://github.com/daytona/integrations/commit/cb8a14f46cdaa8f5b115d581034d1c871080bd51))
+
 ## [2.2.1](https://github.com/daytona/integrations/compare/convex-v2.2.0...convex-v2.2.1) (2026-12-16)
 
 
