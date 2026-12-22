@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/daytona/integrations/compare/daytona-adk-v1.0.0...daytona-adk-v2.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **adk-plugin:** migrate to the Daytona v2 API ([#164](https://github.com/daytona/integrations/issues/164))
+
+### Features
+
+* **adk-plugin:** migrate to the Daytona v2 API ([#164](https://github.com/daytona/integrations/issues/164)) ([0a5ee92](https://github.com/daytona/integrations/commit/0a5ee92d9027c72a892baf49e5e48ace1b506080))
+
 ## [1.0.0](https://github.com/daytona/integrations/compare/daytona-adk-v0.2.0...daytona-adk-v1.0.0) (2026-11-24)
 
 
