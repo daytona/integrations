@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/daytona/integrations/compare/pydantic-ai-daytona-v1.0.0...pydantic-ai-daytona-v2.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **pydantic-ai-daytona:** migrate to the Daytona v2 API ([#166](https://github.com/daytona/integrations/issues/166))
+
+### Features
+
+* **pydantic-ai-daytona:** migrate to the Daytona v2 API ([#166](https://github.com/daytona/integrations/issues/166)) ([addcb82](https://github.com/daytona/integrations/commit/addcb82b1b92f859ad9389825e60a56c8664b732))
+
 ## [1.0.0](https://github.com/daytona/integrations/compare/pydantic-ai-daytona-v0.2.1...pydantic-ai-daytona-v1.0.0) (2026-11-25)
 
 
