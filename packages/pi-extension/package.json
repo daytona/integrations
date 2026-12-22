@@ -1,6 +1,6 @@
 {
   "name": "@daytona/pi",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Pi coding agent extension that runs all tool calls inside a remote Daytona sandbox while the agent runs locally",
   "type": "module",
   "repository": {
