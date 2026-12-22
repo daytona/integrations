@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/daytona/integrations/compare/agentenv-daytona-v1.0.0...agentenv-daytona-v2.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **agentenv-daytona:** migrate to the Daytona v2 API ([#188](https://github.com/daytona/integrations/issues/188))
+
+### Features
+
+* **agentenv-daytona:** migrate to the Daytona v2 API ([#188](https://github.com/daytona/integrations/issues/188)) ([605838d](https://github.com/daytona/integrations/commit/605838ddda8e3fecbb44829c052cf4f6bb66a6bc))
+
 ## [1.0.0](https://github.com/daytona/integrations/compare/agentenv-daytona-v0.1.1...agentenv-daytona-v1.0.0) (2026-11-25)
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentenv-daytona"
-version = "1.0.0"
+version = "2.0.0"
 description = "Daytona sandbox provider (daytona-v2) for Scale AI's AgentEnv framework"
 readme = "README.md"
 requires-python = ">=3.11.4"
