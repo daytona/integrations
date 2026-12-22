@@ -155,9 +155,11 @@ test('pinned host-key options stay on the command line next to the private confi
 
 test('a token that could break out of the config line is refused before any transfer', async (t) => {
   const { local, url, reports } = setup(t)
-  await assert.rejects(
-    new HostGitManager().pushLocalToSandboxRemote('sandbox-1', url, 'token\nProxyCommand evil', INHERITED, 'opencode', local),
-    /SSH access token/,
-  )
+  for (const invalidToken of ['token\nProxyCommand evil', 'token\rProxyCommand evil', 'token\0ProxyCommand evil', '']) {
+    await assert.rejects(
+      new HostGitManager().pushLocalToSandboxRemote('sandbox-1', url, invalidToken, INHERITED, 'opencode', local),
+      /SSH access token/,
+    )
+  }
   assert.deepEqual(reports(), [])
 })
