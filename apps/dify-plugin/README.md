@@ -69,7 +69,7 @@ Use **List Sandboxes** to see what exists, and **Manage Sandbox** to change a sa
 - `pause` keeps the disk, memory, and running processes.
 - `resume` continues a paused sandbox where it left off.
 
-Sandboxes made by **Create Sandbox** are persistent, which these actions require. After `auto_stop_interval` minutes without activity (default 15) Daytona stops them, and after a year it stops them regardless; they are deleted only by **Destroy Sandbox**. The Daytona v2 API has no archived state, so the `archive` action of earlier plugin versions is gone: use `stop` instead.
+Sandboxes made by **Create Sandbox** are persistent, which these actions require. After `auto_stop_interval` minutes without activity (default 15) Daytona stops them, and after a day of continuous running it stops them regardless (Daytona plans cap a sandbox's lifetime at one day; the countdown restarts every time the sandbox starts). A stopped sandbox keeps its disk: start it again with `start`. They are deleted only by **Destroy Sandbox**. The Daytona v2 API has no archived state, so the `archive` action of earlier plugin versions is gone: use `stop` instead.
 
 #### Cleanup
 
