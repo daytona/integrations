@@ -114,7 +114,7 @@ If you're in a **github.com** repo and logged in via the GitHub CLI (`gh auth lo
 - `/merge` merges the branch into its base, and `/pr` opens a pull request.
 - **Forks** start a fresh sandbox and branch off the parent session's branch.
 
-The clone runs **inside the sandbox** through Daytona, once, right after the sandbox is created. Pushes run **on your machine**: the sandbox packs its new commits into a git bundle, and the extension pushes them with `git` and your `gh` login to the session's branch, so your GitHub credentials never reach a sandbox the agent works in, and the sandbox can't change where they go. The push only fast-forwards the session branch; a branch whose pushed history was rewritten is not pushed. Pushing needs `git` on your machine. A temporary git identity is configured in the sandbox so commits work out of the box.
+The clone runs **inside the sandbox** through Daytona, once, right after the sandbox is created. Pushes run **on your machine**: the sandbox packs its new commits into a git bundle, and the extension pushes them with `git` and your `gh` login to the session's branch. Your GitHub token is sent to the sandbox only for that initial clone, before any agent or repository code runs; it is never sent for a push, and the sandbox can't change where a push goes. The push only fast-forwards the session branch: a branch whose pushed history was rewritten, or that was deleted on GitHub, is not pushed. Pushing needs `git` on your machine. A temporary git identity is configured in the sandbox so commits work out of the box.
 
 > [!NOTE]
 > When you're not in a github.com repo (or `gh` isn't authenticated), push is disabled. The sandbox still gets a local git repo so the agent can commit, but nothing is pushed.

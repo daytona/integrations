@@ -74,17 +74,15 @@ async function doPush(target: PushTarget): Promise<PushResult> {
   const ref = `refs/heads/${branch}`
   const tracking = `refs/remotes/origin/${branch}`
 
-  // Cheap pre-check in the sandbox: nothing committed since the last push. The
-  // sandbox can make this skip a push, which is no more than not committing.
-  const pre = await execCommand(
-    sandbox,
-    `git rev-parse --verify --quiet ${shellQuote(`${ref}^{commit}`)} && ` +
-      `git rev-parse --verify --quiet ${shellQuote(`${tracking}^{commit}`)}`,
-    cwd,
-  )
-  const [tip, pushed] = pre.stdout.trim().split('\n')
-  if (!tip) throw new Error(`Branch ${branch} no longer exists in the sandbox.`)
-  if (tip === pushed) return { pushed: false }
+  // Nothing new when the sandbox's branch is where GitHub has it. The GitHub tip
+  // is read on the host, so the sandbox can't make unpushed commits look pushed.
+  const listed = await hostGit(tmpdir(), ['ls-remote', url, ref])
+  const remoteTip = listed
+    .split('\n')
+    .map((line) => line.split('\t'))
+    .find(([, name]) => name === ref)?.[0]
+  if (!remoteTip) throw new Error(`Branch ${branch} no longer exists on GitHub.`)
+  if (!(await sandboxStep(sandbox, cwd, branch, compareTip(ref, tracking, remoteTip)))) return { pushed: false }
 
   const dir = await mkdtemp(join(tmpdir(), 'pi-daytona-push-'))
   const remoteBundle = `/tmp/pi-push-${randomUUID()}.bundle`
@@ -100,30 +98,13 @@ async function doPush(target: PushTarget): Promise<PushResult> {
     const base = (await hostGit(dir, ['rev-parse', '--verify', `${ref}^{commit}`])).trim()
 
     // Bundle only the commits the sandbox has on top of the GitHub tip.
-    const pack = await execCommand(
-      sandbox,
-      [
-        `tip=$(git rev-parse --verify --quiet ${shellQuote(`${ref}^{commit}`)}) || exit 3`,
-        `if [ "$tip" = ${shellQuote(base)} ]; then git update-ref ${shellQuote(tracking)} "$tip"; exit 10; fi`,
-        `git cat-file -e ${shellQuote(`${base}^{commit}`)} 2>/dev/null || exit 4`,
-        `git merge-base --is-ancestor ${shellQuote(base)} "$tip" || exit 5`,
-        `git bundle create ${shellQuote(remoteBundle)} ${shellQuote(ref)} ${shellQuote(`^${base}`)} 2>&1 || exit 6`,
-      ].join('\n'),
-      cwd,
-    )
-    switch (pack.exitCode) {
-      case 0:
-        break
-      case 10:
-        return { pushed: false } // already on GitHub
-      case 3:
-        throw new Error(`Branch ${branch} no longer exists in the sandbox.`)
-      case 4:
-      case 5:
-        throw new Error(`${branch} on GitHub has commits the sandbox's branch doesn't include (not a fast-forward).`)
-      default:
-        throw new Error(`Could not bundle the sandbox's commits: ${pack.output.trim() || `exit ${pack.exitCode}`}`)
-    }
+    const bundled = await sandboxStep(sandbox, cwd, branch, [
+      ...compareTip(ref, tracking, base),
+      `git cat-file -e ${shellQuote(`${base}^{commit}`)} 2>/dev/null || exit 4`,
+      `git merge-base --is-ancestor ${shellQuote(base)} "$tip" || exit 5`,
+      `git bundle create ${shellQuote(remoteBundle)} ${shellQuote(ref)} ${shellQuote(`^${base}`)} 2>&1 || exit 6`,
+    ])
+    if (!bundled) return { pushed: false }
 
     const bundle = join(dir, 'push.bundle')
     await withRecovery(sandbox, () => sandbox.fs.downloadFile(remoteBundle, bundle))
@@ -133,11 +114,12 @@ async function doPush(target: PushTarget): Promise<PushResult> {
     const newTip = (await hostGit(dir, ['rev-parse', '--verify', `${ref}^{commit}`])).trim()
     if (newTip === base) return { pushed: false }
 
-    // Not forced: GitHub refuses anything but a fast-forward of the branch.
-    await hostGit(dir, ['push', '--no-verify', 'origin', `${newTip}:${ref}`])
+    // Only if GitHub still has the branch at `base` (which `newTip` fast-forwards):
+    // a branch deleted or moved meanwhile fails instead of being recreated or replaced.
+    await hostGit(dir, ['push', '--no-verify', `--force-with-lease=${ref}:${base}`, 'origin', `${newTip}:${ref}`])
 
-    // Record the push in the sandbox's tracking ref, so the next pre-check (and
-    // /sandbox's unpushed count) sees the branch as pushed. Best-effort.
+    // Record the push in the sandbox's tracking ref, so /sandbox's unpushed
+    // count sees the branch as pushed. Best-effort.
     await execCommand(sandbox, `git update-ref ${shellQuote(tracking)} ${shellQuote(newTip)}`, cwd).catch(
       () => undefined,
     )
@@ -145,6 +127,36 @@ async function doPush(target: PushTarget): Promise<PushResult> {
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined)
     await execCommand(sandbox, `rm -f ${shellQuote(remoteBundle)}`).catch(() => undefined)
+  }
+}
+
+/**
+ * Sandbox script lines: read the branch tip into `$tip`; when it equals
+ * `expected` (the GitHub tip), record that in the tracking ref (for /sandbox's
+ * unpushed count) and stop with nothing to push.
+ */
+function compareTip(ref: string, tracking: string, expected: string): string[] {
+  return [
+    `tip=$(git rev-parse --verify --quiet ${shellQuote(`${ref}^{commit}`)}) || exit 3`,
+    `if [ "$tip" = ${shellQuote(expected)} ]; then git update-ref ${shellQuote(tracking)} "$tip"; exit 10; fi`,
+  ]
+}
+
+/** Run a script built from {@link compareTip}: true to go on, false when there is nothing to push. */
+async function sandboxStep(sandbox: Sandbox, cwd: string, branch: string, lines: string[]): Promise<boolean> {
+  const res = await execCommand(sandbox, lines.join('\n'), cwd)
+  switch (res.exitCode) {
+    case 0:
+      return true
+    case 10:
+      return false
+    case 3:
+      throw new Error(`Branch ${branch} no longer exists in the sandbox.`)
+    case 4:
+    case 5:
+      throw new Error(`${branch} on GitHub has commits the sandbox's branch doesn't include (not a fast-forward).`)
+    default:
+      throw new Error(`Could not bundle the sandbox's commits: ${res.output.trim() || `exit ${res.exitCode}`}`)
   }
 }
 

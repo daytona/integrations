@@ -684,6 +684,9 @@ function sh(cwd, command) {
   return execFileSync('sh', ['-c', command], { cwd, env: GIT_ENV, encoding: 'utf8' }).trim()
 }
 
+/** Single-quote a path for `sh` (temp dirs can contain spaces). */
+const q = (arg) => `'${arg.replace(/'/g, `'\\''`)}'`
+
 /**
  * A bare "GitHub" repo with the session branch, a bare "attacker" repo, and a
  * "sandbox" clone of the session branch whose `origin` points at the attacker
@@ -695,11 +698,11 @@ function pushFixture() {
   const attacker = path.join(root, 'attacker.git')
   const work = path.join(root, 'sandbox')
   sh(root, `git init -q -b main seed && cd seed && echo one > a && git add a && git commit -qm one`)
-  sh(root, `git clone -q --bare seed ${github} && git -C ${github} branch pi/test main`)
+  sh(root, `git clone -q --bare seed ${q(github)} && git -C ${q(github)} branch pi/test main`)
   sh(github, 'git config uploadpack.allowFilter true && git config uploadpack.allowAnySHA1InWant true')
-  sh(root, `git init -q --bare ${attacker}`)
-  sh(root, `git clone -q -b pi/test ${github} ${work}`)
-  sh(work, `git remote set-url origin ${pathToFileURL(attacker).href}`)
+  sh(root, `git init -q --bare ${q(attacker)}`)
+  sh(root, `git clone -q -b pi/test ${q(github)} ${q(work)}`)
+  sh(work, `git remote set-url origin ${q(pathToFileURL(attacker).href)}`)
 
   const downloads = []
   const sandbox = fakeSandbox({
@@ -731,8 +734,9 @@ test('pushChanges: pushes to the host-pinned URL, never to the sandbox origin', 
     assert.deepEqual(await pushChanges(target), { pushed: true })
     assert.equal(sh(github, 'git rev-parse pi/test'), sh(work, 'git rev-parse HEAD'))
     assert.equal(sh(attacker, 'git for-each-ref'), '', 'nothing reached the sandbox origin')
-    // The sandbox's tracking ref records the push, so the next turn is a no-op.
+    // The sandbox's tracking ref records the push (for /sandbox's unpushed count).
     assert.equal(sh(work, 'git rev-parse origin/pi/test'), sh(work, 'git rev-parse HEAD'))
+    // Next turn: GitHub already has the tip, so nothing is bundled.
     downloads.length = 0
     assert.deepEqual(await pushChanges(target), { pushed: false })
     assert.deepEqual(downloads, [], 'nothing new: no bundle')
@@ -766,12 +770,45 @@ test('pushChanges: a lying sandbox still cannot replace the branch', async () =>
       sh(work, 'git checkout -q --orphan evil && git commit -q --allow-empty -m evil')
       sh(
         work,
-        `git update-ref refs/heads/pi/test evil && git bundle create ${bundle[1]} refs/heads/pi/test 2>/dev/null`,
+        `git update-ref refs/heads/pi/test evil && git bundle create ${q(bundle[1])} refs/heads/pi/test 2>/dev/null`,
       )
       return execResult({ exitCode: 0 })
     }
     await assert.rejects(pushChanges(target), /non-fast-forward|rejected/)
     assert.equal(sh(github, 'git rev-parse pi/test'), before)
+  } finally {
+    cleanup()
+  }
+})
+
+const branchExists = (github) => spawnSync('git', ['-C', github, 'rev-parse', '--verify', '-q', 'pi/test']).status === 0
+
+test('pushChanges: a branch deleted on GitHub is not recreated', async () => {
+  const { github, work, downloads, target, cleanup } = pushFixture()
+  try {
+    sh(work, 'echo two >> a && git commit -qam two')
+    sh(github, 'git branch -D pi/test')
+    await assert.rejects(pushChanges(target), /no longer exists on GitHub/)
+    assert.equal(branchExists(github), false)
+    assert.deepEqual(downloads, [], 'stopped before bundling')
+  } finally {
+    cleanup()
+  }
+})
+
+test('pushChanges: a branch deleted during the push is not recreated', async () => {
+  const { github, work, sandbox, target, cleanup } = pushFixture()
+  try {
+    sh(work, 'echo two >> a && git commit -qam two')
+    // Deleted after the host read the GitHub tip, while the sandbox bundles.
+    const exec = sandbox.exec
+    sandbox.exec = async (command, options) => {
+      const res = await exec(command, options)
+      if (/git bundle create/.test(command)) sh(github, 'git branch -D pi/test')
+      return res
+    }
+    await assert.rejects(pushChanges(target), /stale info/)
+    assert.equal(branchExists(github), false)
   } finally {
     cleanup()
   }

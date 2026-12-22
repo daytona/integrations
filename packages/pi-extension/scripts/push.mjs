@@ -67,6 +67,8 @@ const host = (command, cwd = tmp) =>
       GIT_COMMITTER_EMAIL: 't@t',
     },
   }).trim()
+/** Single-quote a path for `sh` (temp dirs can contain spaces). */
+const q = (arg) => `'${arg.replace(/'/g, `'\\''`)}'`
 
 // Records every request (and its Authorization header) sent to the sandbox's origin.
 const listener = `
@@ -90,7 +92,8 @@ try {
   // "GitHub": a bare repo with the session branch, and a file large enough to delta against.
   host(`git init -q -b main seed && cd seed && seq 1 20000 > data && echo one > a && git add . && git commit -qm one`)
   host(
-    `git clone -q --bare seed ${github} && git -C ${github} branch ${branch} main && git -C ${github} bundle create ${tmp}/seed.bundle ${branch} 2>/dev/null`,
+    `git clone -q --bare seed ${q(github)} && git -C ${q(github)} branch ${branch} main && ` +
+      `git -C ${q(github)} bundle create ${q(path.join(tmp, 'seed.bundle'))} ${branch} 2>/dev/null`,
   )
   host('git config uploadpack.allowFilter true && git config uploadpack.allowAnySHA1InWant true', github)
   const target = () => ({ sandbox, cwd, branch, url: pathToFileURL(github).href })
