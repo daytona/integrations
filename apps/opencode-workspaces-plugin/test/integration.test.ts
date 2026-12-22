@@ -157,11 +157,11 @@ describe.skipIf(!HAS_DAYTONA_KEY)('integration', () => {
   let serverProc: ChildProcess | null = null
   let serverPort: number
   let createdSandboxId: string | null = null
-  let daytona: Daytona
+  let daytona: Daytona['v2']
   let logOffset = 0
 
   beforeAll(async () => {
-    daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY })
+    daytona = new Daytona({ apiKey: process.env.DAYTONA_API_KEY }).v2
     serverPort = await freePort()
     testDir = join(tmpdir(), `integration-test-${Date.now()}`)
 
@@ -211,22 +211,19 @@ describe.skipIf(!HAS_DAYTONA_KEY)('integration', () => {
     // Sweep, rather than relying on createdSandboxId alone. That variable is only
     // assigned once the create request comes back, so anything that stops the
     // request returning — a hang, a client-side timeout, a failed assertion —
-    // used to leave a running sandbox behind with nothing recording its name.
-    // The plugin logs every workspace it starts building, so parse that instead.
+    // used to leave a running sandbox behind with nothing recording it.
+    // The plugin logs the id of every sandbox it creates, so parse that instead.
+    // Workspace sandboxes are persistent and never delete themselves.
     const doomed = new Set<string>()
     if (createdSandboxId) doomed.add(createdSandboxId)
-    for (const m of (await readLog()).slice(logOffset).matchAll(/create: start name=(\S+)/g)) {
-      doomed.add(`opencode-${m[1]}`)
+    for (const m of (await readLog()).slice(logOffset).matchAll(/v2\.create\(\) returned sandbox id=(\S+)/g)) {
+      doomed.add(m[1])
     }
 
-    for (const idOrName of doomed) {
-      console.log(`Deleting sandbox ${idOrName}...`)
-      try {
-        const sandbox = await daytona.v0.get(idOrName)
-        await daytona.v0.delete(sandbox)
-      } catch {
-        // Already gone, or never created — either way nothing to clean up.
-      }
+    for (const id of doomed) {
+      console.log(`Deleting sandbox ${id}...`)
+      // Already gone, or never created — either way nothing to clean up.
+      await daytona.delete(id).catch(() => undefined)
     }
 
     console.log('Removing test directory...')
@@ -266,15 +263,19 @@ describe.skipIf(!HAS_DAYTONA_KEY)('integration', () => {
 
     // Step 5: Verify sandbox
     console.log('\n=== Step 5: Verify sandbox contents ===')
-    const sandboxName = `opencode-${workspace.name}`
-    await sleep(5000)
-
-    const sandbox = await daytona.v0.get(sandboxName)
+    // The plugin logs the id of the sandbox it created for this workspace; a
+    // name lookup would go through the eventually consistent sandbox search.
+    const sandboxId = (await readLog()).slice(logOffset).match(/v2\.create\(\) returned sandbox id=(\S+)/)?.[1]
+    expect(sandboxId, 'sandbox id in the plugin log').toBeTruthy()
+    const sandbox = await daytona.get(sandboxId!)
     createdSandboxId = sandbox.id
+    expect(sandbox.name).toBe(`opencode-${workspace.name}`)
+    expect(sandbox.persistent).toBe(true)
 
-    const files = await sandbox.process.executeCommand('ls -la /home/daytona/workspace/repo')
-    console.log('Sandbox files:', files.result)
+    const files = await sandbox.exec('ls -la "$HOME/workspace/repo"')
+    console.log('Sandbox files:', files.stdout)
     expect(files.exitCode).toBe(0)
+    expect(files.stdout).toContain('README.md')
 
     // Step 6: Clean up workspace
     console.log('\n=== Step 6: Clean up workspace ===')

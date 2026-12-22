@@ -8,6 +8,7 @@ OpenCode plugin that provisions Daytona sandboxes as remote workspaces.
 
 - Create Daytona sandboxes as remote OpenCode workspaces
 - Automatic repository upload to sandbox
+- Idle workspaces stop and come back on next use, with their files intact
 - Preview URLs for web servers running in sandboxes
 - Sandbox cleanup when workspaces are removed
 
@@ -31,9 +32,11 @@ npm ci
 pwd   # note this path; it is used below
 ```
 
-`npm ci` installs the Daytona SDK 2.x (`@daytona/sdk` `^2.0.0`); sandboxes are managed through its `v0` namespace.
+`npm ci` installs the Daytona SDK (`@daytona/sdk` `^2.13.0`); sandboxes are managed through the Daytona v2 API (`daytona.v2`).
 
-Self-hosted / custom API URL: SDK 2.x targets Daytona Cloud only, so this plugin doesn't support a self-hosted Daytona. The last version built on Daytona SDK 0.x is the plugin at [`8b6d46e`](https://github.com/daytona/integrations/tree/8b6d46e907b22f4cd3471dfb58a81236ff8e5d3f/apps/opencode-workspaces-plugin).
+Daytona v0 API / self-hosted Daytona: this plugin uses only the Daytona v2 API, which targets Daytona Cloud (there is no custom API URL). The last version on the Daytona v0 API is the plugin at [`513ae4b`](https://github.com/daytona/integrations/tree/513ae4bad859ab00c9bd78c5d9b8ccb0e46ff651/apps/opencode-workspaces-plugin). For a self-hosted Daytona, use the last version built on Daytona SDK 0.x, at [`8b6d46e`](https://github.com/daytona/integrations/tree/8b6d46e907b22f4cd3471dfb58a81236ff8e5d3f/apps/opencode-workspaces-plugin).
+
+Upgrading from the Daytona v0 version: workspaces created with it are not carried over. Their sandboxes live on Daytona v0, which this version can't reach, so OpenCode reports such a workspace's sandbox as not found, and removing the workspace does not delete its v0 sandbox (those were created without auto-delete and stay stopped, keeping their disk). Before upgrading, remove the workspaces you no longer need with the v0 version, which deletes their sandboxes; otherwise delete their `opencode-<workspace name>` sandboxes in the [Daytona Dashboard](https://app.daytona.io/dashboard) and remove the workspaces in OpenCode. Then create new workspaces.
 
 Add a `file://` plugin spec to your project's `.opencode/opencode.jsonc`:
 
@@ -64,23 +67,23 @@ Or create a `.env` file in your project root:
 DAYTONA_API_KEY=your-api-key
 ```
 
-#### Creating sandboxes from a snapshot
+#### Creating sandboxes from an image
 
-By default, workspaces are created from the Daytona default snapshot. To create them from a specific [snapshot](https://www.daytona.io/docs/snapshots) instead, set `DAYTONA_SNAPSHOT` to the snapshot name:
+By default, workspaces are created from the Daytona default image (`daytona-base`: Debian with bash, curl and git, running as `root`), which has everything the plugin needs. To create them from a specific [image](https://www.daytona.com/docs/images) instead, set `DAYTONA_IMAGE` to a registered image name or `img_…` id:
 
 ```bash
-export DAYTONA_SNAPSHOT="my-snapshot"
+export DAYTONA_IMAGE="my-image"
 ```
 
 ```env
-DAYTONA_SNAPSHOT=my-snapshot
+DAYTONA_IMAGE=my-image
 ```
 
-The snapshot must already exist and be active in your organization; create one via the [Daytona Dashboard](https://app.daytona.io/dashboard/snapshots) or the Daytona CLI. If the name doesn't resolve, workspace creation fails with an error naming the missing snapshot rather than silently falling back to the default.
+The image must already be registered in your Daytona project (pulled from a registry or built); a bare registry reference such as `node:22` is not accepted. The image needs `bash`, `curl` and `tar`. If the image doesn't resolve, workspace creation fails with an error naming the missing image rather than silently falling back to the default.
 
-Leave `DAYTONA_SNAPSHOT` unset to keep the default behavior.
+`DAYTONA_SNAPSHOT`, the setting's name on the Daytona v0 API, is still read when `DAYTONA_IMAGE` is unset: Daytona brings v0 snapshots over to v2 as images. Leave both unset to keep the default behavior.
 
-Snapshots are also the way to skip the per-workspace OpenCode install. Workspace creation normally downloads OpenCode into each new sandbox; if your snapshot ships an executable at `/home/daytona/opencode`, the plugin detects it, skips the download, and serves from that binary instead. Pinning the binary in the snapshot is the single biggest win for workspace startup time.
+Images are also the way to skip the per-workspace OpenCode install. Workspace creation normally downloads OpenCode into each new sandbox; if your image ships an executable at `$HOME/opencode` (the sandbox user's home, `/root/opencode` for `root`), the plugin detects it, skips the download, and serves from that binary instead. Pinning the binary in the image is the single biggest win for workspace startup time.
 
 ### Running OpenCode
 
@@ -98,12 +101,24 @@ OPENCODE_EXPERIMENTAL_WORKSPACES=true opencode
 
 Once created, all commands run inside the remote sandbox.
 
+### Sandbox lifecycle
+
+Workspace sandboxes are persistent, and the plugin sets their lifecycle explicitly:
+
+- **Idle → stopped.** After 15 minutes without activity the sandbox stops. Its disk (the repository, installed tools, OpenCode's data) is kept; running processes end. An open OpenCode connection to the workspace counts as activity: it is a request to the sandbox's private, token-authenticated preview, which keeps the sandbox active while it is open.
+- **Back on next use.** When OpenCode reconnects to a stopped workspace, the plugin starts the sandbox and relaunches the OpenCode server.
+- **Stopped after a day of continuous running.** Daytona requires a lifetime limit and your plan caps it (one day on current plans), so the plugin sets one day. The countdown restarts every time the sandbox starts, and reaching it only stops the sandbox, keeping its disk: the next time OpenCode uses the workspace, the plugin starts it again, as after an idle stop.
+- **Never deleted by a timeout.** A workspace sandbox is deleted when you remove its workspace (or delete it in Daytona yourself). If creating a workspace fails partway (upload, install or server start), the plugin deletes the sandbox it had created.
+
+The OpenCode server in the sandbox listens on port 3096 behind a **private** preview URL: every request from OpenCode carries a short-lived, port-scoped token in the `X-Daytona-Preview-Token` header, which the plugin refreshes before it expires.
+
 ### Limitations
 
 The workspace is a snapshot of your repo, not a live mirror:
 
 - **Only the last commit is uploaded.** The plugin clones your repo at `--depth 1`, so uncommitted or unstaged changes don't travel to the sandbox — commit before `/warp`.
 - **A repo's own OpenCode config is not carried over.** Any committed `.opencode/` is excluded from the upload and `opencode.json` is overwritten with the plugin's own config, so per-repo OpenCode settings don't apply remotely (yet).
+- **Preview URLs of other ports must be exposed first.** The agent in the sandbox is told the preview URL format, but a port's URL answers 404 until the port is exposed, which you do in the [Daytona Dashboard](https://app.daytona.com/dashboard/sandboxes) (the sandbox → **Previews** → **Expose port**). Preview URLs are private: a browser opens them after you sign in to Daytona.
 - **Provider credentials are forwarded to the sandbox.** Model keys are passed in as sandbox environment variables (so the remote can call models) and are therefore visible in the Daytona dashboard.
 
 ### Removing a Workspace
@@ -157,7 +172,7 @@ ls -t ~/.local/share/opencode/log/*.log | head -1 | xargs grep -E "ERROR|daytona
 
 ### Running Tests
 
-Three suites test the plugin at increasing depth: an in-process registration/cleanup check, an API-level workspace create/delete, and a full terminal-UI round-trip.
+The suites test the plugin at increasing depth: offline adapter tests against a fake Daytona client, an in-process registration/cleanup check, API-level workspace create/delete (including from a custom image), and a full terminal-UI round-trip.
 
 Before running, install the following prerequisites:
 
@@ -172,9 +187,11 @@ Then run the tests:
 
 | Command | Covers |
 |---|---|
-| `npm test` | Runs all three files. |
+| `npm test` | Runs all five files. |
+| `npm test -- test/adapter.test.ts` | Offline (no key needed): drives the adapter against a fake Daytona v2 client — create options and lifecycle, `$HOME` paths, reattach by id or name, stopped/paused sandboxes, the server process, cleanup on failure, `DAYTONA_IMAGE`. |
 | `npm test -- test/plugin.test.ts` | Checks the plugin registers with OpenCode, and that a workspace whose creation fails partway deletes its sandbox instead of leaving it running (and billing). |
 | `npm test -- test/integration.test.ts` | Creates a workspace through the OpenCode API, confirms the sandbox exists, then deletes it. |
+| `npm test -- test/image.test.ts` | Creates a workspace with `DAYTONA_IMAGE` set to a non-default image (`node:22-bookworm`, imported into your project on first run; set `DAYTONA_TEST_IMAGE` to use another), and checks that an unknown image fails instead of falling back to the default. |
 | `npm test -- test/e2e-tui.test.ts` | Drives the real OpenCode terminal UI end to end: runs `/warp`, creates a Daytona workspace, and sends a chat message to confirm the sandbox replies. |
 
 ### Local Development
@@ -235,7 +252,9 @@ apps/opencode-workspaces-plugin/
 │       │   └── instructions.ts
 │       └── index.ts
 ├── test/
+│   ├── adapter.test.ts
 │   ├── e2e-tui.test.ts
+│   ├── image.test.ts
 │   ├── integration.test.ts
 │   └── plugin.test.ts
 ├── package.json
