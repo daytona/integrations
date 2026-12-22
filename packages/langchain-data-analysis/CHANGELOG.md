@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/daytona/integrations/compare/langchain-daytona-data-analysis-v1.0.0...langchain-daytona-data-analysis-v2.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **langchain-data-analysis:** migrate to the Daytona v2 API ([#167](https://github.com/daytona/integrations/issues/167))
+
+### Features
+
+* **langchain-data-analysis:** migrate to the Daytona v2 API ([#167](https://github.com/daytona/integrations/issues/167)) ([25469a5](https://github.com/daytona/integrations/commit/25469a54a6ed31b60badbf776dbbccabc0e75670))
+
 ## [1.0.0](https://github.com/daytona/integrations/compare/langchain-daytona-data-analysis-v0.2.3...langchain-daytona-data-analysis-v1.0.0) (2026-11-25)
 
 
