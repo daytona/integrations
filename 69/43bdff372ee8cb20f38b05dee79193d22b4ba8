@@ -1,0 +1,19 @@
+packages/opencode-plugin/test/host-git-transfer.test.cjs
+  s_fc715e1cf8c361::t_52fdfb57329676 158-163
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "6943bdff372ee8cb20f38b05dee79193d22b4ba8",
+  "prompts": {},
+  "sessions": {
+    "s_fc715e1cf8c361": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d63309fffffekJkUObuZBsym7V",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
