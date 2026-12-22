@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from agentenv_daytona import preview_domain
-from agentenv_daytona.preview_domain import pattern_from_template, preview_host_pattern
+from agentenv_daytona.preview_domain import preview_host_pattern
 
 
 @pytest.mark.parametrize(
@@ -15,6 +15,10 @@ from agentenv_daytona.preview_domain import pattern_from_template, preview_host_
         (
             "https://8080-0078c3e5-5c00-4503-adbc-bf52328e5305.daytonaproxy01.net",
             "*.daytonaproxy01.net",
+        ),
+        (
+            "https://8080-511aaf94-4f7b-45a6-847b-dc814d3cb28e.ash-1.daytonaproxy03.net",
+            "*.ash-1.daytonaproxy03.net",
         ),
         ("https://3000-sb-1.proxy-x.example/path?q=1", "*.proxy-x.example"),
         ("https://5432-abc.eu.preview.acme.dev", "*.eu.preview.acme.dev"),
@@ -36,18 +40,6 @@ def test_preview_url_gives_a_wildcard_for_its_proxy_domain(url: str, pattern: st
 def test_unrecognized_preview_urls_are_refused_not_guessed(url: str) -> None:
     with pytest.raises(ValueError):
         preview_host_pattern(url)
-
-
-def test_proxy_template_from_the_config_endpoint_gives_the_same_wildcard() -> None:
-    assert (
-        pattern_from_template("https://{{PORT}}-{{sandboxId}}.daytonaproxy01.net")
-        == "*.daytonaproxy01.net"
-    )
-
-
-def test_unrecognized_template_is_refused() -> None:
-    with pytest.raises(ValueError):
-        pattern_from_template("https://proxy.example/{{PORT}}/{{sandboxId}}")
 
 
 def test_no_daytonaproxy_domain_is_hardcoded_in_the_package() -> None:

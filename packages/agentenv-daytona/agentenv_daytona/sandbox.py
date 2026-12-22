@@ -1,55 +1,49 @@
 """A Daytona sandbox presented through AgentEnv's ``VmSandbox`` contract.
 
-Commands run as one-shot Daytona sessions: a session keeps stdout and stderr apart, which AgentEnv
-relies on when it reads base64 and checksums off stdout, and ``bash -c <quoted argv>`` keeps each
-argument intact whatever the sandbox's login shell is. Public ports are served by Daytona's preview
-proxy, so the sandbox opens no firewall ports.
+Each command runs as a process of its own, its argv passed as is (no shell in between), with stdout and stderr
+kept apart, which AgentEnv relies on when it reads base64 and checksums off stdout. Daytona starts the image's
+Docker daemon and reports when it answers. Exposed ports are public preview URLs, so the sandbox opens no
+firewall ports.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import shlex
-import time
-import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from agent_env.config import get_config
 from agent_env.providers.sandbox_providers.sandbox import NetworkPolicy, VmSandbox
 from agent_env.providers.sandbox_providers.sandbox_provider import SANDBOX_MODE_VM
-from daytona.v0 import (
-    DaytonaBadGatewayError,
+from daytona import (
     DaytonaConflictError,
     DaytonaConnectionError,
-    DaytonaConnectionTimeoutError,
+    DaytonaInternalServerError,
     DaytonaNotFoundError,
     DaytonaServiceUnavailableError,
-    DaytonaSessionEndedError,
     DaytonaTimeoutError,
-    SessionExecuteRequest,
 )
+from daytona.v2 import DockerNotReadyError, DockerWaitTimeoutError, PreconditionFailedError
 
 from agentenv_daytona import lifecycle, transfer
-from agentenv_daytona.image import DOCKER_START_SCRIPT
-from agentenv_daytona.network import policy_from_sandbox, update_fields
+from agentenv_daytona.config import PROVIDER_NAME
+from agentenv_daytona.network import policy_from_info, policy_input, settled_policy, wait_for_policy
 
 if TYPE_CHECKING:
     from agent_env.store.object_store import ObjectStore
 
 logger = logging.getLogger(__name__)
 
-# What exec reports when the transport drops without an exit status; exec_script retries only this.
+# What exec reports when a command has no exit status (the transport dropped, or it was stopped at its
+# deadline); exec_script retries only this.
 UNKNOWN_EXIT_CODE = -1
 # Failures of the transport, not of the command: they read as UNKNOWN_EXIT_CODE.
 _TRANSPORT_ERRORS = (
     DaytonaConnectionError,
-    DaytonaConnectionTimeoutError,
-    DaytonaBadGatewayError,
-    DaytonaServiceUnavailableError,
-    DaytonaSessionEndedError,
     DaytonaTimeoutError,
+    DaytonaServiceUnavailableError,
+    DaytonaInternalServerError,
 )
 
 
@@ -64,7 +58,7 @@ class _BytesReader:
 
 
 class _CompletedProcess:
-    """A finished session command as the process ``Sandbox.exec`` returns."""
+    """A finished command as the process ``Sandbox.exec`` returns."""
 
     def __init__(self, exit_code: int | None, stdout: str, stderr: str):
         self.stdout = _BytesReader(stdout)
@@ -76,14 +70,13 @@ class _CompletedProcess:
 
 
 class DaytonaSandbox(VmSandbox):
-    """A Daytona sandbox with a Docker daemon. ``raw`` is the SDK's ``AsyncSandbox``; the provider owns
+    """A Daytona sandbox with a Docker daemon. ``raw`` is the SDK's v2 ``AsyncSandbox``; the provider owns
     creation, ports and reconnect. ``read_raw`` re-reads the sandbox from the API, not the handle.
     """
 
-    type = "daytona"
+    type = PROVIDER_NAME
     _COMMAND_TIMEOUT = 10
-    _LOG_TAIL_LINES = 40
-    # Daytona refuses (409) a network update while it still applies the previous one, about 0.3 s.
+    # A policy update that raced another one (412) is read again and retried.
     _NETWORK_UPDATE_ATTEMPTS = 10
     _NETWORK_UPDATE_RETRY_DELAY = 0.5
     _DELETE_ATTEMPTS = 5
@@ -133,27 +126,22 @@ class DaytonaSandbox(VmSandbox):
                 await asyncio.sleep(self._DELETE_RETRY_DELAY)
 
     async def exec(self, *command: str) -> _CompletedProcess:
-        """Run argv in a session of its own; the inherited ``sudo`` prefixes stay, as commands run
-        as the sandbox's sudo-capable user."""
+        """Run argv as a process of its own, as root (the ``sudo`` AgentEnv prefixes is a no-op)."""
         return await self._run(command, timeout=None)
 
     async def _run(self, command: tuple[str, ...], *, timeout: float | None) -> _CompletedProcess:
-        session = f"ae-{uuid.uuid4().hex}"
-        process = self._raw.process
-        script = "bash -c " + shlex.quote(shlex.join(command))
-        request = SessionExecuteRequest(command=script, run_async=False)
         try:
-            await process.create_session(session)
-            seconds = None if timeout is None else max(1, int(timeout))
-            response = await process.execute_session_command(session, request, timeout=seconds)
+            result = await self._raw.process.run(
+                argv=list(command), timeout=timeout, execution_timeout=timeout
+            )
         except _TRANSPORT_ERRORS as exc:
             return _CompletedProcess(UNKNOWN_EXIT_CODE, "", f"{type(exc).__name__}: {exc}")
-        finally:
-            try:
-                await process.delete_session(session)
-            except Exception as exc:  # noqa: BLE001 - the command's own outcome matters more
-                logger.debug("Deleting session %s in %s failed: %s", session, self.sandbox_id, exc)
-        return _CompletedProcess(response.exit_code, response.stdout or "", response.stderr or "")
+        stderr = result.stderr or ""
+        if result.exit_code is None:
+            stderr += (
+                f"\n[agentenv-daytona] the command ended without an exit status ({result.reason})"
+            )
+        return _CompletedProcess(result.exit_code, result.stdout or "", stderr)
 
     async def _bounded(self, *command: str, timeout: float) -> tuple[int, str, str]:
         process = await self._run(command, timeout=timeout)
@@ -161,33 +149,30 @@ class DaytonaSandbox(VmSandbox):
         return await process.wait(), out.decode(), err.decode()
 
     async def wait_for_vm(self) -> None:
-        """Start dockerd, which Daytona leaves to the sandbox, and poll ``docker info`` until it
-        answers, within ``_VM_READY_TIMEOUT``."""
-        deadline = time.monotonic() + self._VM_READY_TIMEOUT
-        start = ("sudo", "bash", "-c", DOCKER_START_SCRIPT)
-        code, _, err = await self._bounded(*start, timeout=self._COMMAND_TIMEOUT * 3)
-        if code != 0:
-            logger.debug("Starting dockerd in %s exited %s: %s", self.sandbox_id, code, err)
-        polls = 0
-        while time.monotonic() < deadline:
-            polls += 1
-            remaining = max(0.001, min(self._COMMAND_TIMEOUT, deadline - time.monotonic()))
-            if (await self._bounded("sudo", "docker", "info", timeout=remaining))[0] == 0:
-                logger.info(
-                    "Docker ready in Daytona sandbox %s after %s polls", self.sandbox_id, polls
-                )
-                return
-            pause = min(self._VM_READY_POLL_INTERVAL, max(0.0, deadline - time.monotonic()))
-            await asyncio.sleep(pause)
-        log_tail = ("sudo", "tail", "-n", str(self._LOG_TAIL_LINES), "/var/log/dockerd.log")
-        _, tail, _ = await self._bounded(*log_tail, timeout=self._COMMAND_TIMEOUT)
-        raise RuntimeError(
-            f"Docker not ready in Daytona sandbox {self.sandbox_id} after {self._VM_READY_TIMEOUT}s "
-            f"({polls} polls); /var/log/dockerd.log tail:\n{tail}"
-        )
+        """Wait, within ``_VM_READY_TIMEOUT``, until the Docker daemon Daytona starts at boot answers."""
+        docker = self._raw.docker
+        try:
+            status = await docker.wait_until_ready(timeout=self._VM_READY_TIMEOUT)
+        except (DockerNotReadyError, DockerWaitTimeoutError) as exc:
+            raise RuntimeError(
+                f"Docker not ready in Daytona sandbox {self.sandbox_id}: {exc}"
+                f"{await self._docker_log_tail(getattr(exc, 'status', None))}"
+            ) from exc
+        logger.info("Docker ready in Daytona sandbox %s (%s)", self.sandbox_id, status.owner)
+
+    async def _docker_log_tail(self, status: Any) -> str:
+        process_id = getattr(status, "process_id", None)
+        if not process_id:
+            return ""
+        try:
+            page = await self._raw.process.connect(process_id).logs()
+            lines = "".join(frame.data for frame in page.items).splitlines()[-40:]
+        except Exception as exc:  # noqa: BLE001 - the log is a hint; the failure itself is reported
+            return f" (its log could not be read: {exc})"
+        return "; Docker's log ends:\n" + "\n".join(lines)
 
     async def setup_vm_for_gateway(self, exposed_ports: list[int] | None = None) -> None:
-        """Start Docker and require Compose v2, which ``deploy_env`` uses; ports need no firewall."""
+        """Wait for Docker and require Compose v2, which ``deploy_env`` uses; ports need no firewall."""
         await self.wait_for_vm()
         compose = ("sudo", "docker", "compose", "version")
         code, version, err = await self._bounded(*compose, timeout=self._COMMAND_TIMEOUT)
@@ -218,20 +203,25 @@ class DaytonaSandbox(VmSandbox):
             source.close()
 
     async def apply_network_policy(self, policy: NetworkPolicy) -> None:
-        """Replace the sandbox's egress policy, waiting out an update Daytona is still applying."""
+        """Replace the sandbox's egress policy and wait until Daytona applies it. The update names the
+        policy revision it replaces, so one that raced another update is read again and retried."""
         for attempt in range(1, self._NETWORK_UPDATE_ATTEMPTS + 1):
+            current = await self._raw.get_network_policy()
             try:
-                await self._raw.update_network_settings(**update_fields(policy))
+                await self._raw.update_network_policy(
+                    network_policy=policy_input(policy), if_match=current.etag
+                )
                 break
-            except DaytonaConflictError:
+            except PreconditionFailedError:
                 if attempt == self._NETWORK_UPDATE_ATTEMPTS:
                     raise
                 await asyncio.sleep(self._NETWORK_UPDATE_RETRY_DELAY)
+        await wait_for_policy(self._raw)
         self.network_policy = policy
 
     async def _allow_download_hosts(self, signed_urls: list[str | None]) -> None:
         await transfer.allow_hosts(self, transfer.url_hosts(signed_urls))
-        self.network_policy = policy_from_sandbox(await self.read_raw())
+        self.network_policy = policy_from_info(await settled_policy(self._raw))
 
     async def _load_tarballs(self, artifacts: list[Any]) -> None:
         """Load image tarballs, first letting a restricted sandbox reach their signed download hosts.

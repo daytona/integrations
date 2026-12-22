@@ -1,9 +1,12 @@
-"""Creating Daytona sandboxes without leaking any: rate-limit retries, and cleanup when a create is
-cancelled or fails after Daytona already made the sandbox.
+"""Creating Daytona sandboxes without leaking any: retries, and cleanup when a create is cancelled or
+fails after Daytona may already have made the sandbox.
 
-A cancelled caller gets its ``CancelledError`` at once, while the create it started is left to finish
-and its sandbox, which nothing else holds, is deleted. A failed create may still have made a sandbox
-(its response lost, or start timed out), so the sandbox's unique name is looked up and deleted.
+Every create names its sandbox, and a named create is idempotent: Daytona derives its idempotency key
+from the name, so the same create sent again returns the sandbox the first one made (or makes it, if
+the first never arrived). A create whose answer was lost is therefore sent again, and a create that
+failed or was cancelled is reclaimed by sending it once more without waiting and deleting what comes
+back. A cancelled caller gets its ``CancelledError`` at once, while the create it started finishes and
+its sandbox is deleted.
 """
 
 from __future__ import annotations
@@ -15,30 +18,37 @@ from collections.abc import Callable, Coroutine, Hashable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from daytona.v0 import (
+from daytona import (
     DaytonaAuthenticationError,
-    DaytonaAuthorizationError,
     DaytonaBadRequestError,
     DaytonaConflictError,
     DaytonaForbiddenError,
     DaytonaNotFoundError,
-    DaytonaRateLimitError,
     DaytonaUnprocessableEntityError,
-    DaytonaValidationError,
+)
+from daytona.v2 import (
+    LimitExceededError,
+    RateLimitError,
+    SandboxCreateConnectionError,
+    SandboxCreateRequestTimeoutError,
+    SandboxTerminalStateError,
 )
 
 logger = logging.getLogger(__name__)
 
 _reapers: set[asyncio.Future[Any]] = set()
-# The API refused the request itself, so no sandbox exists to clean up.
+# The API refused the request itself, so no sandbox exists to clean up. A full organization
+# (LIMIT_EXCEEDED) frees up only when other sandboxes end, so it is not retried here either.
 _REJECTED = (
     DaytonaAuthenticationError,
-    DaytonaAuthorizationError,
     DaytonaForbiddenError,
     DaytonaBadRequestError,
     DaytonaUnprocessableEntityError,
-    DaytonaValidationError,
+    LimitExceededError,
 )
+# The create may have arrived and made the sandbox; sending it again returns that sandbox.
+_ANSWER_LOST = (SandboxCreateRequestTimeoutError, SandboxCreateConnectionError)
+_GONE_STATES = ("destroying", "destroyed")
 
 
 @dataclass
@@ -115,23 +125,12 @@ async def _close_at_shutdown(client: _Client, key: Hashable) -> None:
 
 @dataclass(frozen=True)
 class Retry:
-    """How rate-limited creates are retried and how hard cleanup tries."""
+    """How creates are retried and how hard cleanup tries."""
 
     attempts: int
     base_delay: float
     reclaim_attempts: int
     reclaim_delay: float
-
-
-def _retry_after(headers: Mapping[str, Any] | None) -> float | None:
-    """The server's ``Retry-After*`` hint in seconds, when it sends one."""
-    for key, value in (headers or {}).items():
-        if str(key).lower().startswith("retry-after"):
-            try:
-                return float(value)
-            except (TypeError, ValueError):
-                return None
-    return None
 
 
 async def being_destroyed(raw: Any) -> bool:
@@ -145,7 +144,7 @@ async def being_destroyed(raw: Any) -> bool:
         Exception
     ):  # noqa: BLE001 - unknown counts as "not yet", which only costs another attempt
         return False
-    return str(getattr(raw.desired_state, "value", raw.desired_state)) == "destroyed"
+    return str(raw.state) in _GONE_STATES
 
 
 async def delete_sandbox(raw: Any, name: str, retry: Retry) -> bool:
@@ -166,30 +165,71 @@ async def delete_sandbox(raw: Any, name: str, retry: Retry) -> bool:
                 attempt + 1,
                 exc,
             )
-        except Exception as exc:  # noqa: BLE001 - retried, then reported; the TTL is the backstop
+        except (
+            Exception
+        ) as exc:  # noqa: BLE001 - retried, then reported; its lifetime is the backstop
             logger.warning(
                 "Deleting Daytona sandbox %s failed (attempt %s): %s", name, attempt + 1, exc
             )
         if attempt + 1 < retry.reclaim_attempts:
             await asyncio.sleep(retry.reclaim_delay * 2**attempt)
     logger.error(
-        "Daytona sandbox %s could not be deleted and runs until its TTL; delete it by name", name
+        "Daytona sandbox %s could not be deleted and runs until its lifetime ends; delete it by name",
+        name,
     )
     return False
 
 
-async def delete_named(client: Any, name: str, retry: Retry) -> None:
-    """Delete the sandbox called ``name`` if Daytona made one; logged by name if that can't be confirmed."""
+async def delete_by_id(client: Any, sandbox_id: str, name: str, retry: Retry) -> None:
+    """Delete the sandbox ``sandbox_id`` (a failed create's), unless it is gone already. A lookup that keeps
+    failing is reported, not raised: the caller's own error matters more, and the lifetime ends it.
+    """
     for attempt in range(retry.reclaim_attempts):
         try:
-            raw = await client.v0.get(name)
+            raw = await client.v2.get(sandbox_id)
         except DaytonaNotFoundError:
+            return
+        except Exception as exc:  # noqa: BLE001 - retried, then reported
+            logger.warning(
+                "Looking up Daytona sandbox %s (%s) failed (attempt %s): %s",
+                name,
+                sandbox_id,
+                attempt + 1,
+                exc,
+            )
+            if attempt + 1 < retry.reclaim_attempts:
+                await asyncio.sleep(retry.reclaim_delay * 2**attempt)
+            continue
+        if str(raw.state) not in _GONE_STATES:
+            await delete_sandbox(raw, name, retry)
+        return
+    logger.error(
+        "Daytona sandbox %s (%s) may be left running until its lifetime ends; delete it by id",
+        name,
+        sandbox_id,
+    )
+
+
+async def reclaim(client: Any, image: str, kwargs: Mapping[str, Any], retry: Retry) -> None:
+    """Delete the sandbox a create that did not complete may have made: the same create, sent again without
+    waiting, returns it (or makes it, if the first never arrived), and it is deleted. Logged by name if that
+    can't be confirmed."""
+    name = str(kwargs["name"])
+    for attempt in range(retry.reclaim_attempts):
+        try:
+            raw = await client.v2.create(image, **{**kwargs, "wait_seconds": 0})
+        except SandboxTerminalStateError as exc:
+            await delete_by_id(client, exc.sandbox_id, name, retry)
+            return
+        except _REJECTED as exc:
+            # Refused now, so the first create was refused too, or its sandbox is gone already.
+            logger.info("Reclaiming Daytona sandbox %s: the create is refused (%s)", name, exc)
             return
         except (
             Exception
         ) as exc:  # noqa: BLE001 - retried, then reported; never masks the caller's error
             logger.warning(
-                "Looking up Daytona sandbox %s failed (attempt %s): %s", name, attempt + 1, exc
+                "Reclaiming Daytona sandbox %s failed (attempt %s): %s", name, attempt + 1, exc
             )
             if attempt + 1 < retry.reclaim_attempts:
                 await asyncio.sleep(retry.reclaim_delay * 2**attempt)
@@ -198,45 +238,71 @@ async def delete_named(client: Any, name: str, retry: Retry) -> None:
             logger.info("Deleted Daytona sandbox %s, made by a create that did not complete", name)
         return
     logger.error(
-        "A Daytona sandbox named %s may be left running until its TTL; delete it by name", name
+        "A Daytona sandbox named %s may be left running until its lifetime ends; delete it by name",
+        name,
     )
 
 
-def _reap_when_done(client: Any, task: asyncio.Future[Any], name: str, retry: Retry) -> None:
+def _spawn(cleanup: Coroutine[Any, Any, object]) -> None:
+    """Run ``cleanup`` on its own, held until it is done: its caller is being cancelled."""
+    reaper = asyncio.ensure_future(cleanup)
+    _reapers.add(reaper)
+    reaper.add_done_callback(_reapers.discard)
+
+
+def _reap_when_done(
+    client: Any, task: asyncio.Future[Any], image: str, kwargs: Mapping[str, Any], retry: Retry
+) -> None:
     """Once ``task``, a create nothing awaits anymore, settles, delete the sandbox it made."""
 
     def reap(done: asyncio.Future[Any]) -> None:
         cleanup: Coroutine[Any, Any, object]
         if done.cancelled() or done.exception() is not None:
-            cleanup = delete_named(client, name, retry)
+            cleanup = reclaim(client, image, kwargs, retry)
         else:
-            cleanup = delete_sandbox(done.result(), name, retry)
-        reaper = asyncio.ensure_future(cleanup)
-        _reapers.add(reaper)
-        reaper.add_done_callback(_reapers.discard)
+            cleanup = delete_sandbox(done.result(), str(kwargs["name"]), retry)
+        _spawn(cleanup)
 
     task.add_done_callback(reap)
 
 
-async def create(client: Any, params: Any, *, timeout: float, retry: Retry) -> Any:
-    """``client.v0.create(params)``, retried while rate limited, leaving no sandbox behind on failure."""
-    name = params.name
+async def create(client: Any, image: str, kwargs: Mapping[str, Any], *, retry: Retry) -> Any:
+    """``client.v2.create(image, **kwargs)``: sent again when its answer was lost or Daytona is still busy
+    after the SDK's own retries, and leaving no sandbox behind when it fails."""
     for attempt in range(retry.attempts):
-        task = asyncio.ensure_future(client.v0.create(params, timeout=timeout))
+        last = attempt + 1 == retry.attempts
+        task = asyncio.ensure_future(client.v2.create(image, **kwargs))
         try:
             return await asyncio.shield(task)
         except asyncio.CancelledError:
-            _reap_when_done(client, task, name, retry)
+            _reap_when_done(client, task, image, kwargs, retry)
             raise
-        except DaytonaRateLimitError as exc:
-            if attempt + 1 == retry.attempts:
+        except _ANSWER_LOST as exc:
+            if last:
+                await reclaim(client, image, kwargs, retry)
                 raise
-            delay = _retry_after(exc.headers) or retry.base_delay * 2**attempt
-            logger.warning("Daytona rate-limited a sandbox create; retrying in %ss", delay)
-            await asyncio.sleep(min(delay, 60))
+            logger.warning("A Daytona sandbox create got no answer (%s); sending it again", exc)
+            try:
+                await asyncio.sleep(retry.base_delay * 2**attempt)
+            except asyncio.CancelledError:
+                # The unanswered create may have made the sandbox.
+                _spawn(reclaim(client, image, kwargs, retry))
+                raise
         except _REJECTED:
             raise
+        except RateLimitError as exc:
+            if last:
+                raise
+            hint = exc.retry_after_seconds
+            delay = min(60.0, hint if hint is not None else retry.base_delay * 2**attempt)
+            logger.warning(
+                "Daytona is busy (%s); trying the sandbox create again in %ss", exc, delay
+            )
+            await asyncio.sleep(delay)
+        except SandboxTerminalStateError as exc:
+            await delete_by_id(client, exc.sandbox_id, str(kwargs["name"]), retry)
+            raise
         except BaseException:
-            await delete_named(client, name, retry)
+            await reclaim(client, image, kwargs, retry)
             raise
     raise AssertionError("unreachable")

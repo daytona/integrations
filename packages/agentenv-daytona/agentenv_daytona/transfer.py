@@ -1,9 +1,9 @@
 """Moving bytes onto a Daytona sandbox, and letting a restricted sandbox reach its downloads.
 
-Uploads go through Daytona's file API as parts in ``/tmp`` (the target may be root-owned), joined by
-root and checked against the local sha256. A restricted sandbox's allowlist is widened by the hosts of
-the signed URLs it is about to download from, under a per-sandbox lock, from the policy Daytona reports
-rather than a cached copy, so concurrent downloads never drop each other's hosts.
+Uploads go through Daytona's file API as parts in ``/tmp``, joined by a command and checked against
+the local sha256. A restricted sandbox's allowlist is widened by the hosts of the signed URLs it is
+about to download from, under a per-sandbox lock, from the policy Daytona reports rather than a cached
+copy, so concurrent downloads never drop each other's hosts.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator
 from typing import IO, TYPE_CHECKING
 from urllib.parse import urlparse
 
-from agentenv_daytona.network import policy_from_sandbox
+from agentenv_daytona.network import policy_from_info, settled_policy
 
 if TYPE_CHECKING:
     from agentenv_daytona.sandbox import DaytonaSandbox
@@ -54,7 +54,7 @@ async def upload(sandbox: DaytonaSandbox, parts: AsyncIterator[bytes], vm_path: 
 
     async def put(path: str, part: bytes) -> None:
         try:
-            await sandbox.raw.fs.upload_file(part, path)
+            await sandbox.raw.fs.write_bytes(path, part)
         finally:
             gate.release()
 
@@ -96,11 +96,11 @@ async def allow_hosts(sandbox: DaytonaSandbox, hosts: set[str]) -> None:
         return
     key = (asyncio.get_running_loop(), sandbox.sandbox_id)
     async with _policy_locks.setdefault(key, asyncio.Lock()):
-        policy = policy_from_sandbox(await sandbox.read_raw())
+        policy = policy_from_info(await settled_policy(sandbox.raw))
         if policy is None:
             raise RuntimeError(
-                f"Daytona sandbox {sandbox.sandbox_id} applies an egress policy agent-env cannot express, "
-                "so it cannot be widened safely for downloads"
+                f"Daytona sandbox {sandbox.sandbox_id} applies an egress policy agent-env cannot express "
+                "or Daytona has not applied, so it cannot be widened safely for downloads"
             )
         if not policy.restricts_egress:
             return

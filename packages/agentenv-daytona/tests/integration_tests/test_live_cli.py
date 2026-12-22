@@ -1,4 +1,4 @@
-"""AgentEnv's bundled hello task through the real ``agent-env`` CLI, on Daytona."""
+"""AgentEnv's bundled hello task through the real ``agent-env`` CLI, on Daytona (``daytona-v2``)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests.integration_tests.conftest import LIVE, config_toml
+from tests.integration_tests.conftest import LIVE, PROVIDER, config_toml
 
 pytestmark = [LIVE]
 
@@ -17,7 +17,7 @@ def run_hello(project: Path, config: str) -> subprocess.CompletedProcess[str]:
     (project / ".agentenv" / "config.toml").write_text(config)
     env = {key: value for key, value in os.environ.items() if key != "AGENT_ENV_CONFIG"}
     return subprocess.run(
-        [sys.executable, "-m", "agent_env.cli", "run", "hello", "--sandbox", "daytona"],
+        [sys.executable, "-m", "agent_env.cli", "run", "hello", "--sandbox", PROVIDER],
         cwd=project,
         env=env,
         capture_output=True,
@@ -26,7 +26,7 @@ def run_hello(project: Path, config: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_hello_passes_on_daytona_and_tears_its_sandbox_down(
+def test_hello_passes_on_daytona_v2_and_tears_its_sandbox_down(
     tmp_path: Path, live_config: Path
 ) -> None:
     result = run_hello(tmp_path, config_toml(daytona_by_default=True))
@@ -47,4 +47,4 @@ def test_a_rejected_api_key_fails_the_run_with_an_authentication_error(
         del os.environ["DAYTONA_BOGUS_KEY"]
 
     assert result.returncode != 0
-    assert "DaytonaAuthenticationError" in result.stdout + result.stderr
+    assert "AuthenticationError" in result.stdout + result.stderr
