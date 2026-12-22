@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/daytona/integrations/compare/pi-extension-v1.0.0...pi-extension-v2.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **pi-extension:** migrate to the Daytona v2 API ([#169](https://github.com/daytona/integrations/issues/169))
+
+### Features
+
+* **pi-extension:** migrate to the Daytona v2 API ([#169](https://github.com/daytona/integrations/issues/169)) ([22c63d2](https://github.com/daytona/integrations/commit/22c63d2aca4748b4d66c73d3a15b2e23f480482f))
+
 ## [1.0.0](https://github.com/daytona/integrations/compare/pi-extension-v0.191.2...pi-extension-v1.0.0) (2026-11-24)
 
 
