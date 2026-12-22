@@ -1,0 +1,21 @@
+README.md
+  s_cf7d46d67c6012::t_f5fc28a35f9447 30
+apps/opencode-workspaces-plugin/README.md
+  s_cf7d46d67c6012::t_3323cd9020dd67 17
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "fb07cd52f3887dd9db443900907c8bd1d6e82c11",
+  "prompts": {},
+  "sessions": {
+    "s_cf7d46d67c6012": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_e63422cfeffess5loRa33WVqB0",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
