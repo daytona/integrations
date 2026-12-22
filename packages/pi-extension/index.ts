@@ -44,8 +44,9 @@ import {
   mergeBranch,
   parseRepoSlug,
   prUrl,
+  repoUrl,
 } from './src/github.ts'
-import { pushChanges } from './src/sync.ts'
+import { type PushTarget, pushChanges } from './src/sync.ts'
 
 /** Session custom-entry type recording the sandbox bound to this session. */
 const SESSION_ENTRY = 'daytona-session'
@@ -155,8 +156,7 @@ export default function (pi: ExtensionAPI) {
       if (!ok) return
       try {
         // Push the agent's latest commits first so the merge includes them.
-        const token = await getGithubToken(pi)
-        await pushChanges({ sandbox: active.sandbox, cwd: active.cwd, syncConfigured: true }, token)
+        await pushChanges(pushTarget(active, active.git))
         const res = await mergeBranch(pi, slug, base, branch)
         if (!res.ok) {
           ctx.ui.notify(`Merge failed: ${res.message}`, 'error')
@@ -324,8 +324,8 @@ export default function (pi: ExtensionAPI) {
 
         if (slug && token) {
           // Each session gets its own GitHub branch pi/<short-session-id>. We create
-          // the ref on GitHub first (off the base), then clone that branch so
-          // the sandbox has an upstream to push back to (see sync.ts).
+          // the ref on GitHub first (off the base), then clone that branch; the
+          // host pushes the sandbox's commits back to it (see sync.ts).
           const branch = `pi/${shortId(sessionId)}`
           let base = stringFlag(pi.getFlag('branch'))
           // A fork branches off the parent session's branch.
@@ -342,9 +342,10 @@ export default function (pi: ExtensionAPI) {
           await ensureBranch(pi, slug, branch, sha)
           // Clone over HTTPS with the token regardless of the origin's format
           // (a detected origin may be SSH, which the token can't authenticate).
-          const cloneUrl = `https://github.com/${slug.owner}/${slug.repo}.git`
+          // This is the only time the token is sent to the sandbox: it was just
+          // created, and no agent or repository code has run in it yet.
           setStatus(ctx, `☁ daytona · cloning ${slug.owner}/${slug.repo}…`)
-          await sandbox.git.clone(cloneUrl, { path: cwd, branch, username: 'x-access-token', password: token })
+          await sandbox.git.clone(repoUrl(slug), { path: cwd, branch, username: 'x-access-token', password: token })
           git = { slug, base, branch }
         } else {
           // Not a github.com repo, or no gh token: clone read-only, no push.
@@ -405,8 +406,7 @@ export default function (pi: ExtensionAPI) {
   pi.on('agent_end', async (_event, ctx) => {
     if (!active?.git) return
     try {
-      const token = await getGithubToken(pi)
-      const res = await pushChanges({ sandbox: active.sandbox, cwd: active.cwd, syncConfigured: true }, token)
+      const res = await pushChanges(pushTarget(active, active.git))
       if (res.pushed) {
         ctx.ui.notify(
           `Pushed ${active.git.branch} → ${compareUrl(active.git.slug, active.git.base, active.git.branch)}`,
@@ -447,8 +447,7 @@ export default function (pi: ExtensionAPI) {
       // it doesn't leak.
       if (current.git) {
         try {
-          const token = await getGithubToken(pi)
-          await pushChanges({ sandbox: current.sandbox, cwd: current.cwd, syncConfigured: true }, token)
+          await pushChanges(pushTarget(current, current.git))
           // Delete the branch only if it contributed nothing (HEAD == base on
           // GitHub). Compare on the remote — local ahead-of-remote is 0 right
           // after the push and would wrongly flag branches with real work.
@@ -481,6 +480,11 @@ function latestSessionEntry(ctx: ExtensionContext): SessionEntryData | undefined
     }
   }
   return undefined
+}
+
+/** Push the session branch to the GitHub repo recorded on the host — never to a sandbox remote. */
+function pushTarget(active: ActiveSandbox, git: GitTarget): PushTarget {
+  return { sandbox: active.sandbox, cwd: active.cwd, branch: git.branch, url: repoUrl(git.slug) }
 }
 
 /** Reap the sandboxes of sessions that are no longer in Pi's session list (best-effort). */

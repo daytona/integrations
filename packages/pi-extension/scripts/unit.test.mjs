@@ -4,18 +4,22 @@
  */
 
 /**
- * Offline unit tests: the lifecycle, recovery, tool, and preview logic against
- * fakes shaped like the Daytona v2 SDK, plus a contract check that the real
- * SDK still has every member the extension calls. No API key or network.
+ * Offline unit tests: the lifecycle, recovery, tool, preview, and push logic
+ * against fakes shaped like the Daytona v2 SDK (the push against local git
+ * repos), plus a contract check that the real SDK still has every member the
+ * extension calls. No API key or network.
  *
  * Run: npm test
  */
 
 import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Daytona, DaytonaBadRequestError, DaytonaNotFoundError } from '@daytona/sdk'
 import * as v2 from '@daytona/sdk/v2'
 
@@ -30,6 +34,7 @@ const sandboxMod = await jiti.import(path.join(root, 'src/sandbox.ts'))
 const lifecycle = await jiti.import(path.join(root, 'src/lifecycle.ts'))
 const { createBashOps, createReadOps, createWriteOps } = await jiti.import(path.join(root, 'src/ops.ts'))
 const { previewText } = await jiti.import(path.join(root, 'src/tools.ts'))
+const { pushChanges } = await jiti.import(path.join(root, 'src/sync.ts'))
 
 /** A fake v2 Sandbox: records calls; lifecycle methods move `state` like the real one. */
 function fakeSandbox({ id = 'sbx_test', state = 'started', labels, settlesTo = 'stopped', ...overrides } = {}) {
@@ -140,8 +145,10 @@ test('real SDK: every member the extension calls exists', async () => {
   ]) {
     assert.ok(sandbox.has(m), `Sandbox.${m}`)
   }
-  for (const m of ['readBytes', 'writeText']) assert.ok(members(v2.FileSystemService).has(m), `fs.${m}`)
-  for (const m of ['clone', 'status', 'push']) assert.ok(members(v2.GitService).has(m), `git.${m}`)
+  for (const m of ['readBytes', 'writeText', 'downloadFile']) {
+    assert.ok(members(v2.FileSystemService).has(m), `fs.${m}`)
+  }
+  for (const m of ['clone', 'status']) assert.ok(members(v2.GitService).has(m), `git.${m}`)
   for (const m of ['previewLink', 'expose', 'iterEndpoints']) assert.ok(members(v2.PortsService).has(m), `ports.${m}`)
 
   const dt = new Daytona({ apiKey: 'dtn_offline_contract_test' })
@@ -661,4 +668,111 @@ test('previewText: never reports a tokenless (public) link as private', async ()
   const text = await previewText(sandbox, 3000, false)
   assert.match(text, /public/)
   assert.doesNotMatch(text, /Token/)
+})
+
+// --- push (local git repos stand in for GitHub and the sandbox) ---
+
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'pi-test',
+  GIT_AUTHOR_EMAIL: 'pi@test',
+  GIT_COMMITTER_NAME: 'pi-test',
+  GIT_COMMITTER_EMAIL: 'pi@test',
+}
+
+function sh(cwd, command) {
+  return execFileSync('sh', ['-c', command], { cwd, env: GIT_ENV, encoding: 'utf8' }).trim()
+}
+
+/**
+ * A bare "GitHub" repo with the session branch, a bare "attacker" repo, and a
+ * "sandbox" clone of the session branch whose `origin` points at the attacker
+ * (as a compromised agent would set it). The fake sandbox runs commands locally.
+ */
+function pushFixture() {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-push-test-'))
+  const github = path.join(root, 'github.git')
+  const attacker = path.join(root, 'attacker.git')
+  const work = path.join(root, 'sandbox')
+  sh(root, `git init -q -b main seed && cd seed && echo one > a && git add a && git commit -qm one`)
+  sh(root, `git clone -q --bare seed ${github} && git -C ${github} branch pi/test main`)
+  sh(github, 'git config uploadpack.allowFilter true && git config uploadpack.allowAnySHA1InWant true')
+  sh(root, `git init -q --bare ${attacker}`)
+  sh(root, `git clone -q -b pi/test ${github} ${work}`)
+  sh(work, `git remote set-url origin ${pathToFileURL(attacker).href}`)
+
+  const downloads = []
+  const sandbox = fakeSandbox({
+    async exec(command, options) {
+      const res = spawnSync('sh', ['-c', command], { cwd: options?.cwd ?? root, env: GIT_ENV, encoding: 'utf8' })
+      return execResult({
+        exitCode: res.status,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        output: res.stdout + res.stderr,
+      })
+    },
+    fs: {
+      async downloadFile(remote, local) {
+        downloads.push(remote)
+        copyFileSync(remote, local)
+      },
+    },
+  })
+  const target = { sandbox, cwd: work, branch: 'pi/test', url: pathToFileURL(github).href }
+  const cleanup = () => rmSync(root, { recursive: true, force: true })
+  return { github, attacker, work, sandbox, target, downloads, cleanup }
+}
+
+test('pushChanges: pushes to the host-pinned URL, never to the sandbox origin', async () => {
+  const { github, attacker, work, target, downloads, cleanup } = pushFixture()
+  try {
+    sh(work, 'echo two >> a && git commit -qam two && echo three > b && git add b && git commit -qm three')
+    assert.deepEqual(await pushChanges(target), { pushed: true })
+    assert.equal(sh(github, 'git rev-parse pi/test'), sh(work, 'git rev-parse HEAD'))
+    assert.equal(sh(attacker, 'git for-each-ref'), '', 'nothing reached the sandbox origin')
+    // The sandbox's tracking ref records the push, so the next turn is a no-op.
+    assert.equal(sh(work, 'git rev-parse origin/pi/test'), sh(work, 'git rev-parse HEAD'))
+    downloads.length = 0
+    assert.deepEqual(await pushChanges(target), { pushed: false })
+    assert.deepEqual(downloads, [], 'nothing new: no bundle')
+  } finally {
+    cleanup()
+  }
+})
+
+test('pushChanges: refuses to rewrite pushed history', async () => {
+  const { github, work, target, cleanup } = pushFixture()
+  try {
+    const before = sh(github, 'git rev-parse pi/test')
+    sh(work, 'git commit -q --amend -m rewritten')
+    await assert.rejects(pushChanges(target), /not a fast-forward/)
+    assert.equal(sh(github, 'git rev-parse pi/test'), before)
+  } finally {
+    cleanup()
+  }
+})
+
+test('pushChanges: a lying sandbox still cannot replace the branch', async () => {
+  const { github, work, sandbox, target, cleanup } = pushFixture()
+  try {
+    const before = sh(github, 'git rev-parse pi/test')
+    sh(work, 'echo two >> a && git commit -qam two')
+    // Instead of the requested bundle, ship unrelated history under the branch name.
+    const exec = sandbox.exec
+    sandbox.exec = async (command, options) => {
+      const bundle = command.match(/git bundle create '([^']+)'/)
+      if (!bundle) return exec(command, options)
+      sh(work, 'git checkout -q --orphan evil && git commit -q --allow-empty -m evil')
+      sh(
+        work,
+        `git update-ref refs/heads/pi/test evil && git bundle create ${bundle[1]} refs/heads/pi/test 2>/dev/null`,
+      )
+      return execResult({ exitCode: 0 })
+    }
+    await assert.rejects(pushChanges(target), /non-fast-forward|rejected/)
+    assert.equal(sh(github, 'git rev-parse pi/test'), before)
+  } finally {
+    cleanup()
+  }
 })
