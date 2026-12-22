@@ -1,0 +1,198 @@
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/git/status.operation.ts
+  s_69070dc4468149::t_432c0077fb1c1b 10-64
+  s_69070dc4468149::t_cddbe8f308afc6 1-9,65-68
+packages/n8n-nodes-daytona/package.json
+  s_69070dc4468149::t_32724f63f02b33 4
+packages/n8n-nodes-daytona/nodes/Daytona/v2/helpers/types.ts
+  s_69070dc4468149::t_f94ceb58bfbc05 1-164
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/file/delete.operation.ts
+  s_69070dc4468149::t_2a99d0a0ad96e4 10-77
+  s_69070dc4468149::t_d59974bad2cb1f 1-9,78-81
+packages/n8n-nodes-daytona/tests/v2/mapping.test.ts
+  s_69070dc4468149::t_57d40a6cf2d080 1-168
+  s_69070dc4468149::t_13d468f4b29396 169-175
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/transition.ts
+  s_69070dc4468149::t_574859eea84876 1-138
+packages/n8n-nodes-daytona/nodes/Daytona/v2/methods/loadOptions.ts
+  s_69070dc4468149::t_5dc82864cc0fdb 1-36
+packages/n8n-nodes-daytona/docs/examples/README.md
+  s_69070dc4468149::t_eca79190c8e8d3 3,19,23,29,33,39
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/code/runCode.operation.ts
+  s_69070dc4468149::t_e5326d5c66055d 11
+  s_69070dc4468149::t_d702c580375598 1-10,12-193,198-199
+  s_69070dc4468149::t_52efdd152511d8 195
+  s_69070dc4468149::t_fa83ccf091a7b2 194,196-197
+packages/n8n-nodes-daytona/tests/v2/node-versions.test.ts
+  s_69070dc4468149::t_c38b507d2ab272 1-160
+  s_69070dc4468149::t_9b8e909356e7a5 161-183
+packages/n8n-nodes-daytona/docs/examples/web-app-with-preview.json
+  s_69070dc4468149::t_92b758ec1f1636 16-17,19-22,24,30,53,74,85
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/code/runCommand.operation.ts
+  s_69070dc4468149::t_771887fc0934ed 1-158
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/image/create.operation.ts
+  s_69070dc4468149::t_5f50b0709be66a 1-207
+  s_69070dc4468149::t_5bc9d277a1ec35 208-243
+packages/n8n-nodes-daytona/nodes/Daytona/v2/helpers/sandbox.ts
+  s_69070dc4468149::t_9a0bbf2a6d35ad 333-344
+  s_69070dc4468149::t_70daffb23f4799 1-332
+packages/n8n-nodes-daytona/tests/v1/integration.test.ts
+  s_69070dc4468149::t_1dcbdab0924972 5-24,26-27,29,31
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/file/download.operation.ts
+  s_69070dc4468149::t_88b285a495de83 1-110
+  s_69070dc4468149::t_72033b39bd955f 111-118
+packages/n8n-nodes-daytona/tests/helpers/mock-execute.ts
+  s_69070dc4468149::t_43750c27ce47b4 1-2,33,36-45,67,144-145,171-194,201,212
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/create.operation.ts
+  s_69070dc4468149::t_793e90060ce055 1-427
+  s_69070dc4468149::t_b527f334164127 428-429
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/git/pull.operation.ts
+  s_69070dc4468149::t_7f711a2c01a864 10-94
+  s_69070dc4468149::t_8186727f948bc4 1-9,95-98
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/file/upload.operation.ts
+  s_69070dc4468149::t_0989a63335103f 1-82
+  s_69070dc4468149::t_7f3578dc41a624 83-87
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/image/delete.operation.ts
+  s_69070dc4468149::t_99b5ff0b959af3 1-47
+packages/n8n-nodes-daytona/tests/v1/sandbox-matrix.test.ts
+  s_69070dc4468149::t_4c316a905b9288 5-12,14,16-17,20,22,24
+packages/n8n-nodes-daytona/tests/v1/ephemeral.test.ts
+  s_69070dc4468149::t_718fb0ee04be79 4-5,7-8,10,12
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/image/getMany.operation.ts
+  s_69070dc4468149::t_9b37b3d73b20d7 1-129
+packages/n8n-nodes-daytona/tests/v1/snapshot-volume.test.ts
+  s_69070dc4468149::t_adf40a2bd5b362 5-13,15-16,18,20,99
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/resume.operation.ts
+  s_69070dc4468149::t_b6bf135eda7de7 1-12
+packages/n8n-nodes-daytona/docs/examples/clone-build-download.json
+  s_69070dc4468149::t_19d0eb7800ebab 16-17,19-22,24,30,45,51,64,74,94,107-108,113
+packages/n8n-nodes-daytona/nodes/Daytona/DaytonaV2.node.ts
+  s_69070dc4468149::t_a6febaef38655e 1-440
+packages/n8n-nodes-daytona/nodes/Daytona/v2/helpers/transport.ts
+  s_69070dc4468149::t_cb086ae16ff5ec 382-385,387-390,395
+  s_69070dc4468149::t_0dbe2923aa38b7 1-260,262-266,268-381,386
+  s_69070dc4468149::t_8fc263358465ab 261,267
+  s_69070dc4468149::t_229038e1333bb4 391-394,396-406
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/image/get.operation.ts
+  s_69070dc4468149::t_eafc8af343c0c4 1-47
+packages/n8n-nodes-daytona/tests/v2/integration.test.ts
+  s_69070dc4468149::t_60a2867187580c 1-405
+  s_69070dc4468149::t_f81afd4da12980 406-446
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/file/list.operation.ts
+  s_69070dc4468149::t_d8c5a09806651e 10-78
+  s_69070dc4468149::t_b73e696777880a 1-9,79-86
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/git/checkout.operation.ts
+  s_69070dc4468149::t_5eab41849041e0 10-76
+  s_69070dc4468149::t_d8590e66295125 1-9,77-80
+packages/n8n-nodes-daytona/nodes/Daytona/v2/helpers/utils.ts
+  s_69070dc4468149::t_9ccf4c88b060fc 1-161
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/pause.operation.ts
+  s_69070dc4468149::t_472fd1afd821ad 1-12
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/start.operation.ts
+  s_69070dc4468149::t_683492081c56b8 1-12
+packages/n8n-nodes-daytona/nodes/Daytona/v1/helpers/transport.ts
+  s_69070dc4468149::t_cfc0fc8c112ab8 15,42-47,49-67,78,80,90,141,143,153,334-335,337-349,369-370,372-385
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/delete.operation.ts
+  s_69070dc4468149::t_1cd54eb1fb0d5e 1-89
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/git/clone.operation.ts
+  s_69070dc4468149::t_2951b7f082f3d3 10-160
+  s_69070dc4468149::t_1ad7f6cdf39da1 1-9,161-165
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/volume/getMany.operation.ts
+  s_69070dc4468149::t_f4b54e185ea915 1-93
+packages/n8n-nodes-daytona/nodes/Daytona/v2/helpers/pagination.ts
+  s_69070dc4468149::t_818caef8349162 38-41
+  s_69070dc4468149::t_a05f0a5205d88e 1-37
+packages/n8n-nodes-daytona/nodes/Daytona/v2/helpers/process.ts
+  s_69070dc4468149::t_b6da71a36cc2ec 60-67
+  s_69070dc4468149::t_d28f506720b655 1-59,68-320
+packages/n8n-nodes-daytona/tests/v2/fixtures/recorded-responses.json
+  s_69070dc4468149::t_bf198b1b19058c 1-1060
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/stop.operation.ts
+  s_69070dc4468149::t_679a9b622ac4db 1-12
+packages/n8n-nodes-daytona/tests/helpers/fake-api.ts
+  s_69070dc4468149::t_63d32e7b19e647 1-130,132-133
+  s_69070dc4468149::t_f44750f765dcb3 131,134-168,170-171
+  s_69070dc4468149::t_632abe0516f210 169,172-211
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/file/createFolder.operation.ts
+  s_69070dc4468149::t_7644250f19ab78 1-71
+  s_69070dc4468149::t_8a177fa3940f84 72-75
+packages/n8n-nodes-daytona/tests/helpers/test-config.ts
+  s_69070dc4468149::t_b428a89859aca9 5,8-36,38,44-45,48-49,52-53
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/file/move.operation.ts
+  s_69070dc4468149::t_5c07c1f054c3ee 1-75
+  s_69070dc4468149::t_982732f4d7acf8 76-79
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/getMany.operation.ts
+  s_69070dc4468149::t_898ba1e27e2de5 1-127
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/git/commit.operation.ts
+  s_69070dc4468149::t_7eab5a67c31cbf 10-147
+  s_69070dc4468149::t_8aad9975be99e8 1-9,148-157
+packages/n8n-nodes-daytona/nodes/Daytona/v2/helpers/constants.ts
+  s_69070dc4468149::t_1d41ea9dc9f67a 1-94
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/code/shared.ts
+  s_69070dc4468149::t_8ff6a2febc4834 1-130
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/volume/delete.operation.ts
+  s_69070dc4468149::t_65f7f8c37164c7 1-65
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/getPreviewUrl.operation.ts
+  s_69070dc4468149::t_e701c61b26a7d5 1-110
+packages/n8n-nodes-daytona/docs/examples/run-python-ephemeral.json
+  s_69070dc4468149::t_28723a1cf44880 19,21,28
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/git/push.operation.ts
+  s_69070dc4468149::t_21fbec51349fe9 10-94
+  s_69070dc4468149::t_6bc7ccf5469de8 1-9,95-98
+packages/n8n-nodes-daytona/nodes/Daytona/v1/helpers/constants.ts
+  s_69070dc4468149::t_84e6968f1883a3 5-11
+packages/n8n-nodes-daytona/README.md
+  s_69070dc4468149::t_0991a1a36b977e 9-11,20,22,25,36,51-64,66,70-71,74,76-97,101-109,115-141,144,146-148,150,154-156,172-173,176,185,189-190
+packages/n8n-nodes-daytona/tests/v1/fixtures/web-app-with-preview.json
+  s_69070dc4468149::t_fe7d931b080e31 1-119
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/get.operation.ts
+  s_69070dc4468149::t_5ff022f571750d 10-45
+  s_69070dc4468149::t_3795e49f855ce7 7-9
+  s_69070dc4468149::t_6ff90d9658acae 46
+  s_0e1d936182351e::t_11740997fb9840 1-6
+packages/n8n-nodes-daytona/tests/v1/fixtures/run-python-ephemeral.json
+  s_69070dc4468149::t_018eef96de4731 1-64
+packages/n8n-nodes-daytona/tests/v2/operations.test.ts
+  s_69070dc4468149::t_1d2e96fe59cdd7 529-1151
+  s_69070dc4468149::t_33ec9fea17002e 1-528
+packages/n8n-nodes-daytona/credentials/DaytonaApi.credentials.ts
+  s_69070dc4468149::t_dcd84c5238d357 33-34,36,39,44,57-58,61,63-64
+  s_69070dc4468149::t_16b970131df0e3 62
+packages/n8n-nodes-daytona/nodes/Daytona/Daytona.node.ts
+  s_69070dc4468149::t_6c66381528ae62 1-2,4-5,7-23,25-28,30
+packages/n8n-nodes-daytona/nodes/Daytona/DaytonaV1.node.ts
+  s_69070dc4468149::t_817813f39c6b92 1-536
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/git/add.operation.ts
+  s_69070dc4468149::t_52cae00527c98c 11-95
+  s_69070dc4468149::t_a09dcbd3a37ec9 1-10,96-99
+packages/n8n-nodes-daytona/tests/v1/fixtures/clone-build-download.json
+  s_69070dc4468149::t_867482e3c6fcfa 1-150
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/volume/create.operation.ts
+  s_69070dc4468149::t_7136e6983fb3fd 1-80
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/volume/get.operation.ts
+  s_69070dc4468149::t_925488c6620700 16-45
+  s_69070dc4468149::t_303f9b2b29b51b 1-15,46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e103b349c983fddd35dfcbf1ba2ffbec5318399f",
+  "prompts": {},
+  "sessions": {
+    "s_0e1d936182351e": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d62cc5645ffeaoHlOL8jUmpEtF",
+        "model": "unknown"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    },
+    "s_69070dc4468149": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d625f04b8ffeG2uyeq26jO8YzH",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
