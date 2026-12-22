@@ -27,7 +27,7 @@ Standalone projects **not published to a package registry** live in [`apps/`](ap
 |---|---|
 | [`inngest-agentkit-coding-agent`](apps/inngest-agentkit-coding-agent) | Deployable coding agent that runs tool calls in Daytona sandboxes |
 | [`dify-plugin`](apps/dify-plugin) | Daytona plugin for the Dify marketplace |
-| [`opencode-workspaces-plugin`](apps/opencode-workspaces-plugin) | OpenCode plugin that provisions Daytona sandboxes as remote workspaces via the experimental workspace-adapter API |
+| [`opencode-workspaces-plugin`](apps/opencode-workspaces-plugin) | OpenCode V1 plugin that provisions Daytona sandboxes as remote workspaces via V1's experimental workspace-adapter API (for OpenCode V2, use [`@daytona/opencode`](packages/opencode-plugin)) |
 | [`stripe-coding-agent-template`](apps/stripe-coding-agent-template) | Stripe Projects build template — a CopilotKit + OpenRouter coding agent, deployed on Vercel, that writes and runs code in Daytona sandboxes with live in-chat preview |
 
 ## Releases
