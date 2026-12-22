@@ -3,7 +3,8 @@
 Every module here skips without ``DAYTONA_API_KEY``. The key is read by agent-env through the
 config's ``env:`` reference and never printed. Every sandbox a session creates carries that session's
 own attribution label, so the sweep only ever touches this session's sandboxes, never those of a
-concurrent run or a teammate sharing the account.
+concurrent run or a teammate sharing the project. The host image the tests build (or reuse) stays in
+the project for later runs.
 """
 
 from __future__ import annotations
@@ -23,34 +24,39 @@ LIVE = pytest.mark.skipif(
 )
 SESSION = uuid.uuid4().hex
 SESSION_LABEL = "agentenv.attr.agentenv_test_session"
+PROVIDER = "daytona-v2"
+_GONE = ("destroying", "destroyed")
 
 
 def config_toml(*, daytona_by_default: bool = False, key_env: str = "DAYTONA_API_KEY") -> str:
-    """A config with the daytona provider table that labels every sandbox with this session."""
-    defaults = 'default = "daytona"\nagent_default = "daytona"\n' if daytona_by_default else ""
+    """A config with the daytona-v2 provider table that labels every sandbox with this session."""
+    defaults = (
+        f'default = "{PROVIDER}"\nagent_default = "{PROVIDER}"\n' if daytona_by_default else ""
+    )
     return (
         f'[sandbox]\n{defaults}attribution = {{ agentenv_test_session = "{SESSION}" }}\n\n'
-        f'[sandbox.providers.daytona.config]\napi_key = "env:{key_env}"\n'
+        f'[sandbox.providers.{PROVIDER}.config]\napi_key = "env:{key_env}"\n'
     )
 
 
-def _state(value: object) -> str:
-    return str(getattr(value, "value", value))
-
-
 async def _sweep() -> tuple[list[str], list[str]]:
-    """Delete this session's sandboxes still running: (ids left running, ids that could not be deleted)."""
-    from daytona import AsyncDaytona
-    from daytona.v0 import DaytonaError, DaytonaNotFoundError, ListSandboxesQuery
+    """Delete this session's sandboxes still running: (ids left running, ids that could not be deleted).
 
-    query = ListSandboxesQuery(labels={SESSION_LABEL: SESSION})
+    Search lags a create or a delete by a few seconds, so each id it finds is read again by id."""
+    from daytona import AsyncDaytona, DaytonaError, DaytonaNotFoundError
+
     left: list[Any] = []
-    async with AsyncDaytona() as client:
-        # The list lags a delete by a few seconds, so give in-flight deletes time to show.
+    async with AsyncDaytona() as root:
         for _ in range(15):
-            left = [
-                s async for s in client.v0.list(query) if _state(s.desired_state) != "destroyed"
-            ]
+            found = (await root.v2.search(labels={SESSION_LABEL: SESSION}, limit=100)).items
+            left = []
+            for sandbox in found:
+                try:
+                    fresh = await root.v2.get(sandbox.id)
+                except DaytonaNotFoundError:
+                    continue
+                if str(fresh.state) not in _GONE:
+                    left.append(fresh)
             if not left:
                 return [], []
             await asyncio.sleep(2)
@@ -67,7 +73,7 @@ async def _sweep() -> tuple[list[str], list[str]]:
 
 @pytest.fixture(scope="session")
 def live_config(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    """``AGENT_ENV_CONFIG`` pointing at a config with the daytona table, for the whole session; at the
+    """``AGENT_ENV_CONFIG`` pointing at a config with the daytona-v2 table, for the whole session; at the
     end, any of this session's sandboxes still running is deleted, and the session fails."""
     from agent_env.config import reset_config
 

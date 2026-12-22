@@ -1,23 +1,30 @@
-"""DaytonaSandbox exec, readiness and lifecycle over Daytona sessions."""
+"""DaytonaSandbox exec, Docker readiness and terminate over the v2 process and docker services."""
 
 from __future__ import annotations
 
 import pytest
 from agent_env.providers.sandbox_providers.sandbox import NetworkPolicy
-from daytona.v0 import (
+from daytona import (
     DaytonaConflictError,
     DaytonaConnectionError,
     DaytonaError,
     DaytonaNotFoundError,
 )
+from daytona.v2 import DockerWaitTimeoutError, InternalServerError
 
-from agentenv_daytona.image import DOCKER_START_SCRIPT
 from agentenv_daytona.sandbox import DaytonaSandbox
-from tests.unit_tests.fakes import FakeProcess, FakeRaw, Handler, Outcome
+from tests.unit_tests.fakes import (
+    FakeDocker,
+    FakeProcess,
+    FakeRaw,
+    Handler,
+    Outcome,
+    docker_not_ready,
+)
 
 
-def sandbox_with(handler: Handler) -> tuple[DaytonaSandbox, FakeRaw]:
-    raw = FakeRaw(process=FakeProcess(handler=handler))
+def sandbox_with(handler: Handler, **raw_kwargs: object) -> tuple[DaytonaSandbox, FakeRaw]:
+    raw = FakeRaw(process=FakeProcess(handler=handler), **raw_kwargs)  # type: ignore[arg-type]
 
     async def read_raw() -> FakeRaw:
         return raw
@@ -30,18 +37,11 @@ def sandbox_with(handler: Handler) -> tuple[DaytonaSandbox, FakeRaw]:
     )
 
 
-def fast(sandbox: DaytonaSandbox) -> DaytonaSandbox:
-    # VmSandbox declares whole seconds; a fraction keeps these tests fast.
-    setattr(sandbox, "_VM_READY_TIMEOUT", 0.2)
-    setattr(sandbox, "_VM_READY_POLL_INTERVAL", 0.01)
-    return sandbox
-
-
-def test_sandbox_presents_as_a_daytona_vm() -> None:
+def test_sandbox_presents_as_a_daytona_v2_vm() -> None:
     sandbox, raw = sandbox_with(lambda argv: (0, "", ""))
 
     assert (sandbox.type, sandbox.mode, sandbox.sandbox_id, sandbox.vnc_url) == (
-        "daytona",
+        "daytona-v2",
         "vm",
         raw.id,
         None,
@@ -49,43 +49,53 @@ def test_sandbox_presents_as_a_daytona_vm() -> None:
     assert sandbox.tunnel_urls == {8080: "https://u"}
 
 
-async def test_exec_runs_the_exact_argv_and_keeps_stdout_and_stderr_apart() -> None:
+async def test_exec_runs_the_exact_argv_without_a_shell_and_keeps_stdout_and_stderr_apart() -> None:
     sandbox, raw = sandbox_with(lambda argv: (3, "out\n", "err\n"))
 
     result = await sandbox.exec_with_output("sudo", "bash", "-c", "echo 'a b'; exit 3")
 
     assert result == (3, "out\n", "err\n")
     assert raw.process.commands == [["sudo", "bash", "-c", "echo 'a b'; exit 3"]]
+    assert raw.process.runs == [{"timeout": None, "execution_timeout": None}]
 
 
-async def test_every_session_is_deleted_even_when_the_command_raises() -> None:
-    sandbox, raw = sandbox_with(lambda argv: DaytonaError("boom"))
+async def test_an_error_of_the_api_itself_propagates() -> None:
+    sandbox, _ = sandbox_with(lambda argv: DaytonaError("boom"))
 
-    with pytest.raises(DaytonaError):
+    with pytest.raises(DaytonaError, match="boom"):
         await sandbox.exec_with_output("true")
 
-    assert raw.process.open_sessions == set() and len(raw.process.deleted_sessions) == 1
 
-
-async def test_a_dropped_connection_reads_as_exit_minus_one_which_exec_script_retries() -> None:
-    outcomes: list[Outcome] = [DaytonaConnectionError("reset"), (0, "ok\n", "")]
+@pytest.mark.parametrize(
+    "error",
+    [
+        DaytonaConnectionError("reset"),
+        InternalServerError("bad gateway", status_code=502, code="BAD_GATEWAY"),
+    ],
+)
+async def test_a_dropped_transport_reads_as_exit_minus_one_which_exec_script_retries(
+    error: Exception,
+) -> None:
+    outcomes: list[Outcome] = [error, (0, "ok\n", "")]
     sandbox, raw = sandbox_with(lambda argv: outcomes.pop(0))
 
     assert await sandbox.exec_script("echo ok", max_retries=1) == "ok\n"
     assert len(raw.process.commands) == 2
 
 
-async def test_a_dropped_connection_without_retries_fails_the_script_with_exit_minus_one() -> None:
+async def test_a_dropped_transport_without_retries_fails_the_script_with_exit_minus_one() -> None:
     sandbox, _ = sandbox_with(lambda argv: DaytonaConnectionError("reset"))
 
     with pytest.raises(RuntimeError, match=r"exit -1"):
         await sandbox.exec_script("echo ok")
 
 
-async def test_a_missing_exit_code_reads_as_minus_one() -> None:
-    sandbox, _ = sandbox_with(lambda argv: (None, "", ""))
+async def test_a_command_with_no_exit_status_reads_as_minus_one_and_says_why() -> None:
+    sandbox, _ = sandbox_with(lambda argv: (None, "partial", ""))
 
-    assert (await sandbox.exec_with_output("true"))[0] == -1
+    code, out, err = await sandbox.exec_with_output("sleep", "100")
+
+    assert (code, out) == (-1, "partial") and "timed_out" in err
 
 
 async def test_terminate_of_a_gone_sandbox_is_not_an_error() -> None:
@@ -99,10 +109,7 @@ async def test_terminate_of_a_gone_sandbox_is_not_an_error() -> None:
 
 async def test_terminate_of_a_sandbox_daytona_is_already_deleting_is_not_an_error() -> None:
     sandbox, raw = sandbox_with(lambda argv: (0, "", ""))
-    raw.delete_error, raw.desired_state = (
-        DaytonaConflictError("state change in progress"),
-        "destroyed",
-    )
+    raw.delete_error, raw.state = DaytonaConflictError("state change in progress"), "destroying"
 
     await sandbox.terminate()
 
@@ -149,30 +156,32 @@ async def test_terminate_surfaces_other_failures() -> None:
         await sandbox.terminate()
 
 
-async def test_wait_for_vm_starts_dockerd_then_polls_docker_info_until_it_answers() -> None:
-    answers = iter([(1, "", "no socket"), (1, "", "no socket"), (0, "29.9.1\n", "")])
+async def test_wait_for_vm_waits_for_the_docker_daemon_daytona_starts() -> None:
+    sandbox, raw = sandbox_with(lambda argv: (0, "", ""))
 
-    def handler(argv: list[str]) -> Outcome:
-        return next(answers) if argv[:3] == ["sudo", "docker", "info"] else (0, "", "")
+    await sandbox.wait_for_vm()
 
-    sandbox, raw = sandbox_with(handler)
-
-    await fast(sandbox).wait_for_vm()
-
-    assert raw.process.commands[0] == ["sudo", "bash", "-c", DOCKER_START_SCRIPT]
-    assert sum(cmd[:3] == ["sudo", "docker", "info"] for cmd in raw.process.commands) == 3
+    assert raw.docker.waits == [sandbox._VM_READY_TIMEOUT]
+    assert raw.process.commands == []  # nothing is started or polled by hand
 
 
-async def test_wait_for_vm_gives_up_with_the_dockerd_log_tail() -> None:
-    def handler(argv: list[str]) -> Outcome:
-        if argv[:2] == ["sudo", "tail"]:
-            return (0, "level=fatal msg=boom\n", "")
-        return (1, "", "no socket") if argv[:3] == ["sudo", "docker", "info"] else (0, "", "")
+async def test_docker_that_cannot_start_fails_with_the_end_of_its_log() -> None:
+    sandbox, raw = sandbox_with(
+        lambda argv: (0, "", ""), docker=FakeDocker(failure=docker_not_ready())
+    )
+    raw.process.logs["p_dockerd"] = ["starting", "level=fatal msg=boom"]
 
-    sandbox, _ = sandbox_with(handler)
+    with pytest.raises(RuntimeError, match="(?s)Docker not ready.*failed.*level=fatal msg=boom"):
+        await sandbox.wait_for_vm()
 
-    with pytest.raises(RuntimeError, match="level=fatal msg=boom"):
-        await fast(sandbox).wait_for_vm()
+
+async def test_docker_still_starting_at_the_deadline_fails_too() -> None:
+    sandbox, _ = sandbox_with(
+        lambda argv: (0, "", ""), docker=FakeDocker(failure=DockerWaitTimeoutError(None))
+    )
+
+    with pytest.raises(RuntimeError, match="Docker not ready"):
+        await sandbox.wait_for_vm()
 
 
 async def test_setup_for_gateway_requires_the_compose_v2_plugin() -> None:
@@ -183,15 +192,16 @@ async def test_setup_for_gateway_requires_the_compose_v2_plugin() -> None:
             else (0, "", "")
         )
 
-    sandbox, _ = sandbox_with(handler)
+    sandbox, raw = sandbox_with(handler)
 
     with pytest.raises(RuntimeError, match="Compose v2"):
-        await fast(sandbox).setup_vm_for_gateway([8080])
+        await sandbox.setup_vm_for_gateway([8080])
+    assert raw.process.runs[-1] == {"timeout": 10, "execution_timeout": 10}
 
 
 async def test_setup_for_gateway_opens_no_firewall_ports() -> None:
-    sandbox, raw = sandbox_with(lambda argv: (0, "v5\n", ""))
+    sandbox, raw = sandbox_with(lambda argv: (0, "Docker Compose version v5\n", ""))
 
-    await fast(sandbox).setup_vm_for_gateway([8080])
+    await sandbox.setup_vm_for_gateway([8080])
 
-    assert not any("iptables" in " ".join(cmd) for cmd in raw.process.commands)
+    assert raw.process.commands == [["sudo", "docker", "compose", "version"]]

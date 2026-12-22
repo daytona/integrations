@@ -1,0 +1,53 @@
+#!/bin/sh
+# Gives a container runc is about to create (its OCI config) or exec into (the process spec) the CA of
+# Daytona's egress proxy: the CA files mounted read-only under /etc/rlp, and the variables TLS clients read.
+# Ours replace any value the image or the caller set: every HTTPS request leaves through the proxy, so only
+# its CA (in the bundle, next to the public roots) verifies what comes back. A failure here leaves the
+# container as it was; runc runs either way.
+set -eu
+ENV_JSON='["SSL_CERT_FILE=/etc/rlp/ca-bundle.pem","REQUESTS_CA_BUNDLE=/etc/rlp/ca-bundle.pem","CURL_CA_BUNDLE=/etc/rlp/ca-bundle.pem","GIT_SSL_CAINFO=/etc/rlp/ca-bundle.pem","DENO_CERT=/etc/rlp/ca-bundle.pem","NODE_EXTRA_CA_CERTS=/etc/rlp/ca.pem"]'
+MOUNT='{"type":"bind","options":["rbind","ro","nosuid","nodev","noexec"]}'
+NAMES='($add | map(split("=")[0])) as $names'
+ADD_ENV="$NAMES"' | .process.env = [(.process.env // [])[] | select((split("=")[0]) as $n | $names | index($n) | not)] + $add'
+ADD_EXEC_ENV="$NAMES"' | .env = [(.env // [])[] | select((split("=")[0]) as $n | $names | index($n) | not)] + $add'
+# Each CA file is mounted at its own path, in place of any mount there already.
+ADD_MOUNTS='["/etc/rlp/ca-bundle.pem", "/etc/rlp/ca.pem"] as $files
+  | .mounts = [(.mounts // [])[] | select(.destination as $d | $files | index($d) | not)]
+    + [$files[] | $mount + {"source": ., "destination": .}]'
+
+edit() { # edit FILE FILTER: rewrite FILE through the jq FILTER, atomically
+  tmp="$1.agentenv-ca.$$"
+  jq --argjson add "$ENV_JSON" --argjson mount "$MOUNT" "$2" "$1" > "$tmp" && mv "$tmp" "$1"
+}
+
+globals="" command="" bundle="" process="" last=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bundle | -b) bundle="${2:-}"; shift ;;
+    --bundle=*) bundle="${1#*=}" ;;
+    --process | -p) process="${2:-}"; shift ;;
+    --process=*) process="${1#*=}" ;;
+    --root | --log | --log-format | --criu) [ -z "$command" ] && globals="$globals $1 ${2:-}"; shift ;;
+    -*) [ -z "$command" ] && globals="$globals $1" ;;
+    *) [ -z "$command" ] && command="$1" ;;
+  esac
+  last="${1:-}"
+  if [ $# -gt 0 ]; then shift; fi
+done
+
+case "$command" in
+  create | run)
+    [ -n "$bundle" ] && [ -f "$bundle/config.json" ] || exit 0
+    edit "$bundle/config.json" "$ADD_MOUNTS | $ADD_ENV"
+    ;;
+  exec)
+    [ -n "$process" ] && [ -f "$process" ] || exit 0
+    # Only into a container that has the CA mounted, which its OCI config shows.
+    # shellcheck disable=SC2086
+    state_bundle=$(/usr/bin/runc $globals state "$last" | jq -r '.bundle // empty')
+    [ -n "$state_bundle" ] || exit 0
+    jq -e '.mounts // [] | map(.destination) | index("/etc/rlp/ca-bundle.pem")' "$state_bundle/config.json" \
+      > /dev/null || exit 0
+    edit "$process" "$ADD_EXEC_ENV"
+    ;;
+esac

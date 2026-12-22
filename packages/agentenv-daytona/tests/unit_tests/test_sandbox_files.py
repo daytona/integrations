@@ -1,4 +1,4 @@
-"""DaytonaSandbox uploads (file API + root join) and egress widening for downloads."""
+"""DaytonaSandbox uploads (file API + join) and egress widening for downloads."""
 
 from __future__ import annotations
 
@@ -6,15 +6,17 @@ import asyncio
 import hashlib
 import re
 import shlex
+from dataclasses import replace
 from typing import Any
 
 import pytest
 from agent_env.providers.sandbox_providers.sandbox import NetworkMode, NetworkPolicy
-from daytona.v0 import DaytonaBadRequestError, DaytonaConflictError
+from daytona import DaytonaBadRequestError
+from daytona.v2 import PreconditionFailedError
 
-from agentenv_daytona.network import create_fields
+from agentenv_daytona.network import policy_input
 from agentenv_daytona.sandbox import DaytonaSandbox
-from tests.unit_tests.fakes import FakeFs, FakeRaw, Handler, Outcome
+from tests.unit_tests.fakes import FakeFs, FakeRaw, Handler, Outcome, policy_info
 
 MIB = 1024 * 1024
 
@@ -42,9 +44,12 @@ def make(
 ) -> tuple[DaytonaSandbox, FakeRaw]:
     raw = FakeRaw(**raw_kwargs)
     if policy is not None:
-        fields = create_fields(policy)
-        raw.domain_allow_list = fields.get("domain_allow_list")
-        raw.network_block_all = bool(fields.get("network_block_all"))
+        sent = policy_input(policy)
+        raw.policy = policy_info(
+            block_all=bool(sent["block_all"]),
+            domains=sent.get("allow_domains"),
+            cidrs=sent.get("allow_cidrs", ()),
+        )
 
     async def read_raw() -> FakeRaw:
         return raw
@@ -52,7 +57,7 @@ def make(
     return DaytonaSandbox(raw, tunnel_urls={}, network_policy=policy, read_raw=read_raw), raw
 
 
-async def test_a_large_write_goes_up_in_parts_and_is_joined_as_root_with_a_checksum() -> None:
+async def test_a_large_write_goes_up_in_parts_and_is_joined_with_a_checksum() -> None:
     sandbox, raw = make()
     raw.process.handler = joining_handler(raw)
     payload = bytes(range(256)) * (9 * MIB // 256) + b"tail-17-bytes!!!!"
@@ -95,8 +100,8 @@ async def test_download_hosts_widen_an_allowlist_once_and_wait_for_them() -> Non
         ["https://bucket.s3.amazonaws.com/a?sig=1", "https://pypi.org/x"]
     )
 
-    assert raw.network_updates == [
-        {"network_block_all": False, "domain_allow_list": "pypi.org,bucket.s3.amazonaws.com"}
+    assert raw.policy_updates == [
+        {"block_all": True, "allow_domains": ["pypi.org", "bucket.s3.amazonaws.com"]}
     ]
     assert sandbox.network_policy is not None
     assert {"bucket.s3.amazonaws.com"} <= set(sandbox.network_policy.allow_hosts)
@@ -113,7 +118,8 @@ async def test_concurrent_widenings_keep_every_host() -> None:
         sandbox._allow_download_hosts(["https://b.example.com/y"]),
     )
 
-    assert set((raw.domain_allow_list or "").split(",")) == {
+    assert raw.policy.desired is not None
+    assert set(raw.policy.desired.allow_domains or ()) == {
         "pypi.org",
         "a.example.com",
         "b.example.com",
@@ -126,18 +132,31 @@ async def test_hosts_already_allowed_cause_no_update() -> None:
 
     await sandbox._allow_download_hosts(["https://pypi.org/simple"])
 
-    assert raw.network_updates == []
+    assert raw.policy_updates == []
+
+
+async def test_widening_waits_for_a_change_still_being_applied() -> None:
+    policy = NetworkPolicy(mode=NetworkMode.ALLOWLIST, allow_hosts=("pypi.org",))
+    sandbox, raw = make(policy)
+    raw.pending_reads = 2
+
+    await sandbox._allow_download_hosts(["https://a.example.com/x"])
+
+    assert raw.policy_updates == [
+        {"block_all": True, "allow_domains": ["pypi.org", "a.example.com"]}
+    ]
 
 
 async def test_an_unknown_applied_policy_refuses_to_widen() -> None:
     policy = NetworkPolicy(mode=NetworkMode.ALLOWLIST, allow_hosts=("pypi.org",))
     sandbox, raw = make(policy)
-    raw.network_block_all = True  # block_all with a list: not a policy agent-env applies
+    # An outbound proxy: not a policy agent-env applies.
+    raw.policy = policy_info(block_all=True, domains=["pypi.org"], proxy=True)
 
     with pytest.raises(RuntimeError, match="cannot be widened"):
         await sandbox._allow_download_hosts(["https://a.example.com/x"])
 
-    assert raw.network_updates == []
+    assert raw.policy_updates == []
 
 
 async def test_loading_images_into_a_sandbox_with_unknown_policy_fails_closed_before_downloading() -> (
@@ -151,18 +170,35 @@ async def test_loading_images_into_a_sandbox_with_unknown_policy_fails_closed_be
     assert raw.process.commands == []
 
 
-async def test_apply_network_policy_replaces_the_applied_lists() -> None:
+async def test_apply_network_policy_replaces_the_policy_and_waits_until_it_is_applied() -> None:
     sandbox, raw = make(NetworkPolicy(mode=NetworkMode.ALLOWLIST, allow_hosts=("pypi.org",)))
+    raw.pending_reads = 3
 
     await sandbox.apply_network_policy(NetworkPolicy())
 
-    assert raw.network_updates == [
-        {"network_block_all": False, "domain_allow_list": "", "network_allow_list": ""}
-    ]
+    assert raw.policy_updates == [{"block_all": False}]
+    assert raw.pending_reads == 0
     assert sandbox.network_policy == NetworkPolicy()
 
 
-CONFLICT = "An operation is already in progress for this resource"
+async def test_an_update_daytona_failed_to_apply_is_an_error() -> None:
+    sandbox, raw = make(PYPI_ONLY)
+    real_update = raw.update_network_policy
+
+    async def update(*, network_policy: dict, if_match: str) -> object:
+        info = await real_update(network_policy=network_policy, if_match=if_match)
+        raw.policy = replace(info, status="failed", error="proxy unavailable")
+        return raw.policy
+
+    raw.update_network_policy = update  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="proxy unavailable"):
+        await sandbox.apply_network_policy(NetworkPolicy())
+
+    assert sandbox.network_policy == PYPI_ONLY
+
+
+STALE = "the policy changed since it was read"
 PYPI_ONLY = NetworkPolicy(mode=NetworkMode.ALLOWLIST, allow_hosts=("pypi.org",))
 
 
@@ -171,14 +207,18 @@ def fast_retries(sandbox: DaytonaSandbox) -> DaytonaSandbox:
     return sandbox
 
 
-async def test_an_update_refused_while_the_previous_one_is_still_applying_is_retried() -> None:
-    sandbox, raw = make(PYPI_ONLY, network_update_failures=[DaytonaConflictError(CONFLICT)])
+def stale() -> PreconditionFailedError:
+    return PreconditionFailedError(STALE, status_code=412, code="STALE_NETWORK_POLICY_REVISION")
+
+
+async def test_an_update_that_raced_another_is_read_again_and_retried() -> None:
+    sandbox, raw = make(PYPI_ONLY, policy_update_failures=[stale()])
     widened = PYPI_ONLY.with_hosts(["a.example.com"])
 
     await fast_retries(sandbox).apply_network_policy(widened)
 
-    assert raw.network_updates == [
-        {"network_block_all": False, "domain_allow_list": "pypi.org,a.example.com"}
+    assert raw.policy_updates == [
+        {"block_all": True, "allow_domains": ["pypi.org", "a.example.com"]}
     ]
     assert sandbox.network_policy == widened
 
@@ -186,23 +226,20 @@ async def test_an_update_refused_while_the_previous_one_is_still_applying_is_ret
 async def test_an_update_refused_on_every_attempt_fails_and_keeps_the_old_policy() -> None:
     sandbox, raw = make(PYPI_ONLY)
     attempts = sandbox._NETWORK_UPDATE_ATTEMPTS
-    raw.network_update_failures = [DaytonaConflictError(CONFLICT) for _ in range(attempts)]
+    raw.policy_update_failures = [stale() for _ in range(attempts)]
 
-    with pytest.raises(DaytonaConflictError):
+    with pytest.raises(PreconditionFailedError):
         await fast_retries(sandbox).apply_network_policy(NetworkPolicy())
 
-    assert raw.network_update_failures == [] and raw.network_updates == []
+    assert raw.policy_update_failures == [] and raw.policy_updates == []
     assert sandbox.network_policy == PYPI_ONLY
 
 
 async def test_other_update_errors_are_not_retried() -> None:
-    refusals: list[BaseException] = [
-        DaytonaBadRequestError("Invalid domain"),
-        DaytonaConflictError(CONFLICT),
-    ]
-    sandbox, raw = make(PYPI_ONLY, network_update_failures=refusals)
+    refusals: list[BaseException] = [DaytonaBadRequestError("Invalid domain"), stale()]
+    sandbox, raw = make(PYPI_ONLY, policy_update_failures=refusals)
 
     with pytest.raises(DaytonaBadRequestError):
         await fast_retries(sandbox).apply_network_policy(NetworkPolicy())
 
-    assert len(raw.network_update_failures) == 1
+    assert len(raw.policy_update_failures) == 1

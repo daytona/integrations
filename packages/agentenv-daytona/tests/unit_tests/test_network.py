@@ -1,32 +1,27 @@
-"""AgentEnv NetworkPolicy <-> Daytona egress fields."""
+"""AgentEnv NetworkPolicy <-> a Daytona v2 network policy."""
 
-from types import SimpleNamespace
+from dataclasses import replace
 
 import pytest
 from agent_env.providers.sandbox_providers.sandbox import NetworkMode, NetworkPolicy
+from daytona.v2.types import NetworkPolicyInfo
 
 from agentenv_daytona.network import (
-    MAX_CIDR_ENTRIES,
-    MAX_DOMAIN_ENTRIES,
-    create_fields,
-    policy_from_sandbox,
-    policy_problem,
-    update_fields,
+    MAX_ENTRIES,
+    intercepts_https,
+    policy_from_info,
+    policy_input,
+    refusal,
+    settled_policy,
+    wait_for_policy,
 )
+from tests.unit_tests.fakes import FakeRaw, policy_info
 
 
 def allow(*hosts: str, cidrs: tuple[str, ...] = ()) -> NetworkPolicy:
     return NetworkPolicy(mode=NetworkMode.ALLOWLIST, allow_hosts=hosts, allow_cidrs=cidrs)
 
 
-def raw(
-    domains: str | None = None, cidrs: str | None = None, block_all: bool = False
-) -> SimpleNamespace:
-    return SimpleNamespace(
-        domain_allow_list=domains, network_allow_list=cidrs, network_block_all=block_all
-    )
-
-
 @pytest.mark.parametrize(
     "policy",
     [
@@ -34,64 +29,55 @@ def raw(
         allow(),
         allow("pypi.org", "*.github.com"),
         allow(cidrs=("10.0.0.0/8", "1.1.1.1/32")),
+        # v2 takes hostnames and CIDRs together.
+        allow("pypi.org", cidrs=("10.0.0.0/8",)),
+        allow(*(f"h{i}.example.com" for i in range(MAX_ENTRIES))),
     ],
 )
-def test_enforceable_policies_have_no_problem(policy: NetworkPolicy) -> None:
-    assert policy_problem(policy) is None
+def test_enforceable_policies_are_not_refused(policy: NetworkPolicy) -> None:
+    assert refusal(policy) is None
 
 
 @pytest.mark.parametrize(
     ("policy", "reason"),
     [
-        (allow("pypi.org", cidrs=("10.0.0.0/8",)), "mutually exclusive"),
         (allow("1.2.3.4"), "IP address"),
         (allow(cidrs=("2001:db8::/32",)), "IPv6"),
+        (allow(cidrs=("not-a-cidr",)), "is not a CIDR"),
         (
-            allow(*(f"h{i}.example.com" for i in range(MAX_DOMAIN_ENTRIES + 1))),
-            str(MAX_DOMAIN_ENTRIES),
-        ),
-        (
-            allow(cidrs=tuple(f"10.0.{i}.0/24" for i in range(MAX_CIDR_ENTRIES + 1))),
-            str(MAX_CIDR_ENTRIES),
+            allow(*(f"h{i}.example.com" for i in range(MAX_ENTRIES)), cidrs=("10.0.0.0/8",)),
+            str(MAX_ENTRIES),
         ),
     ],
 )
 def test_unenforceable_policies_name_why(policy: NetworkPolicy, reason: str) -> None:
-    problem = policy_problem(policy)
+    problem = refusal(policy)
 
     assert problem is not None and reason in problem
 
 
-def test_create_fields_allow_all_sends_nothing() -> None:
-    assert create_fields(NetworkPolicy()) == {}
+def test_allow_all_is_an_open_policy() -> None:
+    assert policy_input(NetworkPolicy()) == {"block_all": False}
 
 
-def test_create_fields_empty_allowlist_blocks_everything() -> None:
-    assert create_fields(allow()) == {"network_block_all": True}
+def test_an_empty_allowlist_blocks_everything() -> None:
+    assert policy_input(allow()) == {"block_all": True}
 
 
-def test_create_fields_hosts_go_to_the_domain_list_and_cidrs_to_the_network_list() -> None:
-    assert create_fields(allow("pypi.org", "*.github.com")) == {
-        "domain_allow_list": "pypi.org,*.github.com"
+def test_hosts_and_cidrs_go_into_one_blocking_policy() -> None:
+    assert policy_input(allow("pypi.org", "*.github.com", cidrs=("10.0.0.0/8",))) == {
+        "block_all": True,
+        "allow_domains": ["pypi.org", "*.github.com"],
+        "allow_cidrs": ["10.0.0.0/8"],
     }
-    assert create_fields(allow(cidrs=("10.0.0.0/8",))) == {"network_allow_list": "10.0.0.0/8"}
 
 
-def test_update_fields_name_only_the_list_in_use_so_stale_entries_are_replaced() -> None:
-    assert update_fields(NetworkPolicy()) == {
-        "network_block_all": False,
-        "domain_allow_list": "",
-        "network_allow_list": "",
-    }
-    assert update_fields(allow()) == {"network_block_all": True}
-    assert update_fields(allow("a.example.com")) == {
-        "network_block_all": False,
-        "domain_allow_list": "a.example.com",
-    }
-    assert update_fields(allow(cidrs=("1.1.1.1/32",))) == {
-        "network_block_all": False,
-        "network_allow_list": "1.1.1.1/32",
-    }
+def test_only_a_hostname_allowlist_goes_through_the_tls_proxy() -> None:
+    assert intercepts_https(allow("pypi.org"))
+    assert not intercepts_https(allow(cidrs=("10.0.0.0/8",)))
+    assert not intercepts_https(allow())
+    assert not intercepts_https(NetworkPolicy())
+    assert not intercepts_https(None)
 
 
 @pytest.mark.parametrize(
@@ -100,27 +86,73 @@ def test_update_fields_name_only_the_list_in_use_so_stale_entries_are_replaced()
         NetworkPolicy(),
         allow(),
         allow("pypi.org", "*.github.com"),
-        allow(cidrs=("10.0.0.0/8", "1.1.1.1/32")),
+        allow(cidrs=("10.0.0.0/8",)),
+        allow("pypi.org", cidrs=("10.0.0.0/8",)),
     ],
 )
-def test_applied_fields_read_back_as_the_same_policy(policy: NetworkPolicy) -> None:
-    fields = create_fields(policy)
-
-    applied = raw(
-        fields.get("domain_allow_list"),
-        fields.get("network_allow_list"),
-        bool(fields.get("network_block_all")),
+def test_a_policy_reads_back_as_itself(policy: NetworkPolicy) -> None:
+    sent = policy_input(policy)
+    info = policy_info(
+        block_all=bool(sent["block_all"]),
+        domains=sent.get("allow_domains"),
+        cidrs=sent.get("allow_cidrs", ()),
     )
 
-    assert policy_from_sandbox(applied) == policy
+    assert policy_from_info(info) == policy
 
 
-def test_read_back_tolerates_spaces_and_empty_entries() -> None:
-    assert policy_from_sandbox(raw(" pypi.org , ,*.github.com ")) == allow(
-        "pypi.org", "*.github.com"
+def test_no_policy_reads_back_as_allow_all() -> None:
+    assert policy_from_info(policy_info()) == NetworkPolicy()
+    assert (
+        policy_from_info(NetworkPolicyInfo(desired=None, desired_revision=0, etag="e"))
+        == NetworkPolicy()
     )
 
 
-def test_read_back_of_a_state_agentenv_cannot_express_is_unknown() -> None:
-    assert policy_from_sandbox(raw("pypi.org", block_all=True)) is None
-    assert policy_from_sandbox(raw("pypi.org", "10.0.0.0/8")) is None
+def test_the_enforced_policy_is_read_not_the_one_asked_for() -> None:
+    asked = policy_info(block_all=True, domains=["a.example", "b.example"])
+    enforced = policy_info(block_all=True, domains=["a.example"])
+
+    assert policy_from_info(replace(asked, applied=enforced.applied)) == allow("a.example")
+
+
+@pytest.mark.parametrize("status", ["pending", "failed"])
+def test_a_policy_not_applied_yet_or_failed_is_unknown(status: str) -> None:
+    assert (
+        policy_from_info(policy_info(block_all=True, domains=["a.example"], status=status)) is None
+    )
+    assert policy_from_info(replace(policy_info(block_all=True), applied=None)) is None
+
+
+async def test_waiting_for_a_policy_that_stays_pending_fails_closed() -> None:
+    raw = FakeRaw(pending_reads=10**6)
+
+    with pytest.raises(RuntimeError, match="still applies the network policy"):
+        await wait_for_policy(raw, timeout=0.01, interval=0.001)
+
+    raw.pending_reads = 0
+    assert (await settled_policy(raw, timeout=0.01)).status == "applied"
+
+
+async def test_waiting_for_a_settled_policy_never_sleeps_past_its_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import agentenv_daytona.network as network
+
+    clock = {"now": 0.0}
+    pauses: list[float] = []
+
+    async def pause(seconds: float) -> None:
+        pauses.append(seconds)
+        clock["now"] += seconds
+
+    monkeypatch.setattr(network.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(network.asyncio, "sleep", pause)
+
+    info = await settled_policy(FakeRaw(pending_reads=10**6), timeout=1.0, interval=0.4)
+
+    assert info.status == "pending" and pauses == [0.4, 0.4, pytest.approx(0.2)]
+
+
+def test_a_policy_with_an_outbound_proxy_is_one_agentenv_cannot_express() -> None:
+    assert policy_from_info(policy_info(block_all=True, domains=["a.example"], proxy=True)) is None

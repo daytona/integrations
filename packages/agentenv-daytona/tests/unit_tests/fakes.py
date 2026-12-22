@@ -1,66 +1,97 @@
-"""In-memory stand-ins for the parts of the Daytona async SDK the provider uses.
+"""In-memory stand-ins for the parts of the Daytona v2 async SDK the provider uses.
 
-Each fake records the calls it receives and answers from scriptable state, so tests assert on what
-the provider sent and what it did with the answers, without a network.
+They answer with the SDK's own result types (``ProcessResult``, ``NetworkPolicyInfo``, ``DockerStatus``,
+``PreviewEndpoint``, ``Image``), and ``test_contract.py`` checks that every fake method has the real
+method's name and parameters, so tests assert on what the provider sent and what it did with real answers,
+without a network.
 """
 
 from __future__ import annotations
 
 import asyncio
 import itertools
-import shlex
-from dataclasses import dataclass, field
-from typing import Any, Callable
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from typing import Any
 
-from daytona.v0 import DaytonaNotFoundError
+from daytona.v2 import (
+    DockerNotReadyError,
+    ImageNameTakenError,
+    NotFoundError,
+    PreconditionFailedError,
+    SandboxTerminalStateError,
+)
+from daytona.v2.types import (
+    DockerStatus,
+    Image,
+    LogFrame,
+    LogPage,
+    NetworkPolicy,
+    NetworkPolicyInfo,
+    PreviewEndpoint,
+    ProcessResult,
+)
 
-# (exit_code, stdout, stderr), or an exception to raise, for one session command.
+# (exit_code, stdout, stderr), or an exception to raise, for one command.
 Outcome = tuple[int | None, str, str] | BaseException
 Handler = Callable[[list[str]], Outcome]
+_ids = itertools.count(1)
+_NOW = datetime(2026, 12, 22, tzinfo=timezone.utc)
 
 
-def argv_of(command: str) -> list[str]:
-    """The argv a ``bash -c <quoted>`` session command runs."""
-    words = shlex.split(command)
-    assert words[:2] == ["bash", "-c"], command
-    return shlex.split(words[2])
+def not_found(what: str) -> NotFoundError:
+    return NotFoundError(f"{what} not found", status_code=404, code="NOT_FOUND")
 
 
 @dataclass
-class _Response:
-    exit_code: int | None
-    stdout: str | None
-    stderr: str | None
-    cmd_id: str = "cmd"
+class FakeProcessHandle:
+    lines: list[str]
+
+    async def logs(
+        self, *, cursor: str | None = None, limit: int | None = None, encoding: str = "text"
+    ) -> Any:
+        frames = [
+            LogFrame(cursor=str(i), channel="stderr", data=line + "\n", timestamp_ms=i)
+            for i, line in enumerate(self.lines)
+        ]
+        return LogPage(items=tuple(frames), next_cursor=None, truncated_head=False, eof=True)
 
 
 @dataclass
 class FakeProcess:
-    """Sessions run ``handler`` on each command's argv; default: exit 0, no output."""
+    """``process.run`` runs ``handler`` on each argv; default: exit 0, no output."""
 
     handler: Handler = lambda argv: (0, "", "")
     commands: list[list[str]] = field(default_factory=list)
-    open_sessions: set[str] = field(default_factory=set)
-    deleted_sessions: list[str] = field(default_factory=list)
+    runs: list[dict[str, Any]] = field(default_factory=list)
+    logs: dict[str, list[str]] = field(default_factory=dict)
+    reason_without_exit: str = "timed_out"
 
-    async def create_session(self, session_id: str, request_timeout: float | None = None) -> None:
-        self.open_sessions.add(session_id)
-
-    async def execute_session_command(
-        self, session_id: str, req: Any, timeout: int | None = None
-    ) -> _Response:
-        assert session_id in self.open_sessions
-        argv = argv_of(req.command)
-        self.commands.append(argv)
-        outcome = self.handler(argv)
+    async def run(
+        self,
+        command: str | None = None,
+        *,
+        argv: Sequence[str] | None = None,
+        timeout: float | None = None,
+        execution_timeout: float | None = None,
+    ) -> ProcessResult:
+        assert (
+            command is None and argv is not None
+        ), "the provider passes argv, never a shell string"
+        self.commands.append(list(argv))
+        self.runs.append({"timeout": timeout, "execution_timeout": execution_timeout})
+        outcome = self.handler(list(argv))
         if isinstance(outcome, BaseException):
             raise outcome
         code, out, err = outcome
-        return _Response(code, out, err)
+        reason = "exited" if code is not None else self.reason_without_exit
+        return ProcessResult(
+            reason=reason, process_id="p_1", exit_code=code, stdout=out, stderr=err
+        )
 
-    async def delete_session(self, session_id: str, request_timeout: float | None = None) -> None:
-        self.open_sessions.discard(session_id)
-        self.deleted_sessions.append(session_id)
+    def connect(self, process: str, /) -> FakeProcessHandle:
+        return FakeProcessHandle(self.logs.get(process, []))
 
 
 @dataclass
@@ -68,44 +99,112 @@ class FakeFs:
     files: dict[str, bytes] = field(default_factory=dict)
     fail_on: Callable[[str], BaseException | None] = lambda path: None
 
-    async def upload_file(self, file: bytes, remote_path: str, timeout: int = 1800) -> None:
-        if (error := self.fail_on(remote_path)) is not None:
+    async def write_bytes(self, path: str, content: bytes, /, *, atomic: bool = False) -> None:
+        if (error := self.fail_on(path)) is not None:
             raise error
-        self.files[remote_path] = file
+        self.files[path] = bytes(content)
 
 
-_ids = itertools.count(1)
+@dataclass
+class FakePorts:
+    sandbox: FakeRaw
+    endpoints: dict[int, bool] = field(default_factory=dict)
+    unexposed: list[int] = field(default_factory=list)
+
+    def _url(self, port: int) -> str:
+        return f"https://{port}-{self.sandbox.uuid}.{self.sandbox.preview_domain}"
+
+    async def expose(self, port: int, /, *, public: bool = False) -> PreviewEndpoint:
+        self.endpoints[port] = public
+        return PreviewEndpoint(port=port, public=public, url=self._url(port))
+
+    async def unexpose(self, port: int, /) -> None:
+        self.endpoints.pop(port, None)
+        self.unexposed.append(port)
+
+
+@dataclass
+class FakeDocker:
+    """Docker's status for this boot: ready unless ``failure`` is set."""
+
+    failure: BaseException | None = None
+    waits: list[float] = field(default_factory=list)
+
+    async def wait_until_ready(self, *, timeout: float = 60.0) -> DockerStatus:
+        self.waits.append(timeout)
+        if self.failure is not None:
+            raise self.failure
+        return DockerStatus(owner="daemon", raw_owner="daemon", state="ready", raw_state="ready")
+
+
+def docker_not_ready(
+    state: str = "failed", process_id: str | None = "p_dockerd"
+) -> DockerNotReadyError:
+    status = DockerStatus(
+        owner="daemon", raw_owner="daemon", state=state, raw_state=state, process_id=process_id
+    )
+    return DockerNotReadyError(status)
+
+
+def policy_info(
+    *,
+    block_all: bool = False,
+    domains: Sequence[str] | None = None,
+    cidrs: Sequence[str] = (),
+    revision: int = 1,
+    status: str = "applied",
+    proxy: bool = False,
+) -> NetworkPolicyInfo:
+    from daytona.v2.types import OutboundProxy
+
+    desired = NetworkPolicy(
+        version=2,
+        block_all=block_all,
+        allow_cidrs=tuple(cidrs),
+        allow_domains=None if domains is None else tuple(domains),
+        outbound_proxy=OutboundProxy(url="https://proxy.example:443") if proxy else None,
+    )
+    return NetworkPolicyInfo(
+        desired=desired,
+        desired_revision=revision,
+        etag=f"rev-{revision}",
+        applied=desired,
+        status=status,
+    )
 
 
 @dataclass
 class FakeRaw:
-    """A Daytona ``AsyncSandbox``."""
+    """A Daytona v2 ``AsyncSandbox``."""
 
-    id: str = field(default_factory=lambda: f"sb-{next(_ids)}")
-    name: str = ""
+    id: str = field(default_factory=lambda: f"sbx_{next(_ids)}")
+    uuid: str = field(default_factory=lambda: f"5b1c0d{next(_ids):02d}-0000-4000-8000-000000000000")
+    name: str | None = None
     labels: dict[str, str] = field(default_factory=dict)
     state: str = "started"
-    desired_state: str = "started"
-    domain_allow_list: str | None = None
-    network_allow_list: str | None = None
-    network_block_all: bool = False
-    preview_domain: str = "proxy-x.example"
-    cpu: int = 2
-    memory: int = 4
-    disk: int = 10
+    preview_domain: str = "ash-1.proxy-x.example"
     process: FakeProcess = field(default_factory=FakeProcess)
     fs: FakeFs = field(default_factory=FakeFs)
+    docker: FakeDocker = field(default_factory=FakeDocker)
+    ports: FakePorts = field(init=False)
+    policy: NetworkPolicyInfo = field(default_factory=policy_info)
+    # Status the next policy reads report after an update, before it reads "applied".
+    pending_reads: int = 0
+    policy_updates: list[dict[str, Any]] = field(default_factory=list)
+    # Raised by the next policy updates, one each, before they succeed.
+    policy_update_failures: list[BaseException] = field(default_factory=list)
     deletes: int = 0
-    network_updates: list[dict[str, Any]] = field(default_factory=list)
     delete_error: BaseException | None = None
     # Raised by the next deletes, one each, before they succeed.
     delete_failures: list[BaseException] = field(default_factory=list)
-    # Raised by the next network updates, one each, before they succeed.
-    network_update_failures: list[BaseException] = field(default_factory=list)
     # When set, a delete waits for it before doing anything.
     delete_gate: asyncio.Event | None = None
+    waits: list[tuple[Any, float]] = field(default_factory=list)
 
-    async def delete(self, timeout: float | None = 60, wait: bool = False) -> None:
+    def __post_init__(self) -> None:
+        self.ports = FakePorts(self)
+
+    async def delete(self, *, timeout: float = 60) -> None:
         if self.delete_gate is not None:
             await self.delete_gate.wait()
         self.deletes += 1
@@ -113,79 +212,207 @@ class FakeRaw:
             raise self.delete_failures.pop(0)
         if self.delete_error is not None:
             raise self.delete_error
-        self.state = self.desired_state = "destroyed"
-
-    async def get_preview_link(self, port: int, request_timeout: float | None = None) -> Any:
-        return _Preview(url=f"https://{port}-{self.id}.{self.preview_domain}", token="tok")
-
-    async def update_network_settings(self, **fields: Any) -> None:
-        if self.network_update_failures:
-            raise self.network_update_failures.pop(0)
-        self.network_updates.append(fields)
-        self.network_block_all = bool(fields.get("network_block_all"))
-        self.domain_allow_list = fields.get("domain_allow_list") or None
-        self.network_allow_list = fields.get("network_allow_list") or None
+        self.state = "destroyed"
 
     async def refresh_data(self) -> None:
         return None
 
+    async def wait(self, *, until: Any = "started", timeout: float = 60) -> FakeRaw:
+        self.waits.append((until, timeout))
+        if self.state in ("error", "destroying", "destroyed"):
+            raise SandboxTerminalStateError(self.id, self.state, operation="wait")  # type: ignore[arg-type]
+        self.state = "started"
+        return self
+
+    async def get_network_policy(self) -> NetworkPolicyInfo:
+        if self.pending_reads:
+            self.pending_reads -= 1
+            return NetworkPolicyInfo(
+                desired=self.policy.desired,
+                desired_revision=self.policy.desired_revision,
+                etag=self.policy.etag,
+                status="pending",
+            )
+        return self.policy
+
+    async def update_network_policy(
+        self, *, network_policy: Mapping[str, Any], if_match: str
+    ) -> NetworkPolicyInfo:
+        if self.policy_update_failures:
+            raise self.policy_update_failures.pop(0)
+        if if_match != self.policy.etag:
+            raise PreconditionFailedError(
+                "stale", status_code=412, code="STALE_NETWORK_POLICY_REVISION"
+            )
+        self.policy_updates.append(dict(network_policy))
+        self.policy = policy_info(
+            block_all=bool(network_policy.get("block_all")),
+            domains=network_policy.get("allow_domains"),
+            cidrs=network_policy.get("allow_cidrs", ()),
+            revision=self.policy.desired_revision + 1,
+        )
+        return self.policy
+
+
+def make_image(name: str, status: str = "ready", *, error: str | None = None) -> Image:
+    return Image(
+        id=f"img_{next(_ids)}",
+        name=name,
+        status=status,
+        region="us",
+        anonymous=False,
+        retention="permanent",
+        raw_retention="permanent",
+        sandbox_class="linux",
+        available_in=("us",),
+        origin="dockerfile",
+        created_at=_NOW,
+        updated_at=_NOW,
+        error=error,
+    )
+
 
 @dataclass
-class _Preview:
-    url: str
-    token: str
+class FakeImages:
+    """``client.v2.images``: named images; a build is ``building`` until read ``reads_to_ready`` times."""
+
+    images: dict[str, Image] = field(default_factory=dict)
+    builds: list[dict[str, Any]] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    reads_to_ready: int = 1
+    build_results: list[str] = field(default_factory=list)  # statuses the next builds end in
+    # Raised by the next reads / builds, one each.
+    get_failures: list[BaseException] = field(default_factory=list)
+    build_failures: list[BaseException] = field(default_factory=list)
+    _reads: dict[str, int] = field(default_factory=dict)
+    _final: dict[str, str] = field(default_factory=dict)
+
+    async def get(
+        self, image_id: str, /, *, wait: str | None = None, timeout: float | None = None
+    ) -> Image:
+        if self.get_failures:
+            raise self.get_failures.pop(0)
+        for image in self.images.values():
+            if image_id in (image.id, image.name):
+                if image.status == "building":
+                    self._reads[image.id] = self._reads.get(image.id, 0) + 1
+                    if self._reads[image.id] >= self.reads_to_ready:
+                        final = self._final.get(image.id, "ready")
+                        error = "apt failed" if final == "failed" else None
+                        image = replace(image, status=final, error=error)
+                        self.images[str(image.name)] = image
+                return image
+        raise not_found(f"image {image_id}")
+
+    async def build(
+        self,
+        builder: Any,
+        /,
+        *,
+        name: str | None = None,
+        idle_expiry_seconds: int | None = None,
+        region: str | None = None,
+        cpu_arch: str | None = None,
+    ) -> Image:
+        if self.build_failures:
+            raise self.build_failures.pop(0)
+        assert name is not None
+        if name in self.images:
+            raise ImageNameTakenError("taken", status_code=409, code="IMAGE_NAME_TAKEN")
+        self.builds.append({"dockerfile": builder.to_dockerfile(), "name": name, "region": region})
+        image = make_image(name, "building")
+        if self.build_results:
+            self._final[image.id] = self.build_results.pop(0)
+        self.images[name] = image
+        return image
+
+    async def delete(self, image_id: str, /) -> None:
+        self.deleted.append(image_id)
+        for key, image in list(self.images.items()):
+            if image.id == image_id:
+                del self.images[key]
 
 
 @dataclass
-class FakeDaytona:
-    """A root ``AsyncDaytona``: resource calls go through ``.v0`` (SDK 2.x), ``close`` stays on the
-    root. ``create_hook`` may raise, sleep or mutate before a create returns."""
-
-    sandboxes: dict[str, FakeRaw] = field(default_factory=dict)
-    created_params: list[Any] = field(default_factory=list)
-    create_timeouts: list[float] = field(default_factory=list)
-    create_hook: Callable[[Any, FakeRaw], Any] | None = None
-    closed: bool = False
-    lookups: list[str] = field(default_factory=list)
-    make_raw: Callable[[], FakeRaw] = FakeRaw
-    v0: FakeV0 = field(init=False, repr=False)
-
-    def __post_init__(self) -> None:
-        self.v0 = FakeV0(self)
-
-    async def close(self) -> None:
-        self.closed = True
-
-
-@dataclass
-class FakeV0:
-    """The ``.v0`` namespace client of a ``FakeDaytona``; records into its root."""
+class FakeV2:
+    """The ``.v2`` client of a ``FakeDaytona``. A create with a name it has seen returns that sandbox, as
+    Daytona's name-derived idempotency key does; ``create_hook`` may raise, sleep or mutate first.
+    """
 
     root: FakeDaytona
+    images: FakeImages = field(default_factory=FakeImages)
 
     async def create(
-        self, params: Any = None, *, timeout: float = 60, on_snapshot_create_logs: Any = None
+        self,
+        image: str | None = None,
+        /,
+        *,
+        name: str | None = None,
+        labels: Mapping[str, str] | None = None,
+        resources: Any = None,
+        lifecycle_policy: Any = None,
+        network_policy: Any = None,
+        region: str | None = None,
+        wait_seconds: int = 60,
     ) -> FakeRaw:
         root = self.root
-        root.created_params.append(params)
-        root.create_timeouts.append(timeout)
-        raw = root.make_raw()
-        raw.name = params.name or ""
-        raw.labels = dict(params.labels or {})
-        raw.domain_allow_list = params.domain_allow_list
-        raw.network_allow_list = params.network_allow_list
-        raw.network_block_all = bool(params.network_block_all)
+        call = {
+            "image": image,
+            "name": name,
+            "labels": dict(labels or {}),
+            "resources": resources,
+            "lifecycle_policy": lifecycle_policy,
+            "network_policy": network_policy,
+            "region": region,
+            "wait_seconds": wait_seconds,
+        }
+        root.creates.append(call)
+        existing = next(
+            (
+                raw
+                for raw in root.sandboxes.values()
+                if raw.name == name and raw.state != "destroyed"
+            ),
+            None,
+        )
+        raw = existing or root.make_raw()
+        if existing is None:
+            raw.name = name
+            raw.labels = {**dict(labels or {}), "name": name or ""}
+            if network_policy is not None:
+                raw.policy = policy_info(
+                    block_all=bool(network_policy.get("block_all")),
+                    domains=network_policy.get("allow_domains"),
+                    cidrs=network_policy.get("allow_cidrs", ()),
+                )
         if root.create_hook is not None:
-            result = root.create_hook(params, raw)
+            result = root.create_hook(call, raw)
             if asyncio.iscoroutine(result):
                 await result
         root.sandboxes[raw.id] = raw
         return raw
 
-    async def get(self, sandbox_id_or_name: str, request_timeout: float | None = None) -> FakeRaw:
-        root = self.root
-        root.lookups.append(sandbox_id_or_name)
-        for raw in root.sandboxes.values():
-            if sandbox_id_or_name in (raw.id, raw.name) and raw.state != "destroyed":
-                return raw
-        raise DaytonaNotFoundError(f"Sandbox with ID or name {sandbox_id_or_name} not found")
+    async def get(self, sandbox_id: str, /) -> FakeRaw:
+        self.root.lookups.append(sandbox_id)
+        if sandbox_id in self.root.sandboxes:
+            return self.root.sandboxes[sandbox_id]
+        raise not_found(f"sandbox {sandbox_id}")
+
+
+@dataclass
+class FakeDaytona:
+    """A root ``AsyncDaytona``: resource calls go through ``.v2``, ``close`` stays on the root."""
+
+    sandboxes: dict[str, FakeRaw] = field(default_factory=dict)
+    creates: list[dict[str, Any]] = field(default_factory=list)
+    create_hook: Callable[[dict[str, Any], FakeRaw], Any] | None = None
+    closed: bool = False
+    lookups: list[str] = field(default_factory=list)
+    make_raw: Callable[[], FakeRaw] = FakeRaw
+    v2: FakeV2 = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.v2 = FakeV2(self)
+
+    async def close(self) -> None:
+        self.closed = True

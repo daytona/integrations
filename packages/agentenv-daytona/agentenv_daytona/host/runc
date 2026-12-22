@@ -1,0 +1,8 @@
+#!/bin/sh
+# runc for Docker, its containers and its builds in an agentenv-daytona sandbox, installed ahead of
+# /usr/bin/runc on PATH. While Daytona's egress proxy re-signs HTTPS (a hostname allowlist; its CA is then
+# at /etc/rlp/ca-bundle.pem), each container gets that CA first: see container-ca.
+if [ -r /etc/rlp/ca-bundle.pem ]; then
+  /usr/local/lib/agentenv-daytona/container-ca "$@" || true
+fi
+exec /usr/bin/runc "$@"

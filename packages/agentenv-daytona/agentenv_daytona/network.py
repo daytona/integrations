@@ -1,19 +1,20 @@
-"""AgentEnv ``NetworkPolicy`` <-> Daytona egress settings.
+"""AgentEnv ``NetworkPolicy`` <-> a Daytona sandbox's network policy.
 
-Daytona keeps hostnames (``domain_allow_list``, ``*.`` wildcards) and IPv4 CIDRs
-(``network_allow_list``) in separate, mutually exclusive lists, and blocks everything with
-``network_block_all``. A policy is translated exactly or refused; nothing is resolved or dropped.
+Daytona blocks all egress but an allowlist of hostnames (``*.`` wildcards) and IPv4 CIDRs, up to 128 entries
+together. A policy is translated exactly or refused; nothing is resolved or dropped.
 """
 
 from __future__ import annotations
 
+import asyncio
+import time
 from ipaddress import ip_address, ip_network
 from typing import Any
 
 from agent_env.providers.sandbox_providers.sandbox import NetworkMode, NetworkPolicy
+from daytona.v2 import NetworkPolicyInput
 
-MAX_DOMAIN_ENTRIES = 100
-MAX_CIDR_ENTRIES = 10
+MAX_ENTRIES = 128
 
 
 def _is_ip(entry: str) -> bool:
@@ -24,21 +25,18 @@ def _is_ip(entry: str) -> bool:
     return True
 
 
-def policy_problem(policy: NetworkPolicy) -> str | None:
+def refusal(policy: NetworkPolicy) -> str | None:
     """Why Daytona cannot enforce ``policy``, or None when it can."""
     if not policy.restricts_egress:
         return None
     hosts, cidrs = policy.allow_hosts, policy.allow_cidrs
-    if hosts and cidrs:
-        return (
-            "Daytona's domain and CIDR allowlists are mutually exclusive; allow hostnames or CIDRs"
-        )
     if ips := [host for host in hosts if _is_ip(host)]:
-        return f"Daytona allows hostnames, not IP addresses, as hosts: {ips}"
-    if len(hosts) > MAX_DOMAIN_ENTRIES:
-        return f"Daytona allows at most {MAX_DOMAIN_ENTRIES} hostnames, got {len(hosts)}"
-    if len(cidrs) > MAX_CIDR_ENTRIES:
-        return f"Daytona allows at most {MAX_CIDR_ENTRIES} CIDRs, got {len(cidrs)}"
+        return f"Daytona allows hostnames, not IP addresses, as hosts (allow 'x.x.x.x/32' instead): {ips}"
+    if len(hosts) + len(cidrs) > MAX_ENTRIES:
+        return (
+            f"Daytona allows at most {MAX_ENTRIES} hostnames and CIDRs together, "
+            f"got {len(hosts) + len(cidrs)}"
+        )
     for cidr in cidrs:
         try:
             network = ip_network(cidr, strict=False)
@@ -49,55 +47,72 @@ def policy_problem(policy: NetworkPolicy) -> str | None:
     return None
 
 
-def refusal(policy: NetworkPolicy) -> str | None:
-    """Why the provider refuses ``policy``: ``policy_problem``, or CIDRs, which AgentEnv's always-added
-    platform hostnames would put in the mutually exclusive domain list beside."""
-    if problem := policy_problem(policy):
-        return problem
-    if policy.restricts_egress and policy.allow_cidrs:
-        return (
-            "Daytona cannot combine CIDRs with the platform hostnames AgentEnv always allows; "
-            "allow hostnames instead"
-        )
-    return None
-
-
-def create_fields(policy: NetworkPolicy) -> dict[str, Any]:
-    """``policy`` as ``CreateSandbox*Params`` fields; ``policy_problem(policy)`` must be None."""
+def policy_input(policy: NetworkPolicy) -> NetworkPolicyInput:
+    """``policy`` as Daytona's policy, for a create or an update; ``refusal(policy)`` must be None."""
     if not policy.restricts_egress:
-        return {}
+        return {"block_all": False}
+    restricted: NetworkPolicyInput = {"block_all": True}
     if policy.allow_hosts:
-        return {"domain_allow_list": ",".join(policy.allow_hosts)}
+        restricted["allow_domains"] = list(policy.allow_hosts)
     if policy.allow_cidrs:
-        return {"network_allow_list": ",".join(policy.allow_cidrs)}
-    return {"network_block_all": True}
+        restricted["allow_cidrs"] = list(policy.allow_cidrs)
+    return restricted
 
 
-def update_fields(policy: NetworkPolicy) -> dict[str, Any]:
-    """``policy`` as ``update_network_settings`` arguments that replace whatever is applied.
-
-    Allow-all clears both lists; a list replaces its predecessor. The other list is never named
-    alongside a non-empty one, since Daytona refuses both in one request.
-    """
-    if not policy.restricts_egress:
-        return {"network_block_all": False, "domain_allow_list": "", "network_allow_list": ""}
-    fields = create_fields(policy)
-    return fields if fields.get("network_block_all") else {"network_block_all": False, **fields}
+def intercepts_https(policy: NetworkPolicy | None) -> bool:
+    """Whether Daytona's egress proxy re-signs the sandbox's HTTPS: it does under a hostname allowlist."""
+    return policy is not None and policy.restricts_egress and bool(policy.allow_hosts)
 
 
-def _entries(value: str | None) -> tuple[str, ...]:
-    return tuple(entry.strip() for entry in (value or "").split(",") if entry.strip())
-
-
-def policy_from_sandbox(raw: Any) -> NetworkPolicy | None:
-    """The policy a Daytona sandbox applies, or None when AgentEnv cannot express it."""
-    hosts = _entries(getattr(raw, "domain_allow_list", None))
-    cidrs = _entries(getattr(raw, "network_allow_list", None))
-    block_all = bool(getattr(raw, "network_block_all", False))
-    if (hosts and cidrs) or (block_all and (hosts or cidrs)):
+def policy_from_info(info: Any) -> NetworkPolicy | None:
+    """The policy Daytona enforces on a sandbox, or None when that is not known: a change still being
+    applied, one that failed, or a policy AgentEnv cannot express (an outbound proxy, which this provider
+    never sets). Callers fail closed on None."""
+    desired, applied = getattr(info, "desired", None), getattr(info, "applied", None)
+    if desired is None and applied is None:
+        return NetworkPolicy()  # never given a policy
+    if applied is None or getattr(info, "status", None) in ("pending", "failed"):
         return None
-    if block_all:
-        return NetworkPolicy(mode=NetworkMode.ALLOWLIST)
-    if hosts or cidrs:
-        return NetworkPolicy(mode=NetworkMode.ALLOWLIST, allow_hosts=hosts, allow_cidrs=cidrs)
-    return NetworkPolicy()
+    if getattr(applied, "outbound_proxy", None) is not None:
+        return None
+    if not applied.block_all:
+        return NetworkPolicy()
+    return NetworkPolicy(
+        mode=NetworkMode.ALLOWLIST,
+        allow_hosts=tuple(applied.allow_domains or ()),
+        allow_cidrs=tuple(applied.allow_cidrs or ()),
+    )
+
+
+POLICY_TIMEOUT = 60.0
+
+
+async def settled_policy(
+    raw: Any, *, timeout: float = POLICY_TIMEOUT, interval: float = 0.25
+) -> Any:
+    """The sandbox's network policy once Daytona is no longer applying a change (it applies changes
+    asynchronously, in about a second), or as it stands when ``timeout`` runs out."""
+    deadline = time.monotonic() + timeout
+    while (info := await raw.get_network_policy()).status == "pending":
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(interval, remaining))
+    return info
+
+
+async def wait_for_policy(
+    raw: Any, *, timeout: float = POLICY_TIMEOUT, interval: float = 0.25
+) -> Any:
+    """The sandbox's network policy once Daytona has applied the latest change. One it failed to apply, or
+    still applies after ``timeout``, raises: the sandbox's egress would be unknown."""
+    info = await settled_policy(raw, timeout=timeout, interval=interval)
+    if info.status == "failed":
+        raise RuntimeError(
+            f"Daytona could not apply the network policy of sandbox {raw.id}: {info.error}"
+        )
+    if info.status == "pending":
+        raise RuntimeError(
+            f"Daytona still applies the network policy of sandbox {raw.id} after {timeout:.0f}s"
+        )
+    return info
