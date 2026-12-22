@@ -14,7 +14,7 @@ OpenCode plugin that provisions Daytona sandboxes as remote workspaces.
 
 ## Requirements
 
-- OpenCode 1.14.x or later
+- OpenCode V1, 1.14.x or a later 1.x release. OpenCode V2 removed the experimental workspace API this plugin is built on, so it does not work with OpenCode V2; there, use [`@daytona/opencode`](../../packages/opencode-plugin) instead.
 - Node.js 22.15.0 or later
 - Daytona account and API key
 - `OPENCODE_EXPERIMENTAL_WORKSPACES=true` environment flag
