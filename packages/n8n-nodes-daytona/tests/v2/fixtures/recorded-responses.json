@@ -1,0 +1,1060 @@
+{
+ "_source": "Recorded from the Daytona v2 API (api.daytona.com) by tests/v2/integration.test.ts on 2026-12-22 with DAYTONA_RECORD_FILE; tokens redacted. The resources no longer exist.",
+ "createSandbox": {
+  "method": "POST",
+  "path": "/sandboxes",
+  "request": {
+   "lifecycle_policy": {
+    "timeout_seconds": 1800,
+    "on_timeout": "stop",
+    "idle_expiry_seconds": 900,
+    "on_idle_timeout": "stop"
+   },
+   "persistent": true,
+   "idempotency_key": "n8n-1eb4ee34-ff4c-4dcb-a1bb-06d82cf09e48",
+   "wait_seconds": 0,
+   "name": "n8n-v2-mxyo99fw",
+   "env": {
+    "FOO": "from-create"
+   },
+   "labels": {
+    "purpose": "v2-migration-n8n",
+    "run": "mxyo99fw"
+   }
+  },
+  "status": 202,
+  "response": {
+   "access_token": "<redacted>",
+   "access_token_expires_at": null,
+   "create_timeout_at": "2026-12-22T13:20:20.164686388Z",
+   "image": {
+    "id": "img_RgQKk2FKX9FSqH5cqPMJQX",
+    "name": "daytona-base"
+   },
+   "lifecycle_policy": {
+    "timeout_seconds": 1800,
+    "on_timeout": "stop",
+    "timeout_at": "2026-12-22T12:50:20.167377Z",
+    "idle_expiry_seconds": 900,
+    "on_idle_timeout": "stop",
+    "idle_timeout_at": "2026-12-22T12:35:20.167377Z",
+    "wake_on_request": false,
+    "last_activity_at": "2026-12-22T12:20:20.167377Z",
+    "last_activity_source": "lifecycle"
+   },
+   "name": "n8n-v2-mxyo99fw",
+   "status": "pending",
+   "toolbox_proxy_url": "https://proxy.ash-1.us-east.daytona.app/toolbox",
+   "id": "sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+   "wait_cap_seconds": 3
+  }
+ },
+ "sandboxRunning": {
+  "method": "GET",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+  "request": null,
+  "status": 200,
+  "response": {
+   "class": "linux",
+   "cores_max": 16,
+   "cpu": 0.5,
+   "created_at": "2026-12-22T12:20:20.167377Z",
+   "data_policy": "standard",
+   "disk_max_mib": 262144,
+   "disk_mib": 512,
+   "error": null,
+   "forked_from": null,
+   "gpu_count": 0,
+   "id": "sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+   "image": {
+    "id": "img_RgQKk2FKX9FSqH5cqPMJQX",
+    "name": "daytona-base"
+   },
+   "image_build_id": null,
+   "kvm": false,
+   "labels": {
+    "purpose": "v2-migration-n8n",
+    "run": "mxyo99fw"
+   },
+   "last_activity_at": "2026-12-22T12:20:20.167377Z",
+   "lifecycle_policy": {
+    "idle_expiry_seconds": 900,
+    "idle_timeout_at": "2026-12-22T12:35:20.167377Z",
+    "last_activity_at": "2026-12-22T12:20:20.167377Z",
+    "last_activity_source": "lifecycle",
+    "on_idle_timeout": "stop",
+    "on_timeout": "stop",
+    "timeout_at": "2026-12-22T12:50:20.167377Z",
+    "timeout_seconds": 1800,
+    "wake_on_request": false
+   },
+   "mac_boot_mode": null,
+   "memory_max_mib": 32768,
+   "memory_mib": 1024,
+   "name": "n8n-v2-mxyo99fw",
+   "persistent": true,
+   "port_map": [],
+   "region_id": "us-east-ash-1",
+   "reservation_id": null,
+   "spot": false,
+   "spot_evicted_at": null,
+   "ssh_gateway_host": "ssh.ash-1.us-east.daytona.com",
+   "ssh_gateway_port": 2222,
+   "start_pending": false,
+   "started_at": null,
+   "status": "running",
+   "stopped_at": null,
+   "toolbox_proxy_url": "https://proxy.ash-1.us-east.daytona.app/toolbox",
+   "updated_at": "2026-12-22T12:20:20.183451Z"
+  }
+ },
+ "publicPort": {
+  "method": "PUT",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/ports/8081",
+  "request": {
+   "public": true
+  },
+  "status": 201,
+  "response": {
+   "port": 8081,
+   "public": true,
+   "url": "https://8081-<redacted>.ash-1.daytonaproxy03.net/",
+   "created_at": "2026-12-22T12:20:20.946607Z"
+  }
+ },
+ "searchSandboxes": {
+  "method": "GET",
+  "path": "/sandboxes/search",
+  "request": null,
+  "status": 200,
+  "response": {
+   "sandboxes": [
+    {
+     "class": "linux",
+     "cores_max": 16,
+     "cpu": 0.5,
+     "created_at": "2026-12-22T12:20:20.167377Z",
+     "disk_max_mib": 262144,
+     "disk_mib": 512,
+     "error": null,
+     "id": "sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+     "image": {
+      "id": "img_RgQKk2FKX9FSqH5cqPMJQX",
+      "name": "daytona-base"
+     },
+     "last_activity_at": "2026-12-22T12:20:20.167377Z",
+     "memory_max_mib": 32768,
+     "memory_mib": 1024,
+     "name": "n8n-v2-mxyo99fw",
+     "port_map": [],
+     "region_id": "us-east-ash-1",
+     "started_at": null,
+     "status": "pending",
+     "stopped_at": null,
+     "updated_at": "2026-12-22T12:20:20.183451Z",
+     "cursor": "eyJoIjoiYmEwZTcyOTgyY2NmMWM0MiIsInMiOlsxNzk3OTQyMDIwMTY3Mzc3MDAwLCI4YzQxMWNjNy0wNDAxLTQ3YjEtYjQ0YS1iNjFiYmMwYjkzZTEiXSwidiI6MX0",
+     "spot": false,
+     "spot_evicted_at": null,
+     "persistent": true,
+     "start_pending": false,
+     "gpu_count": 0,
+     "labels": {
+      "purpose": "v2-migration-n8n",
+      "run": "mxyo99fw"
+     },
+     "lifecycle_policy": {
+      "idle_expiry_seconds": 900,
+      "idle_timeout_at": "2026-12-22T12:35:20.167377Z",
+      "last_activity_at": "2026-12-22T12:20:20.167377Z",
+      "last_activity_source": "lifecycle",
+      "on_idle_timeout": "stop",
+      "on_timeout": "stop",
+      "timeout_at": "2026-12-22T12:50:20.167377Z",
+      "timeout_seconds": 1800,
+      "wake_on_request": false
+     },
+     "forked_from": null,
+     "toolbox_proxy_url": "https://proxy.ash-1.us-east.daytona.app/toolbox"
+    }
+   ],
+   "next_cursor": null,
+   "total": 1,
+   "total_relation": "eq"
+  }
+ },
+ "execExited": {
+  "method": "POST",
+  "path": "/toolbox/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/processes",
+  "request": {
+   "kind": "exec",
+   "shellCommand": "echo out; echo err >&2; echo \"$FOO $BAR\"; pwd; echo $HOME; exit 3",
+   "timeoutMs": 60000,
+   "cwd": "/tmp",
+   "env": {
+    "BAR": "per-call"
+   }
+  },
+  "status": 201,
+  "response": {
+   "id": "p_9lidd2px1sap",
+   "kind": "exec",
+   "system": false,
+   "shellCommand": "echo out; echo err >&2; echo \"$FOO $BAR\"; pwd; echo $HOME; exit 3",
+   "resolvedShell": "/usr/bin/bash",
+   "login": false,
+   "cwd": "/tmp",
+   "stdin": "closed",
+   "timeoutMs": 60000,
+   "keepLogs": "on_exit_ttl",
+   "state": "terminal",
+   "exitCode": 3,
+   "reason": "exited",
+   "createdAt": "2026-12-22T12:20:21.008822193Z",
+   "startedAt": "2026-12-22T12:20:21.010216926Z",
+   "exitedAt": "2026-12-22T12:20:21.014762588Z",
+   "truncatedHead": false,
+   "lastCursor": "djE6Mw",
+   "logs": {
+    "frames": [
+     {
+      "cursor": "djE6MQ",
+      "channel": "stdout",
+      "timestamp": 1797942021014,
+      "data": "out\n"
+     },
+     {
+      "cursor": "djE6Mg",
+      "channel": "stderr",
+      "timestamp": 1797942021014,
+      "data": "err\n"
+     },
+     {
+      "cursor": "djE6Mw",
+      "channel": "stdout",
+      "timestamp": 1797942021014,
+      "data": "from-create per-call\n/tmp\n/root\n"
+     }
+    ],
+    "nextCursor": "djE6Mw",
+    "truncatedHead": false,
+    "eof": true
+   }
+  }
+ },
+ "execTimedOut": {
+  "method": "POST",
+  "path": "/toolbox/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/processes",
+  "request": {
+   "kind": "exec",
+   "shellCommand": "echo start; sleep 30",
+   "timeoutMs": 2000
+  },
+  "status": 201,
+  "response": {
+   "id": "p_lkbe6wcdk4i8",
+   "kind": "exec",
+   "system": false,
+   "shellCommand": "echo start; sleep 30",
+   "resolvedShell": "/usr/bin/bash",
+   "login": false,
+   "cwd": "/root",
+   "stdin": "closed",
+   "timeoutMs": 2000,
+   "keepLogs": "on_exit_ttl",
+   "state": "terminal",
+   "signal": "SIGKILL",
+   "reason": "timed_out",
+   "createdAt": "2026-12-22T12:20:21.037553943Z",
+   "startedAt": "2026-12-22T12:20:21.038498831Z",
+   "exitedAt": "2026-12-22T12:20:23.040813243Z",
+   "truncatedHead": false,
+   "lastCursor": "djE6MQ",
+   "logs": {
+    "frames": [
+     {
+      "cursor": "djE6MQ",
+      "channel": "stdout",
+      "timestamp": 1797942021040,
+      "data": "start\n"
+     }
+    ],
+    "nextCursor": "djE6MQ",
+    "truncatedHead": false,
+    "eof": true
+   }
+  }
+ },
+ "codePython": {
+  "method": "POST",
+  "path": "/toolbox/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/processes",
+  "request": {
+   "kind": "code",
+   "code": "import sys\nprint(\"hello\", sys.version_info[0])\n40 + 2",
+   "language": "python"
+  },
+  "status": 201,
+  "response": {
+   "id": "p_cgkx5z8sgpsc",
+   "kind": "code",
+   "system": false,
+   "sessionId": "code-python",
+   "code": "import sys\nprint(\"hello\", sys.version_info[0])\n40 + 2",
+   "language": "python",
+   "login": false,
+   "cwd": "/root",
+   "stdin": "closed",
+   "keepLogs": "on_exit_ttl",
+   "state": "terminal",
+   "exitCode": 0,
+   "reason": "exited",
+   "createdAt": "2026-12-22T12:20:23.061056103Z",
+   "startedAt": "2026-12-22T12:20:25.227734006Z",
+   "exitedAt": "2026-12-22T12:20:25.235544147Z",
+   "truncatedHead": false,
+   "lastCursor": "djE6Nw",
+   "logs": {
+    "frames": [
+     {
+      "cursor": "djE6MQ",
+      "channel": "setup",
+      "timestamp": 1797942023061,
+      "data": "Preparing the python kernel (first use): installing ipykernel at /tmp/rlp-daemon/kernels/python (the image's own packages stay importable)\n"
+     },
+     {
+      "cursor": "djE6Mg",
+      "channel": "setup",
+      "timestamp": 1797942023062,
+      "data": "… offline via uv (/opt/rlp/interpreters/uv/uv) from the platform's bundled wheels (/opt/rlp/interpreters/python/wheels)\n"
+     },
+     {
+      "cursor": "djE6Mw",
+      "channel": "setup",
+      "timestamp": 1797942023770,
+      "data": "ipykernel installed.\n"
+     },
+     {
+      "cursor": "djE6NA",
+      "channel": "setup",
+      "timestamp": 1797942023771,
+      "data": "Starting the python kernel…\n"
+     },
+     {
+      "cursor": "djE6NQ",
+      "channel": "setup",
+      "timestamp": 1797942025227,
+      "data": "python kernel ready.\n"
+     },
+     {
+      "cursor": "djE6Ng",
+      "channel": "stdout",
+      "timestamp": 1797942025233,
+      "data": "hello 3\n"
+     },
+     {
+      "cursor": "djE6Nw",
+      "channel": "execute_result",
+      "timestamp": 1797942025233,
+      "data": "{\"text/plain\":\"42\"}"
+     }
+    ],
+    "nextCursor": "djE6Nw",
+    "truncatedHead": false,
+    "eof": true
+   }
+  }
+ },
+ "codeError": {
+  "method": "POST",
+  "path": "/toolbox/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/processes",
+  "request": {
+   "kind": "code",
+   "code": "raise ValueError(\"boom\")",
+   "language": "python"
+  },
+  "status": 201,
+  "response": {
+   "id": "p_316qcime910s",
+   "kind": "code",
+   "system": false,
+   "sessionId": "code-python",
+   "code": "raise ValueError(\"boom\")",
+   "language": "python",
+   "login": false,
+   "cwd": "/root",
+   "stdin": "closed",
+   "keepLogs": "on_exit_ttl",
+   "state": "terminal",
+   "exitCode": 1,
+   "reason": "exited",
+   "createdAt": "2026-12-22T12:20:25.253642138Z",
+   "startedAt": "2026-12-22T12:20:25.253736189Z",
+   "exitedAt": "2026-12-22T12:20:25.309411154Z",
+   "truncatedHead": false,
+   "lastCursor": "djE6MQ",
+   "logs": {
+    "frames": [
+     {
+      "cursor": "djE6MQ",
+      "channel": "error",
+      "timestamp": 1797942025307,
+      "data": "{\"ename\":\"ValueError\",\"evalue\":\"boom\",\"traceback\":[\"---------------------------------------------------------------------------\",\"ValueError                                Traceback (most recent call last)\",\"Cell In[2], line 1\\n----> 1 raise ValueError(\\\"boom\\\")\\n\",\"ValueError: boom\"]}"
+     }
+    ],
+    "nextCursor": "djE6MQ",
+    "truncatedHead": false,
+    "eof": true
+   }
+  }
+ },
+ "createSession": {
+  "method": "POST",
+  "path": "/toolbox/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/sessions",
+  "request": {
+   "kernel": "python",
+   "env": {
+    "X": "isolated"
+   }
+  },
+  "status": 201,
+  "response": {
+   "id": "s_vew37zils872",
+   "kernel": "python",
+   "kernelProcessId": "p_ivbs67ocq46k",
+   "cwd": "/root",
+   "createdAt": "2026-12-22T12:20:26.827813055Z",
+   "active": true,
+   "processIds": []
+  }
+ },
+ "codeInSession": {
+  "method": "POST",
+  "path": "/toolbox/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/processes",
+  "request": {
+   "kind": "code",
+   "code": "import os\nprint(os.environ.get(\"X\"))",
+   "sessionId": "s_vew37zils872"
+  },
+  "status": 201,
+  "response": {
+   "id": "p_l2ax0v6n9754",
+   "kind": "code",
+   "system": false,
+   "sessionId": "s_vew37zils872",
+   "code": "import os\nprint(os.environ.get(\"X\"))",
+   "login": false,
+   "cwd": "/root",
+   "stdin": "closed",
+   "keepLogs": "on_exit_ttl",
+   "state": "terminal",
+   "exitCode": 0,
+   "reason": "exited",
+   "createdAt": "2026-12-22T12:20:26.840620516Z",
+   "startedAt": "2026-12-22T12:20:26.840668829Z",
+   "exitedAt": "2026-12-22T12:20:26.845297035Z",
+   "truncatedHead": false,
+   "lastCursor": "djE6MQ",
+   "logs": {
+    "frames": [
+     {
+      "cursor": "djE6MQ",
+      "channel": "stdout",
+      "timestamp": 1797942026843,
+      "data": "isolated\n"
+     }
+    ],
+    "nextCursor": "djE6MQ",
+    "truncatedHead": false,
+    "eof": true
+   }
+  }
+ },
+ "codeJavascript": {
+  "method": "POST",
+  "path": "/toolbox/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/processes",
+  "request": {
+   "kind": "code",
+   "code": "console.log(\"js\", 1 + 1)",
+   "language": "javascript"
+  },
+  "status": 201,
+  "response": {
+   "id": "p_e6t51prkzbdw",
+   "kind": "code",
+   "system": false,
+   "sessionId": "code-javascript",
+   "code": "console.log(\"js\", 1 + 1)",
+   "language": "javascript",
+   "login": false,
+   "cwd": "/root",
+   "stdin": "closed",
+   "keepLogs": "on_exit_ttl",
+   "state": "terminal",
+   "exitCode": 0,
+   "reason": "exited",
+   "createdAt": "2026-12-22T12:20:26.880506686Z",
+   "startedAt": "2026-12-22T12:20:28.324074428Z",
+   "exitedAt": "2026-12-22T12:20:28.367697166Z",
+   "truncatedHead": false,
+   "lastCursor": "djE6NA",
+   "logs": {
+    "frames": [
+     {
+      "cursor": "djE6MQ",
+      "channel": "setup",
+      "timestamp": 1797942026880,
+      "data": "Using the platform's deno kernel (/opt/rlp/interpreters/deno/2.9.5/deno) — nothing to download, it is built in.\n"
+     },
+     {
+      "cursor": "djE6Mg",
+      "channel": "setup",
+      "timestamp": 1797942026882,
+      "data": "Starting the javascript kernel…\n"
+     },
+     {
+      "cursor": "djE6Mw",
+      "channel": "setup",
+      "timestamp": 1797942028323,
+      "data": "javascript kernel ready.\n"
+     },
+     {
+      "cursor": "djE6NA",
+      "channel": "stdout",
+      "timestamp": 1797942028364,
+      "data": "js 2\n"
+     }
+    ],
+    "nextCursor": "djE6NA",
+    "truncatedHead": false,
+    "eof": true
+   }
+  }
+ },
+ "fileList": {
+  "method": "GET",
+  "path": "/toolbox/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/files",
+  "request": null,
+  "status": 200,
+  "response": [
+   {
+    "name": "b.txt",
+    "path": "/root/n8n-v2/dir/b.txt",
+    "size": 22,
+    "mode": "-rw-r--r--",
+    "modTime": "2026-12-22 12:20:28.384990108 +0000 UTC",
+    "modifiedAt": "2026-12-22T12:20:28.384990108Z",
+    "isDir": false,
+    "owner": "0",
+    "group": "0",
+    "permissions": "0644"
+   }
+  ]
+ },
+ "gitStatus": {
+  "method": "GET",
+  "path": "/toolbox/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/git/status",
+  "request": null,
+  "status": 200,
+  "response": {
+   "currentBranch": "master",
+   "fileStatus": [],
+   "branchPublished": true,
+   "ahead": 0,
+   "behind": 0
+  }
+ },
+ "gitCommit": {
+  "method": "POST",
+  "path": "/toolbox/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/git/commit",
+  "request": {
+   "path": "/root/hello-world",
+   "message": "test: n8n v2",
+   "author": "Daytona n8n Test",
+   "email": "test@daytona.io"
+  },
+  "status": 200,
+  "response": {
+   "hash": "15df11fd423ab35fdf9cc7b69b8f7265cc50e37f"
+  }
+ },
+ "previewUrl": {
+  "method": "POST",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/ports/8080/preview-url",
+  "request": null,
+  "status": 201,
+  "response": {
+   "url": "https://8080-<redacted>.ash-1.daytonaproxy03.net/",
+   "token": "<redacted>"
+  }
+ },
+ "signedPreviewUrl": {
+  "method": "POST",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/ports/8080/signed-preview-urls",
+  "request": {
+   "expires_in_seconds": 120
+  },
+  "status": 201,
+  "response": {
+   "url": "https://8080-<redacted>.ash-1.daytonaproxy03.net/",
+   "token": "<redacted>",
+   "expires_at": "2026-12-22T12:22:31Z"
+  }
+ },
+ "stopAccepted": {
+  "method": "POST",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/stop",
+  "request": null,
+  "status": 202,
+  "response": {
+   "id": "sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+   "status": "stopping"
+  }
+ },
+ "sandboxStopped": {
+  "method": "GET",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+  "request": null,
+  "status": 200,
+  "response": {
+   "class": "linux",
+   "cores_max": 16,
+   "cpu": 0.5,
+   "created_at": "2026-12-22T12:20:20.167377Z",
+   "data_policy": "standard",
+   "disk_max_mib": 262144,
+   "disk_mib": 512,
+   "error": null,
+   "forked_from": null,
+   "gpu_count": 0,
+   "id": "sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+   "image": {
+    "id": "img_RgQKk2FKX9FSqH5cqPMJQX",
+    "name": "daytona-base"
+   },
+   "image_build_id": null,
+   "kvm": false,
+   "labels": {
+    "purpose": "v2-migration-n8n",
+    "run": "mxyo99fw"
+   },
+   "last_activity_at": "2026-12-22T12:20:21.311700Z",
+   "lifecycle_policy": {
+    "idle_expiry_seconds": 900,
+    "idle_timeout_at": "2026-12-22T12:35:21.311700Z",
+    "last_activity_at": "2026-12-22T12:20:21.311700Z",
+    "last_activity_source": "lifecycle",
+    "on_idle_timeout": "stop",
+    "on_timeout": "stop",
+    "timeout_at": "2026-12-22T12:50:21.311700Z",
+    "timeout_seconds": 1800,
+    "wake_on_request": false
+   },
+   "mac_boot_mode": null,
+   "memory_max_mib": 32768,
+   "memory_mib": 1024,
+   "name": "n8n-v2-mxyo99fw",
+   "persistent": true,
+   "port_map": [],
+   "region_id": "us-east-ash-1",
+   "reservation_id": null,
+   "spot": false,
+   "spot_evicted_at": null,
+   "ssh_gateway_host": "ssh.ash-1.us-east.daytona.com",
+   "ssh_gateway_port": 2222,
+   "start_pending": false,
+   "started_at": "2026-12-22T12:20:20.928913Z",
+   "status": "stopped",
+   "stopped_at": "2026-12-22T12:20:30.893390Z",
+   "toolbox_proxy_url": "https://proxy.ash-1.us-east.daytona.app/toolbox",
+   "updated_at": "2026-12-22T12:20:30.893390Z"
+  }
+ },
+ "toolboxNotRunning": {
+  "method": "GET",
+  "path": "/toolbox/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/files",
+  "request": null,
+  "status": 409,
+  "response": {
+   "code": "SANDBOX_NOT_RUNNING",
+   "message": "sandbox not running",
+   "source": "DAYTONA_PROXY",
+   "trace_id": "4f5bd6d9bffe702360aed74f307e4349"
+  }
+ },
+ "startAccepted": {
+  "method": "POST",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/start",
+  "request": null,
+  "status": 202,
+  "response": {
+   "id": "sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+   "status": "assigned"
+  }
+ },
+ "pauseAccepted": {
+  "method": "POST",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/pause",
+  "request": null,
+  "status": 202,
+  "response": {
+   "id": "sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+   "status": "pausing"
+  }
+ },
+ "sandboxPaused": {
+  "method": "GET",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+  "request": null,
+  "status": 200,
+  "response": {
+   "class": "linux",
+   "cores_max": 16,
+   "cpu": 0.5,
+   "created_at": "2026-12-22T12:20:20.167377Z",
+   "data_policy": "standard",
+   "disk_max_mib": 262144,
+   "disk_mib": 512,
+   "error": null,
+   "forked_from": null,
+   "gpu_count": 0,
+   "id": "sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+   "image": {
+    "id": "img_RgQKk2FKX9FSqH5cqPMJQX",
+    "name": "daytona-base"
+   },
+   "image_build_id": null,
+   "kvm": false,
+   "labels": {
+    "purpose": "v2-migration-n8n",
+    "run": "mxyo99fw"
+   },
+   "last_activity_at": "2026-12-22T12:20:34.781293Z",
+   "lifecycle_policy": {
+    "idle_expiry_seconds": 900,
+    "idle_timeout_at": "2026-12-22T12:35:34.781293Z",
+    "last_activity_at": "2026-12-22T12:20:34.781293Z",
+    "last_activity_source": "lifecycle",
+    "on_idle_timeout": "stop",
+    "on_timeout": "stop",
+    "timeout_at": "2026-12-22T12:50:34.781293Z",
+    "timeout_seconds": 1800,
+    "wake_on_request": false
+   },
+   "mac_boot_mode": null,
+   "memory_max_mib": 32768,
+   "memory_mib": 1024,
+   "name": "n8n-v2-mxyo99fw",
+   "persistent": true,
+   "port_map": [],
+   "region_id": "us-east-ash-1",
+   "reservation_id": null,
+   "spot": false,
+   "spot_evicted_at": null,
+   "ssh_gateway_host": "ssh.ash-1.us-east.daytona.com",
+   "ssh_gateway_port": 2222,
+   "start_pending": false,
+   "started_at": "2026-12-22T12:20:34.152246Z",
+   "status": "paused",
+   "stopped_at": "2026-12-22T12:20:37.589235Z",
+   "toolbox_proxy_url": "https://proxy.ash-1.us-east.daytona.app/toolbox",
+   "updated_at": "2026-12-22T12:20:37.589235Z"
+  }
+ },
+ "resumeAccepted": {
+  "method": "POST",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1/resume",
+  "request": null,
+  "status": 202,
+  "response": {
+   "id": "sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+   "status": "assigned"
+  }
+ },
+ "registryImageAccepted": {
+  "method": "POST",
+  "path": "/images",
+  "request": {
+   "source": {
+    "type": "registry",
+    "ref": "python:3.12-slim"
+   }
+  },
+  "status": 202,
+  "response": {
+   "id": "img_QWdeuxoV8naYb54GsaJ5us",
+   "status": "ready"
+  }
+ },
+ "registryImageReady": {
+  "method": "GET",
+  "path": "/images/img_QWdeuxoV8naYb54GsaJ5us",
+  "request": null,
+  "status": 200,
+  "response": {
+   "anonymous": true,
+   "bytes": 120303616,
+   "billed_bytes": 120303616,
+   "class": "linux",
+   "created_at": "2026-12-21T18:25:51.535816Z",
+   "updated_at": "2026-12-22T12:20:38.641160Z",
+   "error": null,
+   "expires_at": "2026-12-29T12:20:38.611411Z",
+   "id": "img_QWdeuxoV8naYb54GsaJ5us",
+   "layer_count": 4,
+   "name": null,
+   "origin": "registry",
+   "region_id": "us-east-ash-1",
+   "retention": "idle",
+   "source": {
+    "ref": "python:3.12-slim",
+    "type": "registry"
+   },
+   "base_image": null,
+   "status": "ready",
+   "format_version": 2,
+   "format_outdated": false,
+   "region_ids": [
+    "byoc-3eycpfjf55",
+    "byoc-jmnzqc2jtg",
+    "byoc-pq72osiuhz",
+    "us-east-ash-1",
+    "us-east-ric-1"
+   ],
+   "platform": false,
+   "default": false,
+   "deprecated": false,
+   "disk_mib": null,
+   "last_build": null,
+   "disk_sizes": null
+  }
+ },
+ "createSandboxFromImage": {
+  "method": "POST",
+  "path": "/sandboxes",
+  "request": {
+   "lifecycle_policy": {
+    "timeout_seconds": 600,
+    "on_timeout": "delete"
+   },
+   "persistent": false,
+   "idempotency_key": "n8n-32a87a77-ac9e-4b49-abd8-526f2fb5d1b4",
+   "wait_seconds": 0,
+   "image": "img_QWdeuxoV8naYb54GsaJ5us",
+   "labels": {
+    "purpose": "v2-migration-n8n",
+    "run": "mxyo99fw"
+   }
+  },
+  "status": 202,
+  "response": {
+   "access_token": "<redacted>",
+   "access_token_expires_at": null,
+   "create_timeout_at": "2026-12-22T13:20:38.820370606Z",
+   "image": {
+    "id": "img_QWdeuxoV8naYb54GsaJ5us"
+   },
+   "lifecycle_policy": {
+    "timeout_seconds": 600,
+    "on_timeout": "delete",
+    "timeout_at": "2026-12-22T12:30:38.826727Z",
+    "idle_expiry_seconds": null,
+    "on_idle_timeout": null,
+    "idle_timeout_at": null,
+    "wake_on_request": false,
+    "last_activity_at": "2026-12-22T12:20:38.826727Z",
+    "last_activity_source": "lifecycle"
+   },
+   "name": "sandbox-9986e460",
+   "status": "pending",
+   "toolbox_proxy_url": "https://proxy.ash-1.us-east.daytona.app/toolbox",
+   "id": "sbx_KxaFJ9PNh5ZFyuWNANKzNx-us-east-ash-1",
+   "wait_cap_seconds": 3
+  }
+ },
+ "stopNotPersistent": {
+  "method": "POST",
+  "path": "/sandboxes/sbx_KxaFJ9PNh5ZFyuWNANKzNx-us-east-ash-1/stop",
+  "request": null,
+  "status": 409,
+  "response": {
+   "code": "CONFLICT",
+   "message": "conflict: sandbox is not persistent; warm stop is unavailable (delete instead)",
+   "source": "DAYTONA_API",
+   "trace_id": "406e4c6fb133c671369b791327c2f873"
+  }
+ },
+ "deleteAccepted": {
+  "method": "DELETE",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+  "request": null,
+  "status": 202,
+  "response": {
+   "id": "sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+   "status": "deleting"
+  }
+ },
+ "sandboxDeleted": {
+  "method": "GET",
+  "path": "/sandboxes/sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+  "request": null,
+  "status": 200,
+  "response": {
+   "class": "linux",
+   "cores_max": 16,
+   "cpu": 0.5,
+   "created_at": "2026-12-22T12:20:20.167377Z",
+   "data_policy": "standard",
+   "disk_max_mib": 262144,
+   "disk_mib": 512,
+   "error": null,
+   "forked_from": null,
+   "gpu_count": 0,
+   "id": "sbx_JKWodTkbMCorVJTqQsEznc-us-east-ash-1",
+   "image": {
+    "id": "img_RgQKk2FKX9FSqH5cqPMJQX",
+    "name": "daytona-base"
+   },
+   "image_build_id": null,
+   "kvm": false,
+   "labels": {
+    "purpose": "v2-migration-n8n",
+    "run": "mxyo99fw"
+   },
+   "last_activity_at": "2026-12-22T12:20:39.786758Z",
+   "lifecycle_policy": {
+    "idle_expiry_seconds": 900,
+    "idle_timeout_at": "2026-12-22T12:35:39.786758Z",
+    "last_activity_at": "2026-12-22T12:20:39.786758Z",
+    "last_activity_source": "lifecycle",
+    "on_idle_timeout": "stop",
+    "on_timeout": "stop",
+    "timeout_at": "2026-12-22T12:50:39.786758Z",
+    "timeout_seconds": 1800,
+    "wake_on_request": false
+   },
+   "mac_boot_mode": null,
+   "memory_max_mib": 32768,
+   "memory_mib": 1024,
+   "name": "n8n-v2-mxyo99fw",
+   "persistent": true,
+   "port_map": [],
+   "region_id": "us-east-ash-1",
+   "reservation_id": null,
+   "spot": false,
+   "spot_evicted_at": null,
+   "ssh_gateway_host": "ssh.ash-1.us-east.daytona.com",
+   "ssh_gateway_port": 2222,
+   "start_pending": false,
+   "started_at": "2026-12-22T12:20:38.556802Z",
+   "status": "deleted",
+   "stopped_at": "2026-12-22T12:20:40.596691Z",
+   "toolbox_proxy_url": "https://proxy.ash-1.us-east.daytona.app/toolbox",
+   "updated_at": "2026-12-22T12:20:40.596691Z"
+  }
+ },
+ "dockerfileImageAccepted": {
+  "method": "POST",
+  "path": "/images",
+  "request": {
+   "dockerfile": "FROM debian:trixie-slim\nRUN echo built > /built.txt\n",
+   "name": "n8n-v2-img-mxyo99fw"
+  },
+  "status": 202,
+  "response": {
+   "id": "img_EYSXo475aDPAcF1z7H5VyH",
+   "status": "ready"
+  }
+ },
+ "dockerfileImageReady": {
+  "method": "GET",
+  "path": "/images/img_EYSXo475aDPAcF1z7H5VyH",
+  "request": null,
+  "status": 200,
+  "response": {
+   "anonymous": false,
+   "bytes": 79638528,
+   "billed_bytes": 79638528,
+   "class": "linux",
+   "created_at": "2026-12-22T12:20:39.485692Z",
+   "updated_at": "2026-12-22T12:20:39.485692Z",
+   "error": null,
+   "expires_at": null,
+   "id": "img_EYSXo475aDPAcF1z7H5VyH",
+   "layer_count": 2,
+   "name": "n8n-v2-img-mxyo99fw",
+   "origin": "dockerfile",
+   "region_id": "us-east-ash-1",
+   "retention": "permanent",
+   "source": {
+    "context_object": "build-context/faf7d9bc-8e4b-4c8c-a383-bc710f97f61b/eff09290-f24d-433b-abeb-0eb4325a8c02.tar",
+    "dockerfile": "Dockerfile",
+    "type": "dockerfile"
+   },
+   "base_image": "debian:trixie-slim",
+   "status": "ready",
+   "format_version": 2,
+   "format_outdated": false,
+   "region_ids": [
+    "us-east-ash-1"
+   ],
+   "platform": false,
+   "default": false,
+   "deprecated": false,
+   "disk_mib": null,
+   "last_build": {
+    "id": "f1ced284-ed5a-4878-9ee9-93f492a7e2bc",
+    "image_id": "img_EYSXo475aDPAcF1z7H5VyH",
+    "status": "succeeded",
+    "error": null,
+    "cause": null,
+    "cpu": 1,
+    "memory_mib": 4096,
+    "region_id": "us-east-ash-1",
+    "started_at": "2026-12-22T10:08:29.694031Z",
+    "ended_at": "2026-12-22T10:08:32.148038Z",
+    "duration_seconds": 2,
+    "billable": true,
+    "charge_status": "sent",
+    "created_at": "2026-12-22T10:08:29.723721Z",
+    "updated_at": "2026-12-22T10:08:32.176684Z"
+   },
+   "disk_sizes": null
+  }
+ },
+ "volumeCreated": {
+  "method": "POST",
+  "path": "/volumes",
+  "request": {
+   "name": "n8n-v2-vol-mxyo99fw",
+   "type": "bucket"
+  },
+  "status": 201,
+  "response": {
+   "id": "vol_Gxi2pnYxbmauyNtE2xDBgZ",
+   "name": "n8n-v2-vol-mxyo99fw",
+   "type": "bucket",
+   "size_gib": null,
+   "options": {
+    "bucket": {
+     "endpoint": "",
+     "name": "rlp-volume-81404616-40db-4708-a1d4-ee631db4300e",
+     "origin": "platform",
+     "path_style": false,
+     "region": "us-east-1"
+    }
+   },
+   "status": "ready",
+   "created_at": "2026-12-22T12:20:40.488009Z",
+   "updated_at": "2026-12-22T12:20:40.488009Z"
+  }
+ },
+ "volumeDeleteAccepted": {
+  "method": "DELETE",
+  "path": "/volumes/vol_Gxi2pnYxbmauyNtE2xDBgZ",
+  "request": null,
+  "status": 202,
+  "response": {
+   "id": "vol_Gxi2pnYxbmauyNtE2xDBgZ",
+   "status": "deleting"
+  }
+ }
+}

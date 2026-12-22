@@ -12,6 +12,7 @@ import {
 	CREDENTIAL_TYPE,
 	DEFAULT_BASE_URL,
 	API_ENDPOINTS,
+	V2_DEFAULT_BASE_URL,
 	SANDBOX_READY_POLL,
 	SNAPSHOT_READY_POLL,
 	TOOLBOX_ENDPOINTS,
@@ -38,11 +39,32 @@ function getToolboxCache(ctx: IExecuteFunctions): Map<string, string> {
 	return cache;
 }
 
-async function resolveBaseUrl(ctx: RequestContext): Promise<string> {
+interface ResolvedCredentials {
+	baseUrl: string;
+	headers: Record<string, string>;
+}
+
+async function resolveCredentials(ctx: RequestContext): Promise<ResolvedCredentials> {
 	const credentials = await ctx.getCredentials(CREDENTIAL_TYPE);
-	const raw = (credentials.baseUrl as string | undefined)?.trim();
-	const baseUrl = raw && raw.length > 0 ? raw : DEFAULT_BASE_URL;
-	return baseUrl.replace(/\/+$/, '');
+	const raw = (credentials.baseUrl as string | undefined)?.trim().replace(/\/+$/, '');
+	const baseUrl =
+		raw && raw.length > 0 && raw.toLowerCase() !== V2_DEFAULT_BASE_URL ? raw : DEFAULT_BASE_URL;
+	// The v0 API reads the organization header (required with a JWT token). The
+	// v2 API does not use it, so the credential no longer sends it for every node
+	// version; version 1 adds it here.
+	const organizationId = (credentials.organizationId as string | undefined)?.trim();
+	const headers: Record<string, string> = organizationId
+		? { 'X-Daytona-Organization-ID': organizationId }
+		: {};
+	return { baseUrl: baseUrl.replace(/\/+$/, ''), headers };
+}
+
+function withHeaders(
+	options: IHttpRequestOptions,
+	headers: Record<string, string>,
+): IHttpRequestOptions {
+	if (Object.keys(headers).length === 0) return options;
+	return { ...options, headers: { ...headers, ...(options.headers ?? {}) } };
 }
 
 export async function daytonaApiRequest(
@@ -53,9 +75,9 @@ export async function daytonaApiRequest(
 	qs: IDataObject = {},
 	additionalOptions: Partial<IHttpRequestOptions> = {},
 ): Promise<unknown> {
-	const baseUrl = await resolveBaseUrl(this);
+	const { baseUrl, headers } = await resolveCredentials(this);
 
-	const options: IHttpRequestOptions = {
+	let options: IHttpRequestOptions = {
 		method,
 		url: `${baseUrl}${endpoint}`,
 		qs,
@@ -65,6 +87,7 @@ export async function daytonaApiRequest(
 	if (body !== undefined) {
 		options.body = body;
 	}
+	options = withHeaders(options, headers);
 
 	try {
 		return await this.helpers.httpRequestWithAuthentication.call(
@@ -115,8 +138,9 @@ export async function daytonaToolboxRequest(
 ): Promise<unknown> {
 	const toolboxBase = await getToolboxBase.call(this, sandboxId);
 	const url = `${toolboxBase}/${encodeURIComponent(sandboxId)}${path}`;
+	const { headers } = await resolveCredentials(this);
 
-	const options: IHttpRequestOptions = {
+	let options: IHttpRequestOptions = {
 		method,
 		url,
 		qs,
@@ -126,6 +150,7 @@ export async function daytonaToolboxRequest(
 	if (body !== undefined) {
 		options.body = body;
 	}
+	options = withHeaders(options, headers);
 
 	try {
 		return await this.helpers.httpRequestWithAuthentication.call(
@@ -306,13 +331,22 @@ export async function daytonaToolboxUploadFile(
 		file.filename,
 	);
 
+	const { headers } = await resolveCredentials(this);
+
 	try {
-		return await this.helpers.httpRequestWithAuthentication.call(this, CREDENTIAL_TYPE, {
-			method: 'POST',
-			url,
-			qs: { path: remotePath },
-			body: formData,
-		});
+		return await this.helpers.httpRequestWithAuthentication.call(
+			this,
+			CREDENTIAL_TYPE,
+			withHeaders(
+				{
+					method: 'POST',
+					url,
+					qs: { path: remotePath },
+					body: formData,
+				},
+				headers,
+			),
+		);
 	} catch (error) {
 		throw new NodeApiError(this.getNode(), error as JsonObject);
 	}
@@ -332,14 +366,23 @@ export async function daytonaToolboxDownloadFile(
 	const toolboxBase = await getToolboxBase.call(this, sandboxId);
 	const url = `${toolboxBase}/${encodeURIComponent(sandboxId)}${TOOLBOX_ENDPOINTS.files.download}`;
 
+	const { headers } = await resolveCredentials(this);
+
 	try {
-		const response = (await this.helpers.httpRequestWithAuthentication.call(this, CREDENTIAL_TYPE, {
-			method: 'GET',
-			url,
-			qs: { path: remotePath },
-			encoding: 'arraybuffer',
-			returnFullResponse: true,
-		})) as { body: ArrayBuffer | Buffer; headers: IDataObject };
+		const response = (await this.helpers.httpRequestWithAuthentication.call(
+			this,
+			CREDENTIAL_TYPE,
+			withHeaders(
+				{
+					method: 'GET',
+					url,
+					qs: { path: remotePath },
+					encoding: 'arraybuffer',
+					returnFullResponse: true,
+				},
+				headers,
+			),
+		)) as { body: ArrayBuffer | Buffer; headers: IDataObject };
 
 		const buffer = Buffer.isBuffer(response.body)
 			? response.body

@@ -1,0 +1,344 @@
+import { randomUUID } from 'crypto';
+import type { IDataObject, IExecuteFunctions } from 'n8n-workflow';
+import { NodeApiError, sleep } from 'n8n-workflow';
+
+import {
+	API_ENDPOINTS,
+	LONG_POLL_MAX_MS,
+	MAX_LIFETIME_SECONDS,
+	TERMINAL_SANDBOX_STATUSES,
+} from './constants';
+import {
+	daytonaApiRequest,
+	forgetToolboxUrl,
+	getErrorBody,
+	getHttpStatus,
+	holdTimeout,
+	isTransientError,
+	rememberToolboxUrl,
+	toNodeApiError,
+} from './transport';
+import type {
+	CreateSandboxRequest,
+	Image,
+	NetworkPolicyRequest,
+	Sandbox,
+	SandboxCreateOperation,
+	VolumeMountRequest,
+} from './types';
+
+export interface SandboxCreateInput {
+	image?: string;
+	name?: string;
+	persistent: boolean;
+	lifetimeSeconds: number;
+	idleTimeoutMinutes?: number;
+	cpu?: number;
+	memoryGiB?: number;
+	diskGiB?: number;
+	env?: Record<string, string>;
+	labels?: Record<string, string>;
+	region?: string;
+	user?: string;
+	networkBlockAll?: boolean;
+	networkAllowCidrs?: string[];
+	networkAllowDomains?: string[];
+	volumes?: VolumeMountRequest[];
+	idempotencyKey?: string;
+}
+
+export function newIdempotencyKey(): string {
+	return `n8n-${randomUUID()}`;
+}
+
+const GIB_IN_MIB = 1024;
+
+/**
+ * The `POST /sandboxes` body. The lifetime is always explicit: without
+ * `lifecycle_policy.timeout_seconds` a non-persistent sandbox is deleted after
+ * 300 s. A persistent sandbox stops at the end of its lifetime (the timer
+ * restarts on every start); a non-persistent one is deleted.
+ */
+export function buildCreateSandboxBody(input: SandboxCreateInput): CreateSandboxRequest {
+	const onExpiry = input.persistent ? 'stop' : 'delete';
+	const lifecycle: CreateSandboxRequest['lifecycle_policy'] = {
+		timeout_seconds: Math.min(Math.max(1, Math.floor(input.lifetimeSeconds)), MAX_LIFETIME_SECONDS),
+		on_timeout: onExpiry,
+	};
+	if (input.idleTimeoutMinutes && input.idleTimeoutMinutes > 0) {
+		lifecycle.idle_expiry_seconds = Math.round(input.idleTimeoutMinutes * 60);
+		lifecycle.on_idle_timeout = onExpiry;
+	}
+
+	let network: NetworkPolicyRequest | undefined;
+	if (
+		input.networkBlockAll ||
+		input.networkAllowCidrs?.length ||
+		input.networkAllowDomains?.length
+	) {
+		network = {};
+		// An allow list only means something with default deny: the API refuses
+		// CIDRs without it (allowed domains imply it).
+		if (input.networkBlockAll || input.networkAllowCidrs?.length) network.block_all = true;
+		if (input.networkAllowCidrs?.length) network.allow_cidrs = input.networkAllowCidrs;
+		if (input.networkAllowDomains?.length) network.allow_domains = input.networkAllowDomains;
+	}
+
+	const body: CreateSandboxRequest = {
+		lifecycle_policy: lifecycle,
+		persistent: input.persistent,
+		idempotency_key: input.idempotencyKey ?? newIdempotencyKey(),
+		wait_seconds: 0,
+	};
+	if (input.image) body.image = input.image;
+	if (input.name) body.name = input.name;
+	if (input.cpu && input.cpu > 0) body.cpu = input.cpu;
+	if (input.memoryGiB && input.memoryGiB > 0)
+		body.memory_mib = Math.round(input.memoryGiB * GIB_IN_MIB);
+	if (input.diskGiB && input.diskGiB > 0) body.disk_mib = Math.round(input.diskGiB * GIB_IN_MIB);
+	if (input.env && Object.keys(input.env).length > 0) body.env = input.env;
+	if (input.labels && Object.keys(input.labels).length > 0) body.labels = input.labels;
+	if (input.region) body.region_id = input.region;
+	if (input.user) body.user = input.user;
+	if (network) body.network_policy = network;
+	if (input.volumes?.length) body.volumes = input.volumes;
+	return body;
+}
+
+/** Drop the one-time sandbox access token from the create response; it never leaves the node. */
+export function withoutSecrets(sandbox: SandboxCreateOperation): Sandbox {
+	const copy = { ...sandbox } as IDataObject;
+	delete copy.access_token;
+	delete copy.access_token_expires_at;
+	return copy as unknown as Sandbox;
+}
+
+/**
+ * `POST /sandboxes`. A 5xx or a dropped connection is retried with the same
+ * idempotency key (body field and `Idempotency-Key` header), so a retry of a
+ * create that did land returns that sandbox instead of a second one.
+ */
+export async function createSandbox(
+	this: IExecuteFunctions,
+	body: CreateSandboxRequest,
+): Promise<Sandbox> {
+	const created = (await daytonaApiRequest.call(
+		this,
+		'POST',
+		API_ENDPOINTS.sandbox.create,
+		body as unknown as IDataObject,
+		{ retry: true, headers: { 'Idempotency-Key': body.idempotency_key } },
+	)) as SandboxCreateOperation;
+	rememberToolboxUrl(this, created.id, created.toolbox_proxy_url);
+	return withoutSecrets(created);
+}
+
+export interface WaitForStatusOptions {
+	timeoutMs: number;
+}
+
+/**
+ * Wait until the sandbox reports `target`, with the server long-poll
+ * (`GET /sandboxes/{id}?wait_exact=<target>&timeout_ms<=60000`) in a loop: one
+ * read can lag a transition, so a single read is never trusted. A terminal
+ * status other than the target (`deleted`, `failed`, `lost`) ends the wait with
+ * an error. When waiting for `deleted`, a 404 counts as deleted.
+ */
+export async function waitForSandboxStatus(
+	this: IExecuteFunctions,
+	sandboxId: string,
+	target: string,
+	{ timeoutMs }: WaitForStatusOptions,
+): Promise<Sandbox> {
+	const deadline = Date.now() + timeoutMs;
+	let last: Sandbox | undefined;
+	for (;;) {
+		const remaining = deadline - Date.now();
+		const hold = Math.max(1, Math.min(remaining, LONG_POLL_MAX_MS));
+		let sandbox: Sandbox;
+		try {
+			sandbox = (await daytonaApiRequest.call(
+				this,
+				'GET',
+				API_ENDPOINTS.sandbox.get(sandboxId),
+				undefined,
+				{
+					qs: { wait_exact: target, timeout_ms: hold },
+					retry: true,
+					deadline,
+					timeoutMs: holdTimeout(hold),
+				},
+			)) as Sandbox;
+		} catch (error) {
+			if (target === 'deleted' && getHttpStatus(error) === 404) {
+				return { id: sandboxId, status: 'deleted' };
+			}
+			// A transient failure once the budget is spent ends as a timeout.
+			if (isTransientError(error) && Date.now() >= deadline - 1000) break;
+			throw toNodeApiError(this, error);
+		}
+		last = sandbox;
+		if (sandbox.status === target) return sandbox;
+		if (TERMINAL_SANDBOX_STATUSES.includes(sandbox.status)) {
+			throw new NodeApiError(this.getNode(), {
+				message: `Sandbox "${sandboxId}" is ${sandbox.status}${
+					sandbox.error ? `: ${sandbox.error}` : ''
+				} (waited for "${target}").`,
+			});
+		}
+		if (Date.now() >= deadline) break;
+		// The hold returned early without the target (e.g. a lagging read): pause briefly.
+		if (Date.now() < deadline - 1000) await sleep(500);
+	}
+	throw new NodeApiError(this.getNode(), {
+		message: `Timed out after ${Math.round(timeoutMs / 1000)} s waiting for sandbox "${sandboxId}" to be ${target}. Last status: "${last?.status ?? 'unknown'}".`,
+	});
+}
+
+/**
+ * Wait until an image is `ready` with `GET /images/{id}?wait=ready` in a loop.
+ * The read is retried on 5xx and dropped connections (it answers a transient
+ * 502 now and then).
+ */
+export async function waitForImageReady(
+	this: IExecuteFunctions,
+	imageId: string,
+	{ timeoutMs }: WaitForStatusOptions,
+): Promise<Image> {
+	const deadline = Date.now() + timeoutMs;
+	let last: Image | undefined;
+	for (;;) {
+		const remaining = deadline - Date.now();
+		const hold = Math.max(1, Math.min(remaining, LONG_POLL_MAX_MS));
+		let image: Image;
+		try {
+			image = (await daytonaApiRequest.call(
+				this,
+				'GET',
+				API_ENDPOINTS.image.get(imageId),
+				undefined,
+				{
+					qs: { wait: 'ready', timeout_ms: hold },
+					retry: true,
+					deadline,
+					timeoutMs: holdTimeout(hold),
+				},
+			)) as Image;
+		} catch (error) {
+			// A transient failure once the budget is spent ends as a timeout.
+			if (isTransientError(error) && Date.now() >= deadline - 1000) break;
+			throw toNodeApiError(this, error);
+		}
+		last = image;
+		if (image.status === 'ready') return image;
+		if (image.status === 'failed' || image.status === 'error') {
+			throw new NodeApiError(this.getNode(), {
+				message: `Image "${image.name ?? imageId}" failed to build${image.error ? `: ${image.error}` : ''}.`,
+			});
+		}
+		if (Date.now() >= deadline) break;
+		if (Date.now() < deadline - 1000) await sleep(500);
+	}
+	throw new NodeApiError(this.getNode(), {
+		message: `Timed out after ${Math.round(timeoutMs / 1000)} s waiting for image "${imageId}" to be ready. Last status: "${last?.status ?? 'unknown'}".`,
+	});
+}
+
+/**
+ * Register a registry image (`POST /images {source: {type: 'registry', ref}}`)
+ * and wait until it is ready. A registry reference is not a sandbox create
+ * source in v2. An unnamed pull of the same reference returns the same image,
+ * so the request is safe to retry.
+ */
+export async function pullRegistryImage(
+	this: IExecuteFunctions,
+	ref: string,
+	{ timeoutMs, region }: WaitForStatusOptions & { region?: string },
+): Promise<Image> {
+	const body: IDataObject = { source: { type: 'registry', ref } };
+	if (region) body.region_id = region;
+	const accepted = (await daytonaApiRequest.call(this, 'POST', API_ENDPOINTS.image.create, body, {
+		retry: true,
+	})) as { id: string };
+	return await waitForImageReady.call(this, accepted.id, { timeoutMs });
+}
+
+export interface EphemeralSandboxOptions {
+	image?: string;
+	/** Budget for the sandbox to reach `running`. */
+	startTimeoutMs: number;
+	/** How long the work inside the sandbox may take; sets the lifetime. */
+	workTimeoutMs: number;
+}
+
+/** Margin on top of the start and work budgets before the platform deletes the sandbox. */
+const EPHEMERAL_LIFETIME_MARGIN_SECONDS = 300;
+
+/**
+ * A non-persistent sandbox for one Code operation. It is deleted by the node
+ * afterwards, and by the platform at the end of its lifetime if that fails.
+ */
+export async function createEphemeralSandbox(
+	this: IExecuteFunctions,
+	options: EphemeralSandboxOptions,
+): Promise<Sandbox> {
+	const lifetimeSeconds = Math.min(
+		Math.ceil((options.startTimeoutMs + options.workTimeoutMs) / 1000) +
+			EPHEMERAL_LIFETIME_MARGIN_SECONDS,
+		MAX_LIFETIME_SECONDS,
+	);
+	const created = await createSandbox.call(
+		this,
+		buildCreateSandboxBody({ image: options.image, persistent: false, lifetimeSeconds }),
+	);
+	if (created.status === 'running') return created;
+	try {
+		return await waitForSandboxStatus.call(this, created.id, 'running', {
+			timeoutMs: options.startTimeoutMs,
+		});
+	} catch (error) {
+		await safeDeleteSandbox.call(this, created.id);
+		throw toNodeApiError(this, error);
+	}
+}
+
+/** How long the cleanup of an ephemeral sandbox waits for the deletion to finish. */
+const CLEANUP_WAIT_MS = 60_000;
+
+/**
+ * Delete a sandbox without throwing. With `wait`, also wait until it is
+ * `deleted` (deletion is asynchronous), so repeated runs do not pile up
+ * sandboxes that are still being deleted.
+ */
+export async function safeDeleteSandbox(
+	this: IExecuteFunctions,
+	sandboxId: string,
+	{ wait = false }: { wait?: boolean } = {},
+): Promise<{ deleted: boolean; error?: string }> {
+	try {
+		await daytonaApiRequest.call(
+			this,
+			'DELETE',
+			API_ENDPOINTS.sandbox.delete(sandboxId),
+			undefined,
+			{
+				retry: true,
+			},
+		);
+		if (wait) {
+			await waitForSandboxStatus.call(this, sandboxId, 'deleted', { timeoutMs: CLEANUP_WAIT_MS });
+		}
+		return { deleted: true };
+	} catch (error) {
+		if (getHttpStatus(error) === 404) return { deleted: true };
+		return { deleted: false, error: (error as Error).message };
+	} finally {
+		forgetToolboxUrl(this, sandboxId);
+	}
+}
+
+/** `409 CONFLICT` from a lifecycle call, with Daytona's explanation. */
+export function conflictMessage(error: unknown): string | undefined {
+	if (getHttpStatus(error) !== 409) return undefined;
+	return getErrorBody(error)?.message;
+}

@@ -1,3 +1,5 @@
+/* eslint-disable @n8n/community-nodes/no-restricted-imports, @n8n/community-nodes/no-restricted-globals */
+import { appendFileSync } from 'node:fs';
 import type {
 	IBinaryData,
 	IBinaryKeyData,
@@ -28,16 +30,19 @@ interface MockOptions {
 	credentials: DaytonaTestCredentials;
 	inputBinary?: IBinaryKeyData;
 	continueOnFail?: boolean;
+	typeVersion?: number;
 }
 
-const TEST_NODE: INode = {
-	id: 'test-node',
-	name: 'TestDaytona',
-	type: '@daytona/n8n-nodes-daytona.daytona',
-	typeVersion: 1,
-	position: [0, 0],
-	parameters: {},
-};
+function testNode(typeVersion: number): INode {
+	return {
+		id: 'test-node',
+		name: 'TestDaytona',
+		type: '@daytona/n8n-nodes-daytona.daytona',
+		typeVersion,
+		position: [0, 0],
+		parameters: {},
+	};
+}
 
 function applyAuth(
 	options: IHttpRequestOptions | IRequestOptionsLike,
@@ -59,14 +64,12 @@ function applyAuth(
 				.join('&')
 		: '';
 
+	// Mirrors the credential's `authenticate` block: only the Bearer token.
 	const headers: Record<string, string> = {
 		Accept: 'application/json',
 		Authorization: `Bearer ${credentials.apiKey}`,
 		...((options.headers ?? {}) as Record<string, string>),
 	};
-	if (credentials.organizationId) {
-		headers['X-Daytona-Organization-ID'] = credentials.organizationId;
-	}
 
 	let body: BodyInit | null | undefined;
 	if (options.body !== undefined && options.body !== null) {
@@ -138,6 +141,8 @@ async function executeRequest(
 		parsedBody = contentType.includes('application/json') && text ? JSON.parse(text) : text;
 	}
 
+	record(options, url, response.status, parsedBody);
+
 	if (!response.ok) {
 		const errorBody =
 			typeof parsedBody === 'string' ? parsedBody : JSON.stringify(parsedBody);
@@ -163,12 +168,37 @@ async function executeRequest(
 	return parsedBody;
 }
 
+/**
+ * With `DAYTONA_RECORD_FILE` set, append every request and JSON response (secrets
+ * redacted) as one JSON line: the raw material of the recorded v2 fixtures.
+ */
+function record(options: IHttpRequestOptions, url: string, status: number, body: unknown): void {
+	const file = process.env.DAYTONA_RECORD_FILE;
+	if (!file || body instanceof ArrayBuffer) return;
+	const entry = {
+		method: options.method ?? 'GET',
+		url: url.replace(/\/\/[^/]+/, '//<host>'),
+		request: options.body instanceof FormData ? '<multipart>' : (options.body ?? null),
+		status,
+		response: body,
+	};
+	appendFileSync(file, `${redact(JSON.stringify(entry))}\n`);
+}
+
+export function redact(text: string): string {
+	return text
+		.replace(/dtn[a-z]?_[A-Za-z0-9._-]+/g, 'dtn_<redacted>')
+		.replace(/"(access_token|token|password|username)":"[^"]*"/g, '"$1":"<redacted>"')
+		.replace(/https:\/\/(\d+)-[A-Za-z0-9_-]+\./g, 'https://$1-<redacted>.');
+}
+
 export function createMockExecuteContext(opts: MockOptions): IExecuteFunctions {
 	const inputItem: INodeExecutionData = {
 		json: {},
 		...(opts.inputBinary ? { binary: opts.inputBinary } : {}),
 	};
 
+	const node = testNode(opts.typeVersion ?? 1);
 	const ctx = {
 		getNodeParameter: (name: string, _itemIndex: number, defaultValue?: unknown) => {
 			const value = opts.parameters[name];
@@ -179,7 +209,7 @@ export function createMockExecuteContext(opts: MockOptions): IExecuteFunctions {
 			baseUrl: opts.credentials.baseUrl,
 			organizationId: opts.credentials.organizationId,
 		}),
-		getNode: () => TEST_NODE,
+		getNode: () => node,
 		getInputData: () => [inputItem],
 		continueOnFail: () => opts.continueOnFail ?? false,
 		helpers: {

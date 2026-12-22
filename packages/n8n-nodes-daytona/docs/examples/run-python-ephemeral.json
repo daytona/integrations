@@ -16,16 +16,16 @@
         "code": "import platform\nimport sys\nprint(f\"Python {sys.version_info.major}.{sys.version_info.minor} on {platform.system()}\")\nprint(\"Hello from a Daytona sandbox!\")\n",
         "language": "python",
         "useEphemeralSandbox": true,
-        "snapshot": "",
+        "image": "",
         "additionalFields": {
-          "waitTimeoutSeconds": 60,
+          "waitTimeoutSeconds": 120,
           "timeout": 30
         }
       },
       "id": "22222222-2222-2222-2222-222222222222",
       "name": "Run Python (Ephemeral)",
       "type": "@daytona/n8n-nodes-daytona.daytona",
-      "typeVersion": 1,
+      "typeVersion": 2,
       "position": [520, 320],
       "credentials": {
         "daytonaApi": {

@@ -2,22 +2,22 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import { sleep, type ILoadOptionsFunctions } from 'n8n-workflow';
 
-import * as snapshotCreate from '../nodes/Daytona/actions/snapshot/create.operation';
-import * as snapshotDelete from '../nodes/Daytona/actions/snapshot/delete.operation';
-import * as snapshotGet from '../nodes/Daytona/actions/snapshot/get.operation';
-import * as snapshotGetMany from '../nodes/Daytona/actions/snapshot/getMany.operation';
-import * as volumeCreate from '../nodes/Daytona/actions/volume/create.operation';
-import * as volumeDelete from '../nodes/Daytona/actions/volume/delete.operation';
-import * as volumeGet from '../nodes/Daytona/actions/volume/get.operation';
-import * as volumeGetMany from '../nodes/Daytona/actions/volume/getMany.operation';
-import { getSnapshots } from '../nodes/Daytona/methods/loadOptions';
+import * as snapshotCreate from '../../nodes/Daytona/v1/actions/snapshot/create.operation';
+import * as snapshotDelete from '../../nodes/Daytona/v1/actions/snapshot/delete.operation';
+import * as snapshotGet from '../../nodes/Daytona/v1/actions/snapshot/get.operation';
+import * as snapshotGetMany from '../../nodes/Daytona/v1/actions/snapshot/getMany.operation';
+import * as volumeCreate from '../../nodes/Daytona/v1/actions/volume/create.operation';
+import * as volumeDelete from '../../nodes/Daytona/v1/actions/volume/delete.operation';
+import * as volumeGet from '../../nodes/Daytona/v1/actions/volume/get.operation';
+import * as volumeGetMany from '../../nodes/Daytona/v1/actions/volume/getMany.operation';
+import { getSnapshots } from '../../nodes/Daytona/v1/methods/loadOptions';
 
-import { createMockExecuteContext } from './helpers/mock-execute';
-import { getTestCredentials, shouldRunIntegration } from './helpers/test-config';
+import { createMockExecuteContext } from '../helpers/mock-execute';
+import { getV1TestCredentials, shouldRunV1Integration } from '../helpers/test-config';
 
-const credentials = getTestCredentials();
+const credentials = getV1TestCredentials();
 
-describe.skipIf(!shouldRunIntegration())('Snapshot resource', () => {
+describe.skipIf(!shouldRunV1Integration())('Snapshot resource', () => {
 	const state: { snapshotId?: string; snapshotName?: string } = {};
 
 	afterAll(async () => {
@@ -96,7 +96,7 @@ describe.skipIf(!shouldRunIntegration())('Snapshot resource', () => {
 	});
 });
 
-describe.skipIf(!shouldRunIntegration())('Volume resource', () => {
+describe.skipIf(!shouldRunV1Integration())('Volume resource', () => {
 	const state: { volumeId?: string } = {};
 
 	afterAll(async () => {

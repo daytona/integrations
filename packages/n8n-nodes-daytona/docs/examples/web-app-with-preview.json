@@ -13,20 +13,21 @@
       "parameters": {
         "resource": "sandbox",
         "operation": "create",
-        "snapshot": "",
+        "image": "",
+        "registryImage": "",
         "name": "n8n-web-app",
-        "ephemeral": false,
-        "waitUntilStarted": true,
-        "waitTimeoutSeconds": 90,
+        "persistent": false,
+        "lifetimeSeconds": 3600,
+        "waitUntilRunning": true,
+        "waitTimeoutSeconds": 120,
         "additionalFields": {
-          "public": true,
-          "autoStopInterval": 30
+          "idleTimeoutMinutes": 30
         }
       },
       "id": "22222222-2222-2222-2222-222222222222",
       "name": "Create Sandbox",
       "type": "@daytona/n8n-nodes-daytona.daytona",
-      "typeVersion": 1,
+      "typeVersion": 2,
       "position": [440, 320],
       "credentials": {
         "daytonaApi": {
@@ -49,7 +50,7 @@
       "id": "33333333-3333-3333-3333-333333333333",
       "name": "Start Web Server",
       "type": "@daytona/n8n-nodes-daytona.daytona",
-      "typeVersion": 1,
+      "typeVersion": 2,
       "position": [680, 320],
       "credentials": {
         "daytonaApi": {
@@ -70,7 +71,7 @@
       "id": "44444444-4444-4444-4444-444444444444",
       "name": "Get Preview URL",
       "type": "@daytona/n8n-nodes-daytona.daytona",
-      "typeVersion": 1,
+      "typeVersion": 2,
       "position": [920, 320],
       "credentials": {
         "daytonaApi": {
@@ -81,7 +82,7 @@
     },
     {
       "parameters": {
-        "content": "## Web app preview URL\n\nAfter running, the **Get Preview URL** node returns a signed URL valid for 1 hour. Open `{{ $json.url }}` in a browser to see the running web server.\n\nThe sandbox auto-stops after 30 minutes of inactivity (configured on Create), but auto-stop does not delete it — add a Sandbox.Delete node to free resources when you're done.",
+        "content": "## Web app preview URL\n\nAfter running, the **Get Preview URL** node returns a signed URL valid for 1 hour. Open `{{ $json.url }}` in a browser to see the running web server.\n\nThe sandbox is deleted at the end of its 1-hour lifetime, or after 30 minutes without activity (both configured on Create). Add a Sandbox.Delete node to free it earlier.",
         "height": 240,
         "width": 360
       },

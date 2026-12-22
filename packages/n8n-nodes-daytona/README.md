@@ -6,7 +6,9 @@ The official [Daytona](https://www.daytona.io) community node for [n8n](https://
 
 [Daytona](https://www.daytona.io) provides secure, elastic sandbox infrastructure for AI agents. Each sandbox is a complete, isolated environment that is fully programmable, spun up on demand, and built for autonomous use without human intervention.
 
-Using n8n, you can integrate Daytona into any automated workflow: create sandboxes from snapshots or custom Docker images, manage the full sandbox lifecycle, execute code and shell commands, expose running services via preview URLs, drive a complete Git pipeline (clone, status, add, commit, push, pull, checkout), and manage the sandbox filesystem (upload, download, list, move, delete, folder creation) — all as composable steps alongside thousands of other n8n nodes.
+Using n8n, you can integrate Daytona into any automated workflow: create sandboxes from images, manage the full sandbox lifecycle (stop/start, pause/resume), execute code and shell commands, expose running services via preview URLs, drive a complete Git pipeline (clone, status, add, commit, push, pull, checkout), and manage the sandbox filesystem (upload, download, list, move, delete, folder creation), all as composable steps alongside thousands of other n8n nodes.
+
+Since 1.0.0 the node uses the **Daytona v2 API** (`https://api.daytona.com`). Workflows built with 0.1.x keep running on node version 1, which uses the deprecated v0 API; see [Node versions](#node-versions) and [Migrating from 0.1.x](#migrating-from-01x).
 
 ## Contents
 
@@ -15,9 +17,12 @@ Using n8n, you can integrate Daytona into any automated workflow: create sandbox
   - [Contents](#contents)
   - [Installation](#installation)
   - [Credentials](#credentials)
+  - [Node versions](#node-versions)
   - [Operations](#operations)
+    - [Sandbox lifetime and persistence](#sandbox-lifetime-and-persistence)
     - [Operation behavior notes](#operation-behavior-notes)
     - [AI Agent integration](#ai-agent-integration)
+  - [Migrating from 0.1.x](#migrating-from-01x)
   - [Examples](#examples)
   - [Compatibility](#compatibility)
   - [Development](#development)
@@ -28,7 +33,7 @@ Using n8n, you can integrate Daytona into any automated workflow: create sandbox
 
 ## Installation
 
-Once published, install from inside n8n:
+Install from inside n8n:
 
 1. Go to **Settings → Community Nodes**.
 2. Click **Install a community node**.
@@ -43,79 +48,112 @@ Create an API key at [app.daytona.io/dashboard/keys](https://app.daytona.io/dash
 
 | Field | Required | Description |
 |---|---|---|
-| **API Key** | Yes | Bearer token from the Daytona dashboard. Stored encrypted by n8n. |
-| **Base URL** | No (default `https://app.daytona.io/api`) | Override only when targeting a self-hosted Daytona instance. |
-| **Organization ID** | No | Required when authenticating with a JWT token. Always safe to set with an API key — Daytona accepts the header on every request. Sent as `X-Daytona-Organization-ID`. |
+| **API Key** | Yes | Bearer token from the Daytona dashboard. Stored encrypted by n8n. Existing keys work on the v2 API. |
+| **Base URL** | No (default `https://api.daytona.com`) | Leave the default for Daytona Cloud. A credential saved with the old default `https://app.daytona.io/api` keeps working: node version 2 reads it as the default. |
+| **Organization ID (Node Version 1 Only)** | No | Only used by the deprecated node version 1 with a JWT token (sent as `X-Daytona-Organization-ID`). API keys and node version 2 do not need it. |
 
-The credential is verified against `GET /api-keys/current` when you save — n8n reports success or failure inline.
+The credential is verified against `GET /sandboxes/search?limit=1` when you save. That route exists only on the v2 API, so a Base URL that points to a v0 server fails the test.
+
+## Node versions
+
+The package contains one **Daytona** node with two versions:
+
+| Version | API | Used by | Status |
+|---|---|---|---|
+| **2** | Daytona v2 (`https://api.daytona.com`) | Every Daytona node you add from 1.0.0 on | Current |
+| **1** | Daytona v0 (`https://app.daytona.io/api`) | Daytona nodes saved with 0.1.x | Deprecated, unchanged |
+
+n8n keeps the version a node was saved with, so existing workflows keep running on version 1 after the upgrade. Version 1 shows a deprecation notice and still calls the v0 API (the v2 default Base URL is mapped back to `https://app.daytona.io/api` for it). To move a node to version 2, add a new Daytona node and set it up again (see [Migrating from 0.1.x](#migrating-from-01x)).
 
 ## Operations
 
+Node version 2:
+
 | Resource | Operation | Description |
 |---|---|---|
-| **Sandbox** | Create | Create a sandbox. Set **Snapshot** (pre-built template ID/name) or **Image** (Docker image reference like `python:3.11`). Snapshot takes precedence if both are set; if neither is set, Daytona's organization default snapshot is used. Optional name, ephemeral flag, and advanced options (CPU/memory/disk, region, env vars, labels, network policy, auto-stop/archive/delete intervals). Optional poll-until-`started`. |
+| **Sandbox** | Create | Create a sandbox from a registered **Image** (picker, or the platform default `daytona-base`) or a **Registry Image** such as `python:3.12-slim`, which is registered as an image first. **Persistent**, **Lifetime (Seconds)** (at most 86400), optional **Idle Timeout**, **Public Ports**, CPU (cores), memory/disk (GiB), region, env vars, labels, network policy (block all, allowed CIDRs and domains) and volume mounts. Waits until `running` by default. |
 | | Get | Fetch a single sandbox by ID. |
-| | Get Many | List sandboxes (paginated when **Return All** is checked). |
-| | Delete | Permanently delete a sandbox. |
-| | Start | Start a stopped sandbox. Optional poll-until-`started`. |
-| | Stop | Stop a running sandbox. Optional poll-until-`stopped`. |
-| | Get Preview URL | Generate a public URL for a port exposed inside a sandbox. **Signed** (default, browser-friendly, token in URL) or **Standard** (token returned separately, sent via `x-daytona-preview-token` header). |
-| **Code** | Run Code | Execute Python, JavaScript, or TypeScript inside a sandbox. With **Use Ephemeral Sandbox** checked (default), creates a temporary sandbox just for this execution and auto-deletes afterward. |
-| | Run Command | Execute a shell command inside a sandbox. Same ephemeral-or-existing modes as Run Code. Supports working directory and environment variables. |
-| **File** | Upload | Upload an n8n binary field to a sandbox path. Multipart with content-type preservation. |
-| | Download | Read a file from a sandbox path and emit it as binary output for downstream nodes. |
-| | List | List entries in a directory. Returns structured metadata (name, isDir, size, mode, modTime, owner, group, permissions) plus a `count` summary. |
-| | Create Folder | Create a directory with Unix-style octal permissions (e.g. `0755`). |
-| | Move | Move or rename a file/directory. Atomic — handles both renames and cross-directory moves. |
-| | Delete | Delete a file or directory. Set **Recursive** to remove non-empty folders. |
-| **Git** | Clone | Clone a Git repository into a sandbox path. Supports branch, commit ID pinning, and HTTPS basic auth for private repositories. |
-| | Status | Return working tree status: current branch, ahead/behind counts vs the tracked remote, and per-file staging/worktree changes. |
-| | Add | Stage one or more files for the next commit. |
-| | Commit | Commit staged changes with required author/email/message. Optional **Allow Empty Commit** for re-triggering CI when nothing changed. |
-| | Push | Push local commits to the remote. Optional HTTPS basic auth for private remotes. |
-| | Pull | Fetch and merge updates from the remote tracking branch. Optional HTTPS basic auth for private remotes. |
-| | Checkout | Check out a branch (existing local or remote-tracking) or a specific commit SHA. |
-| **Snapshot** | Create | Create a snapshot from a Docker image with optional resource specs (CPU/memory/disk) and entrypoint. |
-| | Get | Fetch a single snapshot by ID or name. |
-| | Get Many | List snapshots with optional name filter, sort (by `createdAt`, `lastUsedAt`, `name`, `state`), and order. |
-| | Delete | Permanently delete a snapshot. |
-| | Activate | Mark a snapshot as active so it becomes usable for sandbox creation. |
-| | Deactivate | Mark a snapshot as inactive. |
-| **Volume** | Create | Create a persistent volume that can be mounted into sandboxes. |
-| | Get | Fetch a single volume by ID. |
-| | Get Many | List volumes; optionally include soft-deleted ones. |
-| | Delete | Delete a volume. |
+| | Get Many | Search sandboxes, optionally filtered by labels, status and name prefix. |
+| | Delete | Delete a sandbox; waits until it is `deleted` by default. |
+| | Start | Boot a stopped or paused persistent sandbox from its disk. |
+| | Stop | Stop a persistent sandbox (its disk is kept). |
+| | Pause | Pause a persistent sandbox (its memory and disk are kept). |
+| | Resume | Resume a paused sandbox with its memory restored. |
+| | Get Preview URL | **Signed** (default: the token is part of the URL, expires after **Expires In**) or **Standard** (returns `url` and `token`; for a private port, send the token in the `x-daytona-preview-token` header; a public port needs no token). |
+| **Code** | Run Code | Run Python, JavaScript or TypeScript in an interpreter. With **Use Ephemeral Sandbox** (default) a non-persistent sandbox is created for the run and deleted afterwards. |
+| | Run Command | Run a shell command, with optional working directory, environment variables and timeout. Same ephemeral-or-existing modes as Run Code. |
+| **File** | Upload / Download / List / Create Folder / Move / Delete | Manage the sandbox filesystem. Paths must be absolute (`/root/...`). |
+| **Git** | Clone / Status / Add / Commit / Push / Pull / Checkout | Drive a Git pipeline inside the sandbox. Pull is fast-forward only. |
+| **Image** | Create | Import a registry image or build a self-contained Dockerfile, optionally with a name, region, CPU architecture and entrypoint. Waits until `ready` by default. |
+| | Get / Get Many / Delete | Read, search (project, platform or both) and delete images. An image a sandbox depends on cannot be deleted. |
+| **Volume** | Create | Create a **bucket** (default) or **disk** volume (disk volumes must be enabled for the organization). |
+| | Get / Get Many / Delete | Read, search and delete volumes. |
+
+### Sandbox lifetime and persistence
+
+- Every sandbox has an explicit lifetime (`lifecycle_policy.timeout_seconds`, default 3600 s, at most 86400 s, the plan maximum). Without one, the platform deletes a non-persistent sandbox after 300 s, so the node always sends it.
+- A **non-persistent** sandbox (the default) is deleted at the end of its lifetime or idle timeout. It cannot be stopped, started, paused or resumed: Stop answers "not persistent, delete it instead".
+- A **persistent** sandbox is stopped at the end of its lifetime or idle timeout and keeps its disk until you delete it. The lifetime timer restarts on every start, so a persistent sandbox runs at most 24 hours per start.
+- Start on a paused sandbox cold-boots it from disk (memory and processes are discarded); use Resume to keep them. Processes started in a sandbox do not survive pause/resume or stop/start.
 
 ### Operation behavior notes
 
-- **Run Code / Run Command output:** `result` contains stdout and stderr combined. `artifacts` carries any extra metadata Daytona returns (e.g. matplotlib `charts` for Python). Branch on `$json.exitCode` for success/failure — non-zero exit codes are returned as data, not thrown as errors.
-- **Ephemeral mode** creates a sandbox with `autoDeleteInterval: 0` so it auto-deletes as soon as it stops. Cleanup also runs in a `try/finally` so the sandbox is deleted even if the operation throws.
-- **Preview URL Signed flavor** embeds the auth token directly in the URL — no need for downstream nodes to add headers. The Standard flavor returns `{ url, token }` separately for callers that prefer header-based auth.
-- **Toolbox URL caching** — Daytona returns a per-sandbox `toolboxProxyUrl` from `GET /sandbox/{id}` that all toolbox operations (code/command/file/git) use to route requests. Within a single node execution this URL is fetched once per sandbox and reused for subsequent toolbox operations. The cache is invalidated on Start, Stop, and Delete so that subsequent calls re-fetch the URL and reflect any state change.
-
-### Snapshot picker on Sandbox.Create
-
-The **Snapshot** field on `Sandbox.Create` is a dropdown populated dynamically from your Daytona organization. Pick from the list, leave at *(Use Daytona Default)*, or switch to expression mode to pass a dynamic value.
+- **Outputs are Daytona v2 objects.** Sandbox, image and volume outputs are the API's snake_case objects (for example `status`, `toolbox_proxy_url`, `lifecycle_policy`, `region_id`); fields the node adds are snake_case too (`sandbox_id`, `exit_code`, `process_id`, ...). The one-time sandbox `access_token` from the create response is never output.
+- **Run Command output:** `exit_code`, `stdout`, `stderr`, `result` (stdout and stderr interleaved as written), `reason` (`exited`, `signaled`) and `process_id`. A non-zero exit code is returned as data, not thrown. A command that passes its **Timeout** is killed and the node fails with the output so far.
+- **Run Code output:** the same text fields plus `outputs` (rich results as MIME bundles: the last expression as `execute_result`, charts and other `display` data, for example `image/png` as base64) and `error` (`{name, value, traceback}` for an uncaught exception, with `exit_code` 1). Code runs in a shared interpreter per language, so state carries over between runs in the same sandbox; with **Environment Variables** set, the run gets its own interpreter session instead. There is no `argv` in v2. Python needs `python3` in the image; JavaScript and TypeScript run on the built-in Deno kernel.
+- **Waiting:** create, start, stop, pause, resume and delete wait with the API's long-poll (`?wait_exact=<status>`) instead of a single read, and image builds with `?wait=ready`; long commands are followed with `GET /processes/{id}/wait` and the log cursor. A single Get right after a transition can briefly report the previous status, so rely on the wait options (or the output of the operation) rather than on an immediate Get.
+- **Retries:** a sandbox create that fails with a 5xx or a dropped connection is retried with the same idempotency key, so it never creates a second sandbox. Reads are retried the same way.
+- **Default user and paths:** sandboxes from the default image run as `root` with home `/root`. File, Git and working-directory paths must be absolute; the node rejects relative paths before calling the API.
+- **Preview URLs:** the server inside the sandbox must listen on `0.0.0.0`. A standard URL of a private port opens in a browser after a Daytona sign-in; scripts send the token header. Signed URLs need no header. Ports listed in **Public Ports** are public: their URLs open without a token or sign-in.
+- **Search is eventually consistent:** a sandbox, image or volume can take a moment to appear in Get Many after it is created; use Get for the current state of one resource.
+- **Volumes:** a volume can stay attached for a while after its sandbox is deleted; Delete then fails with a clear "still attached, retry later" error.
 
 ### AI Agent integration
 
 This node is marked `usableAsTool: true` and appears in n8n's AI Agent tool picker. Each operation's `description` and `action` strings are exposed to the agent's LLM as tool metadata.
 
+## Migrating from 0.1.x
+
+Saved workflows keep running unchanged on node version 1 (Daytona v0 API). To use the v2 API, add a new Daytona node (version 2) and configure it again; expressions that read Daytona output need updating too.
+
+A version 2 node works with v2 sandboxes: it creates new ones and does not move the sandboxes your version 1 nodes created on the v0 API. Those keep their state on v0; delete them from the Daytona dashboard (or with a version 1 node) once your workflows no longer use them.
+
+| 0.1.x (node version 1) | 1.0.0 (node version 2) |
+|---|---|
+| Credential Base URL `https://app.daytona.io/api` | `https://api.daytona.com` (the old default is read as the new one); Organization ID is no longer needed |
+| Sandbox Create **Snapshot** | **Image** (a registered image name or `img_` ID; v0 snapshots were imported as images) |
+| Sandbox Create **Image** (Docker reference) | **Registry Image** (registered as an image first) |
+| **Ephemeral** / Auto-Delete Interval | **Persistent** off (default) plus **Lifetime (Seconds)** |
+| Auto-Stop Interval (minutes) | **Idle Timeout (Minutes)** |
+| Auto-Archive Interval | Removed (no archive in v2) |
+| **Public** (whole sandbox) | **Public Ports** (per port) |
+| Target Region | **Region** |
+| CPU / Memory / Disk (GB, image creates only) | CPU in cores (1 core = 2 vCPUs), Memory/Disk in GiB, for any image |
+| Wait Until Started / state `started` | **Wait Until Running** / status `running` |
+| — | Sandbox **Pause** and **Resume** |
+| Snapshot resource (Create/Get/Get Many/Delete/Activate/Deactivate) | **Image** resource (Create/Get/Get Many/Delete); Activate and Deactivate are gone |
+| Volume Get Many **Include Deleted** | Removed; Volume Create gains Type (bucket/disk) and Size |
+| Run Code **Argv** | Removed |
+| Run Code/Command `exitCode`, `result`, `artifacts` | `exit_code`, `result`, `stdout`, `stderr`, `outputs`, `error` |
+| Output `$json.state`, `$json.toolboxProxyUrl`, `$json.target` | `$json.status`, `$json.toolbox_proxy_url`, `$json.region_id` |
+| Node-added fields `sandboxId`, `remotePath`, `fileName`, ... | `sandbox_id`, `remote_path`, `file_name`, ... |
+| Paths under `/home/daytona` (user `daytona`) | `/root` (user `root`) on the default image |
+
 ## Examples
 
-Three importable example workflows live in [`docs/examples/`](./docs/examples):
+Three importable example workflows (node version 2) live in [`docs/examples/`](./docs/examples):
 
-1. [**`run-python-ephemeral.json`**](./docs/examples/run-python-ephemeral.json) — AI agent runs ad-hoc Python in a one-shot ephemeral sandbox. The simplest possible code-execution workflow.
-2. [**`clone-build-download.json`**](./docs/examples/clone-build-download.json) — Persistent sandbox: clone a Git repo, run a build command, download the build artifact back to n8n as binary. Good template for CI-style flows.
-3. [**`web-app-with-preview.json`**](./docs/examples/web-app-with-preview.json) — Spin up a long-lived sandbox, upload a server script, run it on port 3000, return a signed preview URL. Demonstrates web-service exposure for sharing demos.
+1. [**`run-python-ephemeral.json`**](./docs/examples/run-python-ephemeral.json): run ad-hoc Python in a one-shot ephemeral sandbox. The simplest possible code-execution workflow.
+2. [**`clone-build-download.json`**](./docs/examples/clone-build-download.json): create a sandbox, clone a Git repo, run a build command, download the artifact back to n8n as binary, delete the sandbox. A template for CI-style flows.
+3. [**`web-app-with-preview.json`**](./docs/examples/web-app-with-preview.json): start a web server on port 3000 in a sandbox and return a signed preview URL.
 
-To use them: in n8n, click **Workflows → Import from File** and select the JSON. You'll need to configure the Daytona credential after import.
+To use them: in n8n, click **Workflows → Import from File** and select the JSON. You'll need to pick your Daytona credential on each Daytona node after import.
 
 ## Compatibility
 
-- **n8n version:** 1.x and later. Tested against the latest stable n8n at the time of release.
-- **Node.js:** 20.x and later (matches n8n's runtime requirements).
-- **Daytona API:** v1 (current stable as of 2026-05). Self-hosted Daytona instances supported via the **Base URL** credential field.
+- **n8n version:** 1.x and later (node version 2 tested with n8n 2.49).
+- **Node.js:** the version your n8n release requires.
+- **Daytona API:** v2 (`https://api.daytona.com`) for node version 2; v0 for the deprecated node version 1.
 
 ## Development
 
@@ -131,12 +169,11 @@ The dev server symlinks the node into `~/.n8n-node-cli/.n8n/custom/`. First run 
 ### Tests
 
 ```bash
-DAYTONA_API_KEY=… npm test
+npm test                      # unit tests (offline, recorded v2 responses)
+DAYTONA_API_KEY=… npm test    # plus the live node version 2 suite
 ```
 
-Or set values in `.env.local` (gitignored). Set `DAYTONA_TEST_INCLUDE_EPHEMERAL=1` to also run ephemeral-mode tests (creates extra real sandboxes).
-
-The integration suite covers the core operations across all six resources end-to-end against the real Daytona API in ~20–30 seconds.
+Or set values in `.env.local` (gitignored). The live suite creates up to three sandboxes against the v2 API (`DAYTONA_V2_API_URL` overrides the URL) and deletes them afterwards. The node version 1 suites (v0 API) are opt-in with `DAYTONA_TEST_INCLUDE_V1=1` (plus `DAYTONA_TEST_INCLUDE_EPHEMERAL=1` / `DAYTONA_TEST_INCLUDE_CREATE_MATRIX=1`).
 
 ### Lint + build
 
@@ -145,12 +182,12 @@ npm run lint
 npm run build
 ```
 
-The lint config is locked by `n8n.strict: true` for n8n Cloud compatibility — don't modify `eslint.config.mjs`.
+The lint config is locked by `n8n.strict: true` for n8n Cloud compatibility, so don't modify `eslint.config.mjs`.
 
 ## Resources
 
-- [Daytona documentation](https://www.daytona.io/docs)
-- [Daytona API reference](https://www.daytona.io/docs/en/tools/api)
+- [Daytona documentation](https://www.daytona.com/docs)
+- [Daytona API reference](https://www.daytona.com/docs/api)
 - [n8n community nodes documentation](https://docs.n8n.io/integrations/#community-nodes)
 - [n8n verified community node submission](https://creators.n8n.io/nodes)
 - [Source code](https://github.com/daytona/integrations/tree/main/packages/n8n-nodes-daytona)
