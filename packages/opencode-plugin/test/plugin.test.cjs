@@ -23,9 +23,11 @@ const {
 const {
   DaytonaSandboxGitManager,
 } = require('../.opencode/plugin/daytona/git/sandbox-git-manager.js')
-const { Daytona } = require('@daytona/sdk')
+const { ProcessStartFailedError } = require('@daytona/sdk/v2')
+const { fakeSandbox, fakeClient, useFakeClient } = require('./fakes.cjs')
 
-const REPO_PATH = '/home/daytona/project'
+const REPO_PATH = '/root/project'
+const WORKSPACE = { home: '/root', repoPath: REPO_PATH }
 
 /**
  * A setup context whose event stream stays open until the plugin aborts it, so
@@ -65,9 +67,8 @@ function setupCtx({ events = [] } = {}) {
 }
 
 /**
- * Run plugin.setup with globalThis.fetch stubbed to reject, so no test depends on
- * network access (setup resolves the Daytona gateway /config endpoint eagerly).
- * Restores fetch when the test finishes.
+ * Run plugin.setup with globalThis.fetch stubbed to reject, so no test can reach the
+ * network. Restores fetch when the test finishes.
  */
 async function setupPlugin(t, options = {}) {
   const originalFetch = globalThis.fetch
@@ -95,10 +96,26 @@ function makeManager(overrides = {}) {
     async getSandbox() {
       return { id: 'sandbox-1' }
     },
+    async workspaceFor() {
+      return WORKSPACE
+    },
     getBranchNumberForSandbox: () => 1,
     recordGitReturn() {},
     ...overrides,
   }
+}
+
+/** Route every tool's sandbox lookup to `sandbox` for the duration of the test. */
+function useWorkspace(t, sandbox, calls = []) {
+  const original = DaytonaSessionManager.prototype.getWorkspace
+  DaytonaSessionManager.prototype.getWorkspace = async (sessionId, projectId, worktree) => {
+    calls.push({ sessionId, projectId, worktree })
+    return { sandbox, ...WORKSPACE }
+  }
+  t.after(() => {
+    DaytonaSessionManager.prototype.getWorkspace = original
+  })
+  return calls
 }
 
 test('exports an OpenCode V2 plugin definition', () => {
@@ -136,12 +153,14 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
     ['context'],
   )
 
-  const context = { system: [] }
+  const context = { sessionID: 'unknown-session', system: [] }
   hooks[0].callback(context)
   assert.equal(context.system.length, 1)
   assert.equal(context.system[0].type, 'text')
   assert.match(context.system[0].text, /## Daytona Sandbox Integration/)
-  assert.match(context.system[0].text, new RegExp(REPO_PATH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  // Before the session's sandbox is known, the prompt names the path relative to home.
+  assert.match(context.system[0].text, /~\/project, in the sandbox user's home directory \(\/root\/project/)
+  assert.match(context.system[0].text, /listen on 0\.0\.0\.0/)
 
   assert.deepEqual(subscriptions[0].types, [
     'session.deleted',
@@ -156,150 +175,112 @@ test('registers sandbox tools and session hooks during setup', async (t) => {
 
 test('wraps tool execution with the session ID and structured content', async (t) => {
   const { tools, cleanup } = await setupPlugin(t)
-  const calls = []
-  const original = DaytonaSessionManager.prototype.getSandbox
-  DaytonaSessionManager.prototype.getSandbox = async (sessionId, projectId, worktree) => {
-    calls.push({ sessionId, projectId, worktree })
-    return {
-      process: {
-        async executeCommand(command, cwd, env, timeout) {
-          calls.push({ command, cwd, timeout })
-          return { exitCode: 0, result: 'daytona-ok' }
-        },
-      },
-    }
-  }
-  t.after(() => {
-    DaytonaSessionManager.prototype.getSandbox = original
-  })
+  const fake = fakeSandbox({ onExec: () => ({ output: 'daytona-ok\n', stdout: 'daytona-ok\n' }) })
+  const calls = useWorkspace(t, fake.sandbox)
 
   const result = await tools.find((tool) => tool.name === 'shell').execute(
     { command: 'echo daytona-ok' },
     { sessionID: 'session-1' },
   )
 
-  assert.deepEqual(result, { content: 'Exit code: 0\ndaytona-ok' })
-  assert.deepEqual(calls, [
-    { sessionId: 'session-1', projectId: 'test-project', worktree: process.cwd() },
-    { command: 'echo daytona-ok', cwd: REPO_PATH, timeout: 120 },
+  assert.deepEqual(result, { content: 'Exit code: 0\ndaytona-ok\n' })
+  assert.deepEqual(calls, [{ sessionId: 'session-1', projectId: 'test-project', worktree: process.cwd() }])
+  assert.deepEqual(fake.calls, [
+    { method: 'exec', args: ['echo daytona-ok', { cwd: REPO_PATH, executionTimeoutSeconds: 120 }] },
   ])
   await cleanup()
 })
 
 test('shell tool forwards workdir and timeout to the sandbox', async (t) => {
   const { tools, cleanup } = await setupPlugin(t)
-  const calls = []
-  const original = DaytonaSessionManager.prototype.getSandbox
-  DaytonaSessionManager.prototype.getSandbox = async () => ({
-    process: {
-      async executeCommand(command, cwd, env, timeout) {
-        calls.push({ command, cwd, timeout })
-        return { exitCode: 0, result: 'ok' }
-      },
-      async getSession() {
-        return {}
-      },
-      async executeSessionCommand(sessionId, req, timeout) {
-        calls.push({ sessionId, req, timeout })
-        return { cmdId: 'cmd-1', exitCode: 0 }
-      },
-    },
-  })
-  t.after(() => {
-    DaytonaSessionManager.prototype.getSandbox = original
-  })
-
+  const fake = fakeSandbox()
+  useWorkspace(t, fake.sandbox)
   const shell = tools.find((tool) => tool.name === 'shell')
 
   await shell.execute({ command: 'pwd', workdir: 'src', timeout: 5000 }, { sessionID: 's-1' })
+  // timeout 0 means no deadline, as in the built-in shell.
   await shell.execute({ command: 'pwd', workdir: '/tmp', timeout: 0 }, { sessionID: 's-1' })
-  assert.deepEqual(
-    await shell.execute(
-      { command: 'npm run dev', workdir: '/work dir', background: true },
-      { sessionID: 's-1' },
-    ),
-    { content: 'Command started in background (cmdId: cmd-1)' },
-  )
-  // An explicit timeout must not become a finite wait bound for a background command.
-  await shell.execute(
-    { command: 'npm run build', workdir: '/tmp', timeout: 5000, background: true },
-    { sessionID: 's-1' },
-  )
+  await shell.execute({ command: 'pwd', workdir: "~/w'o rk" }, { sessionID: 's-1' })
 
-  assert.deepEqual(calls, [
-    { command: 'pwd', cwd: `${REPO_PATH}/src`, timeout: 5 },
-    { command: 'pwd', cwd: '/tmp', timeout: 0 },
-    { sessionId: 'exec-session-s-1', req: { command: `cd '/work dir'` }, timeout: undefined },
-    { sessionId: 'exec-session-s-1', req: { command: 'npm run dev', runAsync: true }, timeout: 0 },
-    { sessionId: 'exec-session-s-1', req: { command: `cd '/tmp'` }, timeout: undefined },
-    { sessionId: 'exec-session-s-1', req: { command: 'npm run build', runAsync: true }, timeout: 0 },
+  assert.deepEqual(fake.calls, [
+    { method: 'exec', args: ['pwd', { cwd: `${REPO_PATH}/src`, executionTimeoutSeconds: 5 }] },
+    { method: 'exec', args: ['pwd', { cwd: '/tmp' }] },
+    // The workdir is an API field, not shell text, so quotes and spaces need no escaping.
+    { method: 'exec', args: ['pwd', { cwd: "/root/w'o rk", executionTimeoutSeconds: 120 }] },
   ])
   await cleanup()
 })
 
-test('shell tool quotes a workdir containing a single quote', async (t) => {
-  const calls = []
-  const original = DaytonaSessionManager.prototype.getSandbox
-  DaytonaSessionManager.prototype.getSandbox = async () => ({
-    process: {
-      async getSession() {
-        return {}
-      },
-      async executeSessionCommand(sessionId, req) {
-        calls.push(req)
-        return { cmdId: 'cmd-2', exitCode: 0 }
-      },
-    },
-  })
-  t.after(() => {
-    DaytonaSessionManager.prototype.getSandbox = original
-  })
-
+test('shell tool reports a command killed at its timeout', async (t) => {
   const { tools, cleanup } = await setupPlugin(t)
-  await tools.find((tool) => tool.name === 'shell').execute(
-    { command: 'pwd', workdir: "/w'o rk", background: true },
+  const fake = fakeSandbox({
+    onExec: () => ({ reason: 'timed_out', exitCode: undefined, signal: 'KILL', output: 'before\n' }),
+  })
+  useWorkspace(t, fake.sandbox)
+
+  const result = await tools.find((tool) => tool.name === 'shell').execute(
+    { command: 'echo before; sleep 10', timeout: 2000 },
     { sessionID: 's-1' },
   )
 
-  assert.deepEqual(calls[0], { command: `cd '/w'\\''o rk'` })
+  assert.deepEqual(result, { content: 'Command timed out after 2s and was killed.\nbefore\n' })
   await cleanup()
 })
 
-test('background shell commands fail when the workdir does not exist', async (t) => {
-  const calls = []
-  const original = DaytonaSessionManager.prototype.getSandbox
-  DaytonaSessionManager.prototype.getSandbox = async () => ({
-    process: {
-      async getSession() {
-        return {}
-      },
-      async executeSessionCommand(sessionId, req) {
-        calls.push({ sessionId, req })
-        if (req.command.startsWith('cd ')) {
-          return { cmdId: 'cd', exitCode: 1, stderr: 'cd: no such file or directory' }
-        }
-        return { cmdId: 'cmd-unreached', exitCode: 0 }
-      },
-    },
-  })
-  t.after(() => {
-    DaytonaSessionManager.prototype.getSandbox = original
-  })
-
+test('background shell commands start a process and report its first output', async (t) => {
   const { tools, cleanup } = await setupPlugin(t)
-  const shell = tools.find((tool) => tool.name === 'shell')
+  const fake = fakeSandbox({
+    background: { reason: 'timed_out', logs: 'starting\nloading config\nServing HTTP on 0.0.0.0 port 8000\n' },
+  })
+  useWorkspace(t, fake.sandbox)
+
+  const result = await tools.find((tool) => tool.name === 'shell').execute(
+    { command: 'python3 -m http.server 8000', workdir: '/work dir', timeout: 5000, background: true },
+    { sessionID: 's-1' },
+  )
+
+  // Output spanning several log pages is collected in full.
+  assert.deepEqual(result, {
+    content:
+      'Command started in background (process id: p_background).\nOutput so far:\nstarting\nloading config\nServing HTTP on 0.0.0.0 port 8000',
+  })
+  // An explicit timeout must not become a deadline for a background command.
+  assert.deepEqual(fake.calls, [
+    { method: 'process.start', args: ['python3 -m http.server 8000', { cwd: '/work dir', tag: 'opencode' }] },
+    { method: 'handle.wait', args: [{ timeoutSeconds: 2 }] },
+  ])
+  await cleanup()
+})
+
+test('a background command that exits at once reports its exit code and output', async (t) => {
+  const { tools, cleanup } = await setupPlugin(t)
+  const fake = fakeSandbox({ background: { reason: 'exited', exitCode: 127, logs: 'nope: command not found\n' } })
+  useWorkspace(t, fake.sandbox)
+
+  const result = await tools.find((tool) => tool.name === 'shell').execute(
+    { command: 'nope', background: true },
+    { sessionID: 's-1' },
+  )
+
+  assert.deepEqual(result, { content: 'Background command ended within 2s (exit code 127).\nnope: command not found' })
+  await cleanup()
+})
+
+test('shell commands fail when the workdir does not exist', async (t) => {
+  const { tools, cleanup } = await setupPlugin(t)
+  const fake = fakeSandbox()
+  fake.sandbox.process.start = async () => {
+    throw new ProcessStartFailedError('cwd "/missing" does not exist')
+  }
+  useWorkspace(t, fake.sandbox)
 
   await assert.rejects(
-    shell.execute(
+    tools.find((tool) => tool.name === 'shell').execute(
       { command: 'pwd', workdir: '/missing', background: true },
       { sessionID: 's-1' },
     ),
-    /Failed to change working directory to \/missing .*exit code 1.*no such file or directory/,
+    /cwd "\/missing" does not exist/,
   )
-  // The command must not run in whatever directory the exec session already had.
-  assert.deepEqual(calls, [
-    { sessionId: 'exec-session-s-1', req: { command: "cd '/missing'" } },
-  ])
   await cleanup()
 })
 
@@ -748,7 +729,7 @@ test('the locationless fallback is scoped to the stored worktree', (t) => {
       },
     },
   })
-  const manager = new DaytonaSessionManager('', dir, REPO_PATH)
+  const manager = new DaytonaSessionManager('', dir)
 
   // A session can be stored under one project but belong to a different worktree.
   assert.equal(manager.hasSandboxForWorktree('session-a', 'project-a', '/worktrees/b'), true)
@@ -765,7 +746,7 @@ test('a locationless delete routes while the initial sandbox creation is in flig
   const dir = mkdtempSync(join(tmpdir(), 'daytona-opencode-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
 
-  const manager = new DaytonaSessionManager('', dir, REPO_PATH)
+  const manager = new DaytonaSessionManager('', dir)
   // TS-private, but a plain property at runtime: simulate getSandbox mid-create(),
   // before updateSession has persisted the mapping.
   manager.pendingCreations.set('creating-session', { worktree: '/worktrees/a', promise: new Promise(() => {}) })
@@ -780,53 +761,57 @@ test('a locationless delete routes while the initial sandbox creation is in flig
   assert.equal(manager.hasSandboxForWorktree('creating-session', 'project-a', '/worktrees/a'), false)
 })
 
-test('sandbox creation disables the auto-stop idle timer', async (t) => {
+test('sandbox creation makes a persistent sandbox with a lifetime and an idle pause', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'daytona-opencode-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
 
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = async () => {
-    throw new Error('network access is disabled in tests')
-  }
-  const created = []
-  const fakeSandbox = {
-    id: 'sandbox-new',
-    state: 'started',
-    async refreshData() {},
-    async delete() {},
-  }
-  const v0Descriptor = Object.getOwnPropertyDescriptor(Daytona.prototype, 'v0')
-  Object.defineProperty(Daytona.prototype, 'v0', {
-    configurable: true,
-    get() {
-      return {
-        create: async (params) => {
-          created.push(params)
-          return fakeSandbox
-        },
-      }
-    },
-  })
+  const fake = fakeSandbox({ id: 'sbx_new' })
+  const { client, calls } = fakeClient({ created: fake.sandbox })
+  useFakeClient(t, client)
   const originalAllocate = SessionGitManager.allocateAndReserveBranchNumber
   SessionGitManager.allocateAndReserveBranchNumber = () => {
     throw new Error('no git repo in the test worktree')
   }
-  const originalEnsure = DaytonaSandboxGitManager.prototype.ensureDirectory
-  DaytonaSandboxGitManager.prototype.ensureDirectory = async () => {}
   t.after(() => {
-    globalThis.fetch = originalFetch
-    Object.defineProperty(Daytona.prototype, 'v0', v0Descriptor)
     SessionGitManager.allocateAndReserveBranchNumber = originalAllocate
-    DaytonaSandboxGitManager.prototype.ensureDirectory = originalEnsure
   })
 
-  const manager = new DaytonaSessionManager('test-key', dir, REPO_PATH)
+  const manager = new DaytonaSessionManager('test-key', dir)
   const sandbox = await manager.getSandbox('session-new', 'project-a', join(dir, 'worktree'))
 
-  assert.equal(sandbox.id, 'sandbox-new')
-  assert.equal(created.length, 1)
-  // autoStopInterval: 0 keeps long-running background commands alive past the idle timer.
-  assert.equal(created[0].autoStopInterval, 0)
+  assert.equal(sandbox.id, 'sbx_new')
+  // The stored ID is the primary lookup; the session label is checked before creating.
+  assert.deepEqual(calls[0], {
+    method: 'search',
+    args: [{ labels: { 'opencode-session': 'session-new' }, states: ['queued', 'creating', 'starting', 'started', 'pausing', 'paused', 'stopping', 'stopped'] }],
+  })
+  const creates = calls.filter((call) => call.method === 'create')
+  assert.equal(creates.length, 1)
+  const [image, options] = creates[0].args
+  assert.equal(image, undefined, 'no image: Daytona default image')
+  assert.match(options.idempotencyKey, /^opencode-[0-9a-f-]{36}$/)
+  assert.deepEqual({ ...options, idempotencyKey: undefined }, {
+    persistent: true,
+    labels: { 'created-by': 'daytona-opencode', 'opencode-session': 'session-new' },
+    lifecyclePolicy: {
+      timeoutSeconds: 86400,
+      onTimeout: 'stop',
+      wakeOnRequest: true,
+      idleExpirySeconds: 1800,
+      onIdleTimeout: 'pause',
+    },
+    waitSeconds: 300,
+    idempotencyKey: undefined,
+  })
+  // The project directory lives in the sandbox user's home, resolved once.
+  assert.deepEqual(fake.calls.filter((call) => call.method === 'exec'), [
+    { method: 'exec', args: ['printf %s "$HOME"', undefined] },
+  ])
+  assert.deepEqual(fake.calls.find((call) => call.method === 'fs.mkdir'), {
+    method: 'fs.mkdir',
+    args: [REPO_PATH, { mode: '755' }],
+  })
+  assert.equal(manager.knownRepoPath('session-new'), REPO_PATH)
   // The pending-creation marker is cleared once the mapping is persisted.
   assert.equal(manager.hasSandboxForWorktree('session-new', 'project-a', join(dir, 'worktree')), true)
 })
@@ -835,34 +820,13 @@ test('concurrent getSandbox calls coalesce onto one sandbox creation', async (t)
   const dir = mkdtempSync(join(tmpdir(), 'daytona-opencode-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
 
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = async () => {
-    throw new Error('network access is disabled in tests')
-  }
   let releaseCreate
   const createGate = new Promise((resolve) => {
     releaseCreate = resolve
   })
-  const created = []
-  const fakeSandbox = {
-    id: 'sandbox-coalesced',
-    state: 'started',
-    async refreshData() {},
-    async delete() {},
-  }
-  const v0Descriptor = Object.getOwnPropertyDescriptor(Daytona.prototype, 'v0')
-  Object.defineProperty(Daytona.prototype, 'v0', {
-    configurable: true,
-    get() {
-      return {
-        create: async (params) => {
-          created.push(params)
-          await createGate
-          return fakeSandbox
-        },
-      }
-    },
-  })
+  const fake = fakeSandbox({ id: 'sbx_coalesced' })
+  const { client, calls } = fakeClient({ created: fake.sandbox, createGate })
+  useFakeClient(t, client)
   const originalAllocate = SessionGitManager.allocateAndReserveBranchNumber
   SessionGitManager.allocateAndReserveBranchNumber = () => {
     throw new Error('no git repo in the test worktree')
@@ -870,13 +834,11 @@ test('concurrent getSandbox calls coalesce onto one sandbox creation', async (t)
   const originalEnsure = DaytonaSandboxGitManager.prototype.ensureDirectory
   DaytonaSandboxGitManager.prototype.ensureDirectory = async () => {}
   t.after(() => {
-    globalThis.fetch = originalFetch
-    Object.defineProperty(Daytona.prototype, 'v0', v0Descriptor)
     SessionGitManager.allocateAndReserveBranchNumber = originalAllocate
     DaytonaSandboxGitManager.prototype.ensureDirectory = originalEnsure
   })
 
-  const manager = new DaytonaSessionManager('test-key', dir, REPO_PATH)
+  const manager = new DaytonaSessionManager('test-key', dir)
   const worktree = join(dir, 'worktree')
   // Concurrent calls while create() is in flight (e.g. a tool call racing a
   // locationless execution event): same worktree coalesces, another worktree rejects.
@@ -894,6 +856,6 @@ test('concurrent getSandbox calls coalesce onto one sandbox creation', async (t)
   releaseCreate()
   const [a, b] = await Promise.all([first, second])
   assert.equal(a, b, 'both callers get the same sandbox')
-  assert.equal(created.length, 1, 'only one sandbox is created')
+  assert.equal(calls.filter((call) => call.method === 'create').length, 1, 'only one sandbox is created')
   assert.equal(manager.pendingCreations.has('session-race'), false, 'marker cleared after creation')
 })

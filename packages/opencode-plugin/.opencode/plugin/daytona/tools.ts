@@ -60,20 +60,19 @@ export function createDaytonaTools(
   projectId: string,
   worktree: string,
 ) {
-  const repoPath = sessionManager.repoPath
   // Mutation tools carry the same `edit` permission as the built-ins they replace.
   const editOptions: ToolOptions = { codemode: false, permission: 'edit' }
   return [
     // Registered as `shell` to replace OpenCode's built-in command tool, which would
     // otherwise run on the user's machine instead of in the Daytona sandbox.
-    defineTool('shell', shellTool(sessionManager, projectId, worktree, repoPath)),
+    defineTool('shell', shellTool(sessionManager, projectId, worktree)),
     defineTool('read', readTool(sessionManager, projectId, worktree)),
     defineTool('write', writeTool(sessionManager, projectId, worktree), editOptions),
     defineTool('edit', editTool(sessionManager, projectId, worktree), editOptions),
     defineTool('multiedit', multieditTool(sessionManager, projectId, worktree), editOptions),
     // The built-in patch tool is local too, and the patch plugin removes
     // edit/write for some GPT models, leaving patch as their editing path.
-    defineTool('patch', patchTool(sessionManager, projectId, worktree, repoPath), editOptions),
+    defineTool('patch', patchTool(sessionManager, projectId, worktree), editOptions),
     defineTool('ls', lsTool(sessionManager, projectId, worktree)),
     defineTool('glob', globTool(sessionManager, projectId, worktree)),
     defineTool('grep', grepTool(sessionManager, projectId, worktree)),

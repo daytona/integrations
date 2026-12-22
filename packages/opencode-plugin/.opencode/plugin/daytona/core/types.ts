@@ -7,7 +7,7 @@
  * Type definitions and constants for the Daytona OpenCode plugin
  */
 
-import type { Sandbox } from '@daytona/sdk/v0'
+import type { Sandbox } from '@daytona/sdk/v2'
 
 // OpenCode Types
 

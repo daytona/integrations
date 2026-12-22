@@ -6,13 +6,14 @@
 import { z } from 'zod'
 import type { ToolContext } from './context'
 import type { DaytonaSessionManager } from '../core/session-manager'
+import { resolveSandboxPath } from './paths'
 
 export const multieditTool = (
   sessionManager: DaytonaSessionManager,
   projectId: string,
   worktree: string,
 ) => ({
-  description: 'Applies multiple edits to a file in Daytona sandbox atomically',
+  description: 'Applies multiple edits to a file in the Daytona sandbox atomically. Relative paths resolve against the project directory.',
   args: {
     filePath: z.string(),
     edits: z.array(
@@ -23,8 +24,9 @@ export const multieditTool = (
     ),
   },
   async execute(args: { filePath: string; edits: Array<{ oldString: string; newString: string }> }, ctx: ToolContext) {
-    const sandbox = await sessionManager.getSandbox(ctx.sessionID, projectId, worktree)
-    const buffer = await sandbox.fs.downloadFile(args.filePath)
+    const { sandbox, ...workspace } = await sessionManager.getWorkspace(ctx.sessionID, projectId, worktree)
+    const path = resolveSandboxPath(workspace, args.filePath)
+    const buffer = await sandbox.fs.readBytes(path)
     const decoder = new TextDecoder()
     let content = decoder.decode(buffer)
 
@@ -46,7 +48,7 @@ export const multieditTool = (
       content = content.replace(edit.oldString, edit.newString)
     }
 
-    await sandbox.fs.uploadFile(Buffer.from(content), args.filePath)
+    await sandbox.fs.writeBytes(path, Buffer.from(content))
     return `Applied ${args.edits.length} edits to ${args.filePath}`
   },
 })

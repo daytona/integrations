@@ -3,14 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Sandbox } from '@daytona/sdk/v0'
+import type { Sandbox } from '@daytona/sdk/v2'
 import { logger } from '../core/logger'
 import { toast } from '../core/toast'
 import { DaytonaSandboxGitManager } from './sandbox-git-manager'
-import { HostGitManager } from './host-git-manager'
+import { HostGitManager, type SandboxSshAccess } from './host-git-manager'
 import type { GatewayHostKeyPin, HostKeyVerification } from './gateway-host-key'
-import { knownHostsHost } from './gateway-host-key'
+import { gatewayEndpoint } from './gateway-host-key'
 
+/**
+ * Lifetime of the SSH access token minted for one transfer. Daytona cannot revoke a
+ * sandbox access token, so it is kept short; the gateway checks it only when a
+ * connection opens, and every git command in a transfer connects within seconds.
+ */
+export const SSH_TOKEN_TTL_SECONDS = 60
 
 /**
  * SessionGitManager: Combines DaytonaSandboxGitManager and HostGitManager for session lifecycle git operations.
@@ -111,25 +117,30 @@ export class SessionGitManager {
   }
 
   /**
-   * Run one git transfer with a short-lived SSH access token that exists only for the
-   * duration of `fn`: created immediately before, revoked in `finally` (success or
-   * failure) instead of living out its expiry. The token is handed to `fn` separately
-   * from the URL so it is never embedded in anything git persists.
+   * The credential-free URL of the sandbox repository and a provider of gateway access
+   * for one git attempt. Each call mints an SSH access token for that attempt alone:
+   * scoped to SSH on this sandbox (no preview ports) and valid for SSH_TOKEN_TTL_SECONDS.
+   * Daytona has no revocation for these tokens, so the short lifetime bounds the
+   * exposure; HostGitManager calls the provider once its repository queue is reached,
+   * so waiting behind other transfers never hands git an expired token. The gateway user
+   * (`<sandbox id>#<token>`) stays separate from the URL so it is never embedded in
+   * anything git persists.
    */
-  private async withSshAccess<T>(
-    fn: (access: { url: string; token: string; verification: HostKeyVerification }) => Promise<T>,
-  ): Promise<T> {
-    // Resolved BEFORE the token is minted: a fail-closed pin mismatch must not leave a
-    // live token behind, and the endpoint decides the URL.
+  private async sshTransfer(): Promise<{ url: string; access: () => Promise<SandboxSshAccess> }> {
     const verification = await SessionGitManager.hostKeyVerification()
-    const { host, port } = verification.endpoint
-    const url = `ssh://${host}${port === 22 ? '' : `:${port}`}${this.repoPath}`
-    const sshAccess = await this.sandbox.createSshAccess(10)
-    try {
-      return await fn({ url, token: sshAccess.token, verification })
-    } finally {
-      await this.revokeWithRetry(sshAccess.token)
+    // The gateway belongs to the sandbox's region and is reported by a detail read only.
+    if (!this.sandbox.sshGatewayHost || !this.sandbox.sshGatewayPort) await this.sandbox.refreshData()
+    const endpoint = gatewayEndpoint(this.sandbox.id, this.sandbox.sshGatewayHost, this.sandbox.sshGatewayPort)
+    const url = `ssh://${endpoint.host}${endpoint.port === 22 ? '' : `:${endpoint.port}`}${this.repoPath}`
+    const access = async (): Promise<SandboxSshAccess> => {
+      const token = await this.sandbox.createAccessToken({
+        operations: ['ssh'],
+        ports: [],
+        ttlSeconds: SSH_TOKEN_TTL_SECONDS,
+      })
+      return { user: `${this.sandbox.id}#${token.accessToken}`, endpoint, verification }
     }
+    return { url, access }
   }
 
   private static pin?: GatewayHostKeyPin
@@ -144,30 +155,6 @@ export class SessionGitManager {
       throw new Error('Gateway host key pin is not configured; SessionGitManager.useHostKeyPin was not called at plugin load')
     }
     return SessionGitManager.pin.resolve()
-  }
-
-  /** The known_hosts host field for the resolved gateway endpoint, e.g. for documentation or diagnostics. */
-  static async gatewayKnownHostsHost(): Promise<string> {
-    return knownHostsHost((await SessionGitManager.hostKeyVerification()).endpoint)
-  }
-
-  // Revocation shortens the exposure window; the token still expires on its own, so a
-  // revocation that keeps failing is logged loudly rather than failing a sync whose
-  // git work already completed.
-  private async revokeWithRetry(token: string): Promise<void> {
-    let lastError: unknown
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        await this.sandbox.revokeSshAccess(token)
-        return
-      } catch (err) {
-        lastError = err
-        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 500 * attempt))
-      }
-    }
-    logger.error(
-      `Failed to revoke SSH access token for sandbox ${this.sandbox.id} after 3 attempts; it remains valid until its 10-minute expiry: ${lastError}`,
-    )
   }
 
   hasLocalRepo(): boolean {
@@ -198,9 +185,8 @@ export class SessionGitManager {
       }
 
       await this.sandboxGit.ensureRepo()
-      const pushed = await this.withSshAccess(({ url, token, verification }) =>
-        this.hostGit.pushLocalToSandboxRemote(this.remoteName, url, token, verification, this.branch, this.worktree),
-      )
+      const { url, access } = await this.sshTransfer()
+      const pushed = await this.hostGit.pushLocalToSandboxRemote(this.remoteName, url, access, this.branch, this.worktree)
       if (pushed) {
         await this.sandboxGit.resetToRemote(this.branch)
       }
@@ -246,9 +232,8 @@ export class SessionGitManager {
       // Pull the branch the sandbox actually committed to, which may differ from the
       // initial 'opencode' branch, so commits are never left unsynced.
       const sandboxBranch = await this.sandboxGit.getCurrentBranch()
-      await this.withSshAccess(({ url, token, verification }) =>
-        this.hostGit.pull(this.remoteName, url, token, verification, sandboxBranch, this.worktree, this.localBranch),
-      )
+      const { url, access } = await this.sshTransfer()
+      await this.hostGit.pull(this.remoteName, url, access, sandboxBranch, this.worktree, this.localBranch)
       toast.show({
         title: 'Changes synced',
         message: `Changes have been synced to ${this.localBranch} in your local repository`,

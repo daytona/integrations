@@ -5,7 +5,7 @@ This is an OpenCode V2 plugin that automatically runs OpenCode sessions in Dayto
 ## Features
 
 - Securely isolate each OpenCode session in a sandbox environment
-- Preserves sandbox environments indefinitely until the OpenCode session is deleted
+- Keeps each session's sandbox until the OpenCode session is deleted, pausing it while idle
 - Generates live preview links when a server starts in the sandbox
 - Synchronizes each OpenCode session to a local git branch
 
@@ -30,12 +30,12 @@ To install the plugin globally, edit `~/.config/opencode/opencode.json`.
 
 - OpenCode 2.x with V2 plugin support.
 - Node.js 22.15 or newer.
-- The plugin uses the Daytona SDK 2.x (`@daytona/sdk` `^2.0.0`) through its `v0` namespace (`@daytona/sdk/v0`).
-- Self-hosted / custom API URL: SDK 2.x targets Daytona Cloud only. If you need a custom API URL (self-hosted Daytona), stay on the last release built on Daytona SDK 0.x: list `@daytona/opencode@0.193.0` in `opencode.json`.
+- The plugin uses the Daytona v2 API through the Daytona SDK (`@daytona/sdk` `^2.13.0`, its `v2` namespace). Version 2.x of this plugin used the older v0 API; see [Migrating from 2.x](#migrating-from-2x).
+- Self-hosted / custom API URL: the Daytona v2 API is Daytona Cloud only. If you need a custom API URL (self-hosted Daytona), stay on the last release built on Daytona SDK 0.x: list `@daytona/opencode@0.193.0` in `opencode.json`.
 
 ### Environment Configuration
 
-This plugin requires a [Daytona account](https://www.daytona.io/) and [Daytona API key](https://app.daytona.io/dashboard/keys) to create sandboxes.
+This plugin requires a [Daytona account](https://www.daytona.com/) and [Daytona API key](https://app.daytona.com/dashboard/keys) to create sandboxes.
 
 Set your Daytona API key as an environment variable:
 
@@ -49,56 +49,65 @@ Or create a `.env` file in your project root:
 DAYTONA_API_KEY=your-api-key
 ```
 
+The API key needs the `write:sandboxes` and `delete:sandboxes` permissions (deleting a session deletes its sandbox). Existing Daytona API keys work with the v2 API.
+
+#### Sandbox image
+
+By default, sandboxes boot from Daytona's default image: Debian with git, curl and Python 3.12, running as `root` (home `/root`). It has no Node.js; the agent installs other tools with `apt-get` when it needs them. To boot sandboxes from a [registered image](https://www.daytona.com/docs/images.md) instead, for example one that pre-installs your project's toolchain and dependencies, set `DAYTONA_IMAGE` to its name or `img_` ID:
+
+```bash
+export DAYTONA_IMAGE="my-image"
+```
+
+```env
+DAYTONA_IMAGE=my-image
+```
+
+The image must already exist and be ready in your Daytona project, and it needs `git` for [file synchronization](#file-synchronization) (without a local git repository, syncing is off and the image needs no git). If the name doesn't resolve, sandbox creation fails with an error naming the missing image rather than silently falling back to the default. The plugin creates `~/project` (in the home directory of the image's user) and, when syncing is on, syncs your git branch into it.
+
 #### Creating sandboxes from a snapshot
 
-By default, sandboxes are created from the Daytona default snapshot. To create them from a specific [snapshot](https://www.daytona.io/docs/snapshots) instead — for example one that pre-installs your project's toolchain and dependencies — set `DAYTONA_SNAPSHOT` to the snapshot name:
+To restore sandboxes from a Daytona [snapshot](https://www.daytona.com/docs/snapshots.md) (memory and disk of a running sandbox, saved with `sandbox.createSnapshot()`) instead, set `DAYTONA_SNAPSHOT` to its name or ID:
 
 ```bash
 export DAYTONA_SNAPSHOT="my-snapshot"
 ```
 
+The snapshot must be taken from a persistent sandbox, since session sandboxes stop and pause. Set at most one of `DAYTONA_IMAGE` and `DAYTONA_SNAPSHOT`. Snapshots from version 2.x of this plugin (the v0 API) are images in v2 terms: use `DAYTONA_IMAGE` with an image built or pulled on the v2 API instead.
+
+#### Idle pause
+
+A sandbox pauses after 30 minutes without activity: its memory and running processes, background servers included, are kept, and the next tool call (or a signed-in request to one of its private preview URLs) resumes it where it left off. Activity is tool calls, preview and SSH requests, and commands while they run; a background process alone does not count. To change the delay, set `DAYTONA_IDLE_TIMEOUT_MINUTES` (whole minutes, at least 1); `0` turns the idle pause off. The setting applies to sandboxes created afterwards; existing session sandboxes keep the delay they were created with.
+
 ```env
-DAYTONA_SNAPSHOT=my-snapshot
+DAYTONA_IDLE_TIMEOUT_MINUTES=120
 ```
-
-The snapshot must already exist and be active in your organization; create one via the [Daytona Dashboard](https://app.daytona.io/dashboard/snapshots) or the Daytona CLI. If the name doesn't resolve, sandbox creation fails with an error naming the missing snapshot rather than silently falling back to the default.
-
-Leave `DAYTONA_SNAPSHOT` unset to keep the default behavior. The plugin still creates `/home/daytona/project` and syncs your git branch into it.
 
 #### Verifying the sandbox SSH gateway host key
 
-Git syncing transfers commits between your machine and the sandbox over SSH through the Daytona SSH gateway (`ssh.app.daytona.io`). Like any SSH server, the gateway identifies itself with a host key, and the plugin verifies it before any transfer. Verification works in one of three modes, checked in this order:
+Git syncing transfers commits between your machine and the sandbox over SSH through the Daytona SSH gateway of the sandbox's region (for example `ssh.ash-1.us-east.daytona.com`, port 2222). Like any SSH server, a gateway identifies itself with a host key, and the plugin verifies it before any transfer. Verification works in one of three modes, checked in this order:
 
 | Mode | When | What is trusted |
 | --- | --- | --- |
 | **Manual pin** | `DAYTONA_SSH_KNOWN_HOSTS` is set | Only the keys in that file |
-| **Auto-pin** (default) | Otherwise, unless `DAYTONA_SSH_AUTO_PIN=false` | Only the gateway host key published by the Daytona API (`/api/config`), pinned on first use into a plugin-managed file (`storage/daytona/gateway_known_hosts`) |
-| **Inherited** | Auto-pin is disabled, or no key is published and none is pinned | Your SSH client's normal host verification (`~/.ssh/known_hosts`, trust-on-first-use prompts) |
+| **Auto-pin** (default) | Otherwise, unless `DAYTONA_SSH_AUTO_PIN=false` | Only the key each gateway presented on its first use, recorded in a plugin-managed file (`storage/daytona/gateway_known_hosts`) |
+| **Inherited** | `DAYTONA_SSH_AUTO_PIN=false` | Your SSH client's normal host verification (`~/.ssh/known_hosts`, trust-on-first-use prompts) |
 
-In the two pinned modes the pin file is the *only* trust root for sandbox transfers: system-wide known hosts are ignored and `StrictHostKeyChecking=yes` is set. SSH behavior for every other remote is unaffected.
+In the two pinned modes the pin file is the *only* trust root for sandbox transfers: system-wide known hosts are ignored. SSH behavior for every other remote is unaffected.
 
-**Auto-pin is fail-closed against change.** The API is consulted once per plugin start; the pin file is what connections use, so once a key has been pinned an API outage never weakens verification. (On a machine that has never pinned anything, an unreachable API means there is nothing to pin yet and the plugin falls back to inherited verification — set `DAYTONA_SSH_KNOWN_HOSTS` if a first run must already be strict.) If the API later publishes a host key that does not include the pinned one, transfers are refused with a message pointing here. That means either the gateway rotated its key — the [security policy](https://github.com/daytona/.github/blob/main/SECURITY.md#ssh-host-key-verification) publishes old and new keys together during a rotation, so a healthy client should not hit this — or something between you and the API is not Daytona. Verify the published key against the security policy; if it is legitimate, delete the pin file to pin the new key.
+**Auto-pin trusts each gateway on first use and is fail-closed against change.** Each gateway presents one stable host key for every sandbox it serves, and Daytona does not publish the keys of its v2 regional gateways, so the plugin records a gateway's key the first time it connects to it (OpenSSH `StrictHostKeyChecking=accept-new`). Every later transfer through that gateway must present the same key; a different key is refused with a message pointing here. That means either the gateway's key changed or something between you and Daytona is intercepting the connection. Check the key the gateway presents (`ssh-keyscan -p 2222 <gateway> | ssh-keygen -lf -`), and if you trust it, remove the old entry with the `ssh-keygen -R` command from the error message and sync again.
 
-**Manual pin** is for environments that want a human-verified trust root independent of the API — supervised agent runs, CI, compliance-driven setups. The gateway host key is published as a ready-to-use `known_hosts` line in Daytona's [security policy](https://github.com/daytona/.github/blob/main/SECURITY.md#ssh-host-key-verification); copy it into a file and point the plugin at it:
+**Manual pin** is for environments that want a human-verified trust root, such as supervised agent runs, CI, or compliance-driven setups. Put the gateway entries in a file and point the plugin at it; the gateways use port 2222, so the `known_hosts` host field must use OpenSSH's `[host]:port` form, or the entry will never match:
+
+```text
+[ssh.ash-1.us-east.daytona.com]:2222 ssh-ed25519 AAAA...
+```
 
 ```bash
-mkdir -p ~/.config/daytona
-# paste the `ssh.app.daytona.io ssh-ed25519 ...` line from the security policy into:
-$EDITOR ~/.config/daytona/known_hosts
 export DAYTONA_SSH_KNOWN_HOSTS=~/.config/daytona/known_hosts
 ```
 
-To cross-check that the live gateway presents the published key, compare fingerprints: `ssh-keyscan ssh.app.daytona.io 2>/dev/null | ssh-keygen -lf -` must print the fingerprint listed in the security policy. Do not build the file from `ssh-keyscan` alone — that trusts whatever answered on first connection, which is exactly what pinning is meant to avoid. If the manual file disagrees with the key the API publishes, the plugin logs a warning but keeps using your file.
-
-The example above is for the shared gateway on the default SSH port. For a gateway on another host or port (self-hosted or dedicated regions — check `sshGatewayHost` and `sshGatewayPort` in `GET /api/config`), the `known_hosts` host field must use OpenSSH's `[host]:port` form, or the entry will never match:
-
-```
-[gateway.example.com]:2222 ssh-ed25519 AAAA...
-```
-
-and the cross-check becomes `ssh-keyscan -p 2222 gateway.example.com | ssh-keygen -lf -`. Auto-pin produces the correct form automatically.
-
-Paths containing spaces are supported; a literal `"` in the path is rejected.
+A transfer through a gateway the file does not list is refused. Paths containing spaces are supported; a literal `"` in the path is rejected.
 
 ### Running OpenCode
 
@@ -114,7 +123,7 @@ Now start OpenCode in your project using the OpenCode command:
 opencode
 ```
 
-To check that the plugin is working, type `pwd` in the chat. You should see a response like `/home/daytona/project`. Sandbox lifecycle notifications are written to the plugin log described below.
+To check that the plugin is working, type `pwd` in the chat. You should see a response like `/root/project` (the `project` directory in the sandbox user's home). Sandbox lifecycle notifications are written to the plugin log described below.
 
 OpenCode will create new branches using the format `opencode/1`, `opencode/2`, etc. To work with these changes, use normal git commands in a separate terminal window. List branches:
 
@@ -138,11 +147,20 @@ tail -f ~/.local/share/opencode/log/daytona.log
 
 ### Sandbox Lifecycle
 
-Sandboxes are created with auto-stop disabled (`autoStopInterval: 0`). They normally keep running, and billing, until the OpenCode session is successfully deleted; if a final sync fails, the sandbox is preserved, so clean up any leftovers in the [Daytona dashboard](https://app.daytona.io/dashboard).
+Each session gets one persistent sandbox (its disk survives stops, its memory and processes survive pauses), labelled `opencode-session=<session ID>`. The plugin keeps the sandbox until the OpenCode session is successfully deleted; if a final sync fails, the sandbox is preserved, so clean up any leftovers in the [Daytona dashboard](https://app.daytona.com/dashboard).
+
+- **Idle:** the sandbox pauses after the [idle timeout](#idle-pause) and resumes on the next tool call, with its processes still running.
+- **Lifetime:** Daytona requires every sandbox to have a lifetime, at most one day on current plans. The plugin sets one day, which restarts whenever the sandbox starts or resumes, and the plugin extends it while the session is in use. A sandbox left alone for a day stops (keeping its disk, ending its processes); the next tool call starts it again.
+- **Reattaching:** the plugin finds a session's sandbox by the ID it stored when it created it. A session with no stored ID (for example after the state file was lost) first looks for a sandbox carrying its label before creating a new one.
+- **Creation:** creates are retried on transient errors with the same idempotency key, so a retry never makes a second sandbox.
 
 ### Shell Commands
 
-Foreground shell commands time out after two minutes by default, matching OpenCode's built-in `shell`. The model can pass a longer `timeout`, and background commands have no timeout.
+Foreground shell commands time out after two minutes by default, matching OpenCode's built-in `shell`; a command that reaches its timeout is killed. The model can pass a longer `timeout` (`0` for none). Background commands run as their own processes with no timeout; the tool returns their first output (or their exit code, if they end within two seconds). Each command starts in a fresh shell in the project directory (or its `workdir`), so `cd` and `export` do not carry over between commands.
+
+### Preview URLs
+
+The `getPreviewURL` tool returns a private URL by default: it opens in a browser after Daytona sign-in, and other clients need the `X-Daytona-Preview-Token` header. When you ask for a shareable link, the agent can return a signed URL (anyone with it can open it until it expires, one hour by default) or make the port public (anyone with the URL, with no sign-in or preview token, until the port is made private again). Servers must listen on `0.0.0.0`; the plugin tells the agent so.
 
 ### File Synchronization
 
@@ -154,7 +172,7 @@ When a new Daytona sandbox is created:
 
 1. The plugin looks for a git repository in the local directory. If none is found, file synchronization will be disabled.
 2. A parallel repository is created in the sandbox with a single `opencode` branch, mirroring the checked out local branch.
-3. A new `sandbox-N` remote is added to the local repository, pointing at the sandbox repository over SSH. The remote URL contains no credentials: each transfer creates a short-lived SSH access token, supplies it only to that git invocation as the SSH user, and revokes it as soon as the transfer finishes. The token is handed to ssh in a temporary config file that only your user can read and that is deleted when the git command exits, so it never appears in process arguments; that file includes your `~/.ssh/config` and the system `ssh_config`, so your other SSH settings (proxies, identities) still apply. Remotes created by earlier plugin versions are rewritten to the credential-free form automatically. Sandbox transfers always run with a plugin-controlled OpenSSH command (your `GIT_SSH_COMMAND`, `GIT_SSH`, `core.sshCommand` and `ssh.variant` settings keep applying to all other remotes but are not used for sandbox transfers); to use a non-default OpenSSH client for them, set `DAYTONA_SSH_BINARY` to its absolute path.
+3. A new `sandbox-N` remote is added to the local repository, pointing at the sandbox repository through the SSH gateway of the sandbox's region. The remote URL contains no credentials: each transfer creates a sandbox access token limited to SSH on that sandbox and valid for 60 seconds (Daytona cannot revoke these tokens, so they are kept short-lived), and supplies it only to that git invocation as part of the SSH user (`<sandbox ID>#<token>`). The user is handed to ssh in a temporary config file that only your user can read and that is deleted when the git command exits, so the token never appears in process arguments; that file includes your `~/.ssh/config` and the system `ssh_config`, so your other SSH settings (proxies, identities) still apply. Remotes created by earlier plugin versions are rewritten to the credential-free form automatically. Sandbox transfers always run with a plugin-controlled OpenSSH command (your `GIT_SSH_COMMAND`, `GIT_SSH`, `core.sshCommand` and `ssh.variant` settings keep applying to all other remotes but are not used for sandbox transfers); to use a non-default OpenSSH client for them, set `DAYTONA_SSH_BINARY` to its absolute path.
 4. The `HEAD` of the local repository is pushed to `opencode`, and the sandbox repository is reset to match this initial state.
 5. Each sandbox is assigned a unique incrementing branch number (1, 2, 3, etc.) that persists across sessions.
 
@@ -176,7 +194,7 @@ The per-turn sync runs in the background: OpenCode dispatches terminal `session.
 
 - **`gitSync` tool** — commits pending sandbox changes and pulls them into the local `opencode/N` branch, returning only after they are in the local repository. Failures are returned as tool errors, and its result also reports when a previous automatic sync or the initial git setup had failed. Automation that needs a reliable handoff (for example, a supervisor driving OpenCode through the SDK) should ask the agent to run `gitSync` as its final step and check the tool result instead of treating an execution-completion event as proof that changes have landed.
 - **Persistent git-return state** — every transition of a session's return path is recorded in the session's entry in the [per-project state file](#session-to-sandbox-mapping) under `gitReturn`: `pending` (established, no sync yet), `synced`, `failed` (with the git error), `setup-failed` (the initial push at sandbox creation failed), or `disabled` (no local git repository). Failures on the automatic paths — initial setup, idle syncs, and a shutdown that exceeded the drain window — are all recorded there, so a host can verify a session's return completed by reading that field instead of parsing logs or trusting silence.
-- **Session deletion** — before deleting a sandbox, the plugin waits for any in-flight sync and pulls remaining changes from a running sandbox. If unsynced changes cannot be pulled — including when the local repository is no longer accessible — deletion is aborted and the sandbox is preserved. A sandbox that is not running is deleted without being started: anything in it was either synced while it ran or is abandoned by the explicit delete.
+- **Session deletion** — before deleting a sandbox, the plugin waits for any in-flight sync and pulls remaining changes from a running or paused sandbox (a paused one is resumed for the pull). If unsynced changes cannot be pulled — including when the local repository is no longer accessible — deletion is aborted and the sandbox is preserved. A stopped sandbox is deleted without being started: anything in it was either synced while it ran or is abandoned by the explicit delete.
 - **Shutdown** — when OpenCode shuts down gracefully, it waits (up to 60 seconds) for the plugin to finish in-flight syncs before exiting.
 
 ### Session to sandbox mapping
@@ -189,6 +207,23 @@ The plugin keeps track of which sandbox belongs to each OpenCode project using l
 Each JSON file contains the sandbox metadata for each session in the project, including when the sandbox was created, when it was last used, the worktree the session runs in, and the session's current `gitReturn` state (see [Sync guarantees](#sync-guarantees)).
 
 The plugin uses [XDG Base Directory](https://specifications.freedesktop.org/basedir/latest/) specifically to resolve the path to this directory, using the convention [set by OpenCode](https://github.com/anomalyco/opencode/blob/052f887a9a7aaf79d9f1a560f9b686d59faa8348/packages/opencode/src/global/index.ts#L8).
+
+## Migrating from 2.x
+
+Version 3 moves the plugin from the Daytona v0 API to the v2 API. Sandboxes created by 2.x are v0 sandboxes: version 3 does not see them and creates a new v2 sandbox the next time an existing session runs a tool (its unsynced changes stay in the old sandbox, so run `gitSync` with 2.x first). Delete leftover v0 sandboxes in the [Daytona dashboard](https://app.daytona.io/dashboard). To stay on the v0 API, pin the previous major in `opencode.json`: `"plugins": ["@daytona/opencode@2"]`.
+
+Breaking changes:
+
+- **Project path:** the sandbox project is `~/project`, which is `/root/project` on the default image (2.x: `/home/daytona/project`). Relative paths in the file tools now resolve against it.
+- **Default image:** Debian with git, curl and Python 3.12, running as root, with no Node.js (the v0 default snapshot had more toolchains). Use `DAYTONA_IMAGE` for a custom image.
+- **`DAYTONA_SNAPSHOT`** now names a v2 snapshot (a saved running sandbox). A v0 snapshot corresponds to a v2 image: set `DAYTONA_IMAGE` instead.
+- **Lifecycle:** sandboxes pause after 30 idle minutes (`DAYTONA_IDLE_TIMEOUT_MINUTES`) and stop after a day without use, instead of running until the session is deleted. Paused and stopped sandboxes are resumed or started on the next tool call.
+- **SSH gateway host keys:** auto-pin now records each regional gateway's key on first use, because the v2 API publishes no gateway keys (2.x pinned the key published at `/api/config`). Existing `DAYTONA_SSH_KNOWN_HOSTS` files need entries for the v2 gateways (`[host]:2222`).
+- **SSH access tokens** last 60 seconds and are not revoked (2.x: revoked right after each transfer); v2 has no revocation.
+- **Shell:** background commands are separate processes instead of commands in a shared shell session, so `cd` and exported variables do not carry over between them; a foreground command that times out is killed.
+- **Preview URLs** are private, with `signed` and `public` options; the tool no longer returns a URL that works without sign-in by default.
+- **`grep`** matches literal text; **`glob`** and **`grep`** search the project directory (2.x: the home directory) unless given a `path`.
+- **Custom API URLs** (self-hosted Daytona) are not supported by the v2 API; stay on `@daytona/opencode@0.193.0`.
 
 ## Development
 
@@ -232,6 +267,10 @@ opencode
 ```
 
 Use the instructions from [Running OpenCode](#running-opencode) above to check that the plugin is running and view live logs for debugging.
+
+### Tests
+
+`npm test` builds the plugin and runs the unit tests, which use in-memory fakes of the Daytona SDK that `npm run typecheck` checks against the SDK's type declarations. `npm run test:live` runs one session end to end against Daytona (it creates one sandbox and deletes it at the end); it needs `DAYTONA_API_KEY` and is skipped without it.
 
 > [!NOTE]
 > When developing locally with a symlink, OpenCode loads the TypeScript source directly, so no build step is required.
