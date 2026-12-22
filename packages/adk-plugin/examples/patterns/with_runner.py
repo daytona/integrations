@@ -26,7 +26,7 @@ async def main() -> None:
 
     # Create agent with Daytona tools
     agent = Agent(
-        model="gemini-2.0-flash",
+        model="gemini-2.5-flash",
         name="agent_with_sandbox",
         tools=plugin.get_tools(),
     )
@@ -41,7 +41,7 @@ async def main() -> None:
         prompts = [
             "Execute this Python code: import sys; print(f'Python version: {sys.version}')",
             "Run the bash command 'uname -a' to check the system",
-            "Execute this JavaScript code: console.log('Hello from Node.js')",
+            "Execute this JavaScript code: console.log('Hello from JavaScript')",
             'Upload a file to /tmp/example.json with content: {"message": "Hello World"}',
         ]
 

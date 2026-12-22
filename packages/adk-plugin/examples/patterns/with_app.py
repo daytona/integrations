@@ -24,12 +24,12 @@ async def main() -> None:
         env_vars={"EXAMPLE_VAR": "example_value"},
         labels={"env": "development", "example": "true"},
         auto_stop_interval=30,
-        auto_delete_interval=60,
+        max_lifetime_seconds=3600,
     )
 
     # Create agent with Daytona tools
     agent = Agent(
-        model="gemini-2.0-flash",
+        model="gemini-2.5-flash",
         name="agent_with_sandbox",
         tools=plugin.get_tools(),
     )
