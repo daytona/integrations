@@ -6,21 +6,23 @@
 import { z } from 'zod'
 import type { ToolContext } from './context'
 import type { DaytonaSessionManager } from '../core/session-manager'
+import { resolveSandboxPath } from './paths'
 
 export const editTool = (
   sessionManager: DaytonaSessionManager,
   projectId: string,
   worktree: string,
 ) => ({
-  description: 'Replaces text in a file in Daytona sandbox',
+  description: 'Replaces text in a file in the Daytona sandbox. Relative paths resolve against the project directory.',
   args: {
     filePath: z.string(),
     oldString: z.string(),
     newString: z.string(),
   },
   async execute(args: { filePath: string; oldString: string; newString: string }, ctx: ToolContext) {
-    const sandbox = await sessionManager.getSandbox(ctx.sessionID, projectId, worktree)
-    const buffer = await sandbox.fs.downloadFile(args.filePath)
+    const { sandbox, ...workspace } = await sessionManager.getWorkspace(ctx.sessionID, projectId, worktree)
+    const path = resolveSandboxPath(workspace, args.filePath)
+    const buffer = await sandbox.fs.readBytes(path)
     const decoder = new TextDecoder()
     const content = decoder.decode(buffer)
     if (args.oldString === '') {
@@ -36,7 +38,7 @@ export const editTool = (
       )
     }
     const newContent = content.replace(args.oldString, args.newString)
-    await sandbox.fs.uploadFile(Buffer.from(newContent), args.filePath)
+    await sandbox.fs.writeBytes(path, Buffer.from(newContent))
     return `Edited ${args.filePath}`
   },
 })

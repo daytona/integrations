@@ -12,14 +12,16 @@
  *
  * Requires:
  * - Environment: DAYTONA_API_KEY
+ * - Environment (optional): DAYTONA_IMAGE - registered image to create sandboxes from
  * - Environment (optional): DAYTONA_SNAPSHOT - snapshot to create sandboxes from
+ * - Environment (optional): DAYTONA_IDLE_TIMEOUT_MINUTES - idle minutes before a sandbox pauses (0: never)
  */
 
 import { join } from 'path'
 import { homedir } from 'os'
 import { xdgData } from 'xdg-basedir'
 import { logger, setLogFilePath } from './core/logger'
-import { DaytonaSessionManager } from './core/session-manager'
+import { DaytonaSessionManager, parseIdleTimeoutMinutes } from './core/session-manager'
 import { SessionGitManager } from './git/session-git-manager'
 import { GatewayHostKeyPin } from './git/gateway-host-key'
 import {
@@ -37,15 +39,13 @@ export type { EventSessionDeleted, LogLevel, SandboxInfo, SessionInfo, ProjectSe
 const xdgDataDir = xdgData ?? join(homedir(), '.local', 'share')
 const LOG_FILE = join(xdgDataDir, 'opencode', 'log', 'daytona.log')
 const STORAGE_DIR = join(xdgDataDir, 'opencode', 'storage', 'daytona')
-const REPO_PATH = '/home/daytona/project'
 
 setLogFilePath(LOG_FILE)
-const sessionManager = new DaytonaSessionManager(
-  process.env.DAYTONA_API_KEY || '',
-  STORAGE_DIR,
-  REPO_PATH,
-  process.env.DAYTONA_SNAPSHOT,
-)
+const sessionManager = new DaytonaSessionManager(process.env.DAYTONA_API_KEY || '', STORAGE_DIR, {
+  image: process.env.DAYTONA_IMAGE,
+  snapshot: process.env.DAYTONA_SNAPSHOT,
+  idleTimeoutMinutes: parseIdleTimeoutMinutes(process.env.DAYTONA_IDLE_TIMEOUT_MINUTES),
+})
 
 function waitFor(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
   return Promise.race([
@@ -101,8 +101,8 @@ const daytonaPlugin = {
     const worktree = ctx.location.directory
 
     SessionGitManager.useHostKeyPin(new GatewayHostKeyPin(STORAGE_DIR))
-    // Resolve eagerly so the outcome (pinned / manual / inherited / key mismatch) is logged
-    // at startup rather than surfacing only on the first sync; failures here are logged,
+    // Resolve eagerly so the verification mode (pinned / manual / inherited) is logged at
+    // startup rather than surfacing only on the first sync; failures here are logged,
     // and the first transfer re-raises them where they can be reported to the user.
     SessionGitManager.hostKeyVerification().catch((err) => logger.error(`[host-key] ${err}`))
 
@@ -111,7 +111,10 @@ const daytonaPlugin = {
         editor.add(tool)
       }
     })
-    await ctx.session.hook('context', systemPromptTransform(REPO_PATH))
+    await ctx.session.hook(
+      'context',
+      systemPromptTransform({ knownRepoPath: (sessionId) => sessionManager.knownRepoPath(sessionId) }),
+    )
 
     const abort = new AbortController()
     const handleEvent = eventHandlers(sessionManager, projectId, worktree)

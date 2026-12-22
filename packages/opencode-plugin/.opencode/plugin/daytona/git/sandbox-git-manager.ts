@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Sandbox } from '@daytona/sdk/v0'
+import type { Sandbox } from '@daytona/sdk/v2'
 import { logger } from '../core/logger'
 
 export class DaytonaSandboxGitManager {
@@ -13,21 +13,23 @@ export class DaytonaSandboxGitManager {
   ) {}
 
   async ensureDirectory(): Promise<void> {
-    await this.sandbox.fs.createFolder(this.repoPath, '755')
+    await this.sandbox.fs.mkdir(this.repoPath, { mode: '755' })
   }
 
   private async runGitCommand(command: string): Promise<string> {
-    const result = await this.sandbox.process.executeCommand(command, this.repoPath)
-    const output = result.result.trim()
+    const result = await this.sandbox.exec(command, { cwd: this.repoPath })
+    const output = result.output.trim()
 
-    if (result.exitCode !== undefined && result.exitCode !== 0) {
+    if (result.exitCode !== 0) {
       const installHint = output.includes('git: command not found')
-        ? '\nHint: git is not installed in this sandbox. Rebuild the sandbox image with git installed.'
+        ? '\nHint: git is not installed in this sandbox. Use an image with git installed.'
         : ''
-      throw new Error(`Git command failed: ${command}\nOutput: ${output || '(no output)'}${installHint}`)
+      const status = result.exitCode === undefined ? result.reason : `exit code ${result.exitCode}`
+      throw new Error(`Git command failed (${status}): ${command}\nOutput: ${output || '(no output)'}${installHint}`)
     }
 
-    return result.result
+    // stdout only: callers parse it (OIDs, branch names), and git writes notices to stderr.
+    return result.stdout
   }
 
   async ensureRepo(): Promise<void> {

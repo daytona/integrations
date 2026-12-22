@@ -5,25 +5,27 @@ process.env.DAYTONA_API_KEY = ''
 
 const { patchTool } = require('../.opencode/plugin/daytona/tools/patch.js')
 
-const REPO = '/home/daytona/project'
+const { FileNotFoundError } = require('@daytona/sdk/v2')
+
+const REPO = '/root/project'
 
 function fakeSandbox(files, options = {}) {
   const failWrites = options.failWrites ?? []
   return {
     fs: {
-      async downloadFile(path) {
+      async readBytes(path) {
         if (!Object.prototype.hasOwnProperty.call(files, path)) {
-          throw new Error(`not found: ${path}`)
+          throw new FileNotFoundError(`not found: ${path}`)
         }
-        return Buffer.from(files[path])
+        return new Uint8Array(Buffer.from(files[path]))
       },
-      async uploadFile(buffer, path) {
+      async writeBytes(path, data) {
         if (failWrites.some((value) => path.includes(value))) {
           throw new Error(`permission denied: ${path}`)
         }
-        files[path] = buffer.toString('utf8')
+        files[path] = Buffer.from(data).toString('utf8')
       },
-      async deleteFile(path) {
+      async remove(path) {
         if (!Object.prototype.hasOwnProperty.call(files, path)) {
           throw new Error(`not found: ${path}`)
         }
@@ -36,16 +38,15 @@ function fakeSandbox(files, options = {}) {
 function createTool(files, options) {
   return patchTool(
     {
-      async getSandbox(sessionId, projectId, worktree) {
+      async getWorkspace(sessionId, projectId, worktree) {
         assert.equal(sessionId, 'session-1')
         assert.equal(projectId, 'project-1')
         assert.equal(worktree, '/worktrees/a')
-        return fakeSandbox(files, options)
+        return { sandbox: fakeSandbox(files, options), home: '/root', repoPath: REPO }
       },
     },
     'project-1',
     '/worktrees/a',
-    REPO,
   )
 }
 
@@ -122,7 +123,7 @@ test('accepts absolute sandbox paths', async () => {
     files,
     [
       '*** Begin Patch',
-      '*** Update File: /home/daytona/project/absolute.txt',
+      '*** Update File: /root/project/absolute.txt',
       '@@',
       '-before',
       '+after',
@@ -171,10 +172,10 @@ test('rejects updates and deletes of missing files', async () => {
     '+new',
     '*** End Patch',
   ].join('\n')
-  await assert.rejects(apply({}, update), /Failed to read file to update .*missing\.txt/)
+  await assert.rejects(apply({}, update), /Failed to read file to update .*missing\.txt: file does not exist/)
 
   const remove = ['*** Begin Patch', '*** Delete File: missing.txt', '*** End Patch'].join('\n')
-  await assert.rejects(apply({}, remove), /Failed to delete missing\.txt/)
+  await assert.rejects(apply({}, remove), /Failed to delete missing\.txt: file does not exist/)
 })
 
 test('reports files completed before a later write fails', async () => {

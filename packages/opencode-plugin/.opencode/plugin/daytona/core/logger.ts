@@ -50,9 +50,15 @@ function sanitizeExistingLog(path: string): void {
 
 // Defense in depth for the durable log file: the plugin never builds credential-bearing
 // URLs or logs its GIT_SSH_COMMAND, but git/ssh error output is logged verbatim, so
-// strip anything shaped like SSH URL userinfo or an ssh `User=` option before writing.
+// strip anything shaped like SSH URL userinfo, an ssh `User` option, or the token half
+// of a gateway user (`<sandbox id>#<token>`, which ssh prints in errors such as
+// `<user>@<host>: Permission denied`) before writing.
 export function redactCredentials(message: string): string {
-  return message.replace(/(ssh:\/\/)[^@\s/]+@/g, '$1***@').replace(/(\bUser=)['"]?[^'"\s]+/g, '$1***')
+  return message
+    .replace(/(ssh:\/\/)[^@\s/]+@/g, '$1***@')
+    .replace(/(\bUser=)['"]?[^'"\s]+/g, '$1***')
+    .replace(/(\bUser\s+)"[^"]*"/g, '$1"***"')
+    .replace(/(\bsbx_[A-Za-z0-9_-]+#)[^\s'"]+/g, '$1***')
 }
 
 class Logger {

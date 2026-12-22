@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { posix } from 'path'
 import { z } from 'zod'
 import { DaytonaNotFoundError } from '@daytona/sdk'
 import type { ToolContext } from './context'
 import type { DaytonaSessionManager } from '../core/session-manager'
+import { resolveSandboxPath } from './paths'
 
 /**
  * Registered as `patch` to replace OpenCode's built-in patch tool, which edits
@@ -71,10 +71,6 @@ type Prepared =
       moveAbsolute?: string
     }
 
-function resolvePath(repoPath: string, value: string) {
-  return posix.isAbsolute(value) ? posix.normalize(value) : posix.join(repoPath, value)
-}
-
 function errorMessage(error: unknown) {
   if (error instanceof DaytonaNotFoundError) return 'file does not exist'
   return error instanceof Error ? error.message : String(error)
@@ -84,7 +80,6 @@ export const patchTool = (
   sessionManager: DaytonaSessionManager,
   projectId: string,
   worktree: string,
-  repoPath: string,
 ) => ({
   description: DESCRIPTION,
   options: { codemode: false, permission: 'edit' },
@@ -106,14 +101,13 @@ export const patchTool = (
       throw new Error('patch rejected: empty patch')
     }
 
-    const sandbox = await sessionManager.getSandbox(ctx.sessionID, projectId, worktree)
+    const { sandbox, ...workspace } = await sessionManager.getWorkspace(ctx.sessionID, projectId, worktree)
 
-    // Paths are resolved against the project root, like the built-in patch tool,
-    // so relative patch paths work even though the sandbox's cwd is the home dir.
+    // Paths are resolved against the project root, like the built-in patch tool.
     const updates = new Map<string, string | null>()
     const prepared: Prepared[] = []
     for (const hunk of hunks) {
-      const absolute = resolvePath(repoPath, hunk.path)
+      const absolute = resolveSandboxPath(workspace, hunk.path)
 
       if (hunk.type === 'add') {
         const content =
@@ -130,7 +124,7 @@ export const patchTool = (
         }
         if (previous === undefined) {
           try {
-            await sandbox.fs.downloadFile(absolute)
+            await sandbox.fs.readBytes(absolute)
           } catch (error) {
             throw new Error(
               `patch verification failed: Failed to delete ${hunk.path}: ${errorMessage(error)}`,
@@ -153,7 +147,7 @@ export const patchTool = (
         original = previous
       } else {
         try {
-          original = (await sandbox.fs.downloadFile(absolute)).toString('utf8')
+          original = Buffer.from(await sandbox.fs.readBytes(absolute)).toString('utf8')
         } catch (error) {
           throw new Error(
             `patch verification failed: Failed to read file to update ${absolute}: ${errorMessage(error)}`,
@@ -168,7 +162,7 @@ export const patchTool = (
         throw new Error(`patch verification failed: ${errorMessage(error)}`)
       }
       const next = Patch.joinBom(update.content, update.bom)
-      const moveAbsolute = hunk.movePath ? resolvePath(repoPath, hunk.movePath) : undefined
+      const moveAbsolute = hunk.movePath ? resolveSandboxPath(workspace, hunk.movePath) : undefined
       const move = moveAbsolute && moveAbsolute !== absolute ? moveAbsolute : undefined
       prepared.push({
         type: 'update',
@@ -195,7 +189,7 @@ export const patchTool = (
     for (const change of prepared) {
       if (change.type === 'delete') {
         try {
-          await sandbox.fs.deleteFile(change.absolute)
+          await sandbox.fs.remove(change.absolute)
         } catch (error) {
           throw new Error(`Failed to delete ${change.path}: ${errorMessage(error)}${completed()}`)
         }
@@ -205,12 +199,12 @@ export const patchTool = (
 
       if (change.type === 'update' && change.moveAbsolute) {
         try {
-          await sandbox.fs.uploadFile(Buffer.from(change.content), change.moveAbsolute)
+          await sandbox.fs.writeBytes(change.moveAbsolute, Buffer.from(change.content))
         } catch (error) {
           throw new Error(`Failed to write ${change.movePath}: ${errorMessage(error)}${completed()}`)
         }
         try {
-          await sandbox.fs.deleteFile(change.absolute)
+          await sandbox.fs.remove(change.absolute)
         } catch (error) {
           throw new Error(
             `Wrote ${change.movePath} but failed to remove ${change.path}: ${errorMessage(error)}${completed()}`,
@@ -221,7 +215,7 @@ export const patchTool = (
       }
 
       try {
-        await sandbox.fs.uploadFile(Buffer.from(change.content), change.absolute)
+        await sandbox.fs.writeBytes(change.absolute, Buffer.from(change.content))
       } catch (error) {
         throw new Error(`Failed to write ${change.path}: ${errorMessage(error)}${completed()}`)
       }

@@ -22,7 +22,7 @@ export const gitSyncTool = (
       return 'No sandbox exists for this session; nothing to sync.'
     }
     try {
-      const sandbox = await sessionManager.getSandbox(sessionId, projectId, worktree)
+      const { sandbox, repoPath } = await sessionManager.getWorkspace(sessionId, projectId, worktree)
       const branchNumber = sessionManager.getBranchNumberForSandbox(projectId, sandbox.id)
       if (!branchNumber) {
         // A missing branch number means "no repo, syncing intentionally off" ONLY when
@@ -46,7 +46,7 @@ export const gitSyncTool = (
         sessionManager.recordGitReturn(sessionId, 'disabled', 'no local git repository; syncing is disabled', projectId)
         return 'Git syncing is disabled for this session (no local git repository); nothing to sync.'
       }
-      const sessionGit = new SessionGitManager(sandbox, sessionManager.repoPath, worktree, branchNumber)
+      const sessionGit = new SessionGitManager(sandbox, repoPath, worktree, branchNumber)
       // Read inside the queue entry, after queued syncs have settled, so the note
       // reflects a failure they persisted while this call was waiting its turn.
       let previous: GitReturnStatus | undefined

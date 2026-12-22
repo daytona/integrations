@@ -34,10 +34,11 @@
     "build": "tsc",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
     "test": "npm run build && node --test test/*.test.cjs",
+    "test:live": "npm run build && node --test test/live/*.test.cjs",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@daytona/sdk": "^2.0.0",
+    "@daytona/sdk": "^2.13.0",
     "@opencode/util": "^2.2.0",
     "xdg-basedir": "^5.1.0",
     "zod": "^4.2.1"

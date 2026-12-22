@@ -6,25 +6,22 @@
 import { z } from 'zod'
 import type { ToolContext } from './context'
 import type { DaytonaSessionManager } from '../core/session-manager'
-import type { FileInfo } from '@daytona/sdk/v0'
+import { resolveSandboxPath } from './paths'
 
 export const lsTool = (
   sessionManager: DaytonaSessionManager,
   projectId: string,
   worktree: string,
 ) => ({
-  description: 'Lists files in a directory in Daytona sandbox',
+  description:
+    'Lists files in a directory in the Daytona sandbox (default: the project directory). Relative paths resolve against the project directory.',
   args: {
     dirPath: z.string().optional(),
   },
   async execute(args: { dirPath?: string }, ctx: ToolContext) {
-    const sandbox = await sessionManager.getSandbox(ctx.sessionID, projectId, worktree)
-    const workDir = await sandbox.getWorkDir()
-    const path = args.dirPath || workDir
-    if (!path) {
-      throw new Error('Work directory not available')
-    }
-    const files = (await sandbox.fs.listFiles(path)) as FileInfo[]
-    return files.map((f) => f.name).join('\n')
+    const { sandbox, ...workspace } = await sessionManager.getWorkspace(ctx.sessionID, projectId, worktree)
+    const path = args.dirPath ? resolveSandboxPath(workspace, args.dirPath) : workspace.repoPath
+    const files = await sandbox.fs.list(path)
+    return files.items.map((f) => f.name).join('\n')
   },
 })

@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { logger } from '../core/logger'
-import type { HostKeyVerification } from './gateway-host-key'
+import { logger, redactCredentials } from '../core/logger'
+import type { GatewayEndpoint, HostKeyVerification } from './gateway-host-key'
 import { knownHostsHost } from './gateway-host-key'
 import { spawnSync } from 'child_process'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'fs'
@@ -44,8 +44,53 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
+/**
+ * Credentials and trust settings for one sandbox transfer. `user` is what the Daytona SSH
+ * gateway authenticates: `<sandbox id>#<short-lived access token>`.
+ */
+export type SandboxSshAccess = {
+  user: string
+  endpoint: GatewayEndpoint
+  verification: HostKeyVerification
+}
+
+// The remote side runs `git receive-pack` / `git upload-pack` instead of the dashed
+// programs: Daytona's default image installs git outside the SSH session's PATH except
+// for the `git` binary itself, so `git-receive-pack` is not found there.
+const RECEIVE_PACK = '--receive-pack=git receive-pack'
+const UPLOAD_PACK = '--upload-pack=git upload-pack'
+
+const HOST_KEY_FAILURE = /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/
+
+// A refused host key will not change on retry, so it fails the transfer at once, with
+// the steps to check and re-pin the gateway.
+function hostKeyFailure(stderr: string, access: SandboxSshAccess): Error | undefined {
+  if (!HOST_KEY_FAILURE.test(stderr)) return undefined
+  const host = knownHostsHost(access.endpoint)
+  const { verification } = access
+  const scan = `ssh-keyscan -p ${access.endpoint.port} ${access.endpoint.host} | ssh-keygen -lf -`
+  const detail =
+    verification.mode === 'pinned'
+      ? `The SSH gateway ${host} presented a host key that differs from the one pinned on first use in ${verification.knownHostsFile}. ` +
+        `Either the gateway's key changed or something between this machine and Daytona is intercepting the connection. ` +
+        `Check the key the gateway presents (\`${scan}\`), and if you trust it, remove the old entry with \`ssh-keygen -R ${shellQuote(host)} -f ${shellQuote(verification.knownHostsFile)}\` and sync again.`
+      : verification.mode === 'manual'
+        ? `The SSH gateway ${host} presented a host key that DAYTONA_SSH_KNOWN_HOSTS (${verification.knownHostsFile}) does not list. ` +
+          `Add the gateway's key to that file after checking it (\`${scan}\`).`
+        : `Your SSH client refused the host key of the SSH gateway ${host}.`
+  return new Error(`${detail}\n${stderr.trim()}`)
+}
+
+class HostKeyError extends Error {}
+
+function transferError(rawStderr: string, access: SandboxSshAccess): Error {
+  const stderr = redactCredentials(rawStderr)
+  const refused = hostKeyFailure(stderr, access)
+  return refused ? new HostKeyError(refused.message) : new Error(stderr)
+}
+
 // Runs `fn` with the environment for the git invocations that talk to the sandbox
-// gateway. The short-lived access token is the SSH username. It never becomes part of the
+// gateway. The SSH username carries the short-lived access token. It never becomes part of the
 // remote URL, so it is not written to .git/config, to FETCH_HEAD, or to logs that print
 // the URL. It is not passed as an ssh option either: GIT_SSH_COMMAND runs through sh, so
 // `-o User=...` would sit in the arguments of the sh and ssh processes, which other
@@ -56,21 +101,18 @@ function shellQuote(value: string): string {
 // -F replaces the default config files, so the private file includes them again after
 // the User line (first value wins, so the token stays the user): the user's config
 // first, then the system config, the order ssh reads them in without -F.
-function withTransferEnv<T>(
-  token: string,
-  verification: HostKeyVerification,
-  fn: (env: NodeJS.ProcessEnv) => T,
-): T {
-  // A line break would end the User line and let the rest be read as further directives.
-  if (!token || /[\0\r\n]/.test(token)) {
-    throw new Error('The SSH access token for sandbox transfers is empty or contains a line break')
+function withTransferEnv<T>(access: SandboxSshAccess, fn: (env: NodeJS.ProcessEnv) => T): T {
+  // The user is written as a quoted value: a line break would end the User line and let
+  // the rest be read as further directives, and a quote would end the value.
+  if (!access.user || /[\0\r\n"\s]/.test(access.user)) {
+    throw new Error('The SSH access token for sandbox transfers is empty or contains a line break, quote or space')
   }
   const dir = mkdtempSync(join(tmpdir(), 'daytona-ssh-'))
   try {
     const configFile = join(dir, 'config')
-    const config = [`User=${token}`, 'Include ~/.ssh/config', 'Include /etc/ssh/ssh_config', '']
+    const config = [`User "${access.user}"`, 'Include ~/.ssh/config', 'Include /etc/ssh/ssh_config', '']
     writeFileSync(configFile, config.join('\n'), { mode: 0o600, flag: 'wx' })
-    return fn(transferEnv(configFile, verification))
+    return fn(transferEnv(configFile, access))
   } finally {
     try {
       rmSync(dir, { recursive: true, force: true })
@@ -91,15 +133,18 @@ function withTransferEnv<T>(
 //
 // Host verification follows the resolved HostKeyVerification: a manual or auto-pinned
 // known_hosts file becomes the ONLY verification root (GlobalKnownHostsFile=/dev/null, so a
-// matching entry in /etc/ssh/ssh_known_hosts cannot satisfy verification either);
-// "inherited" leaves the SSH client's normal verification in place.
+// matching entry in /etc/ssh/ssh_known_hosts cannot satisfy verification either). The
+// auto-pinned file accepts a gateway it has no entry for yet and records its key
+// (accept-new); a manual file must already list it. "inherited" leaves the SSH client's
+// normal verification in place.
 //
 // Values cross two parsers. sh splits GIT_SSH_COMMAND into ssh's argv (outer single
 // quotes), then OpenSSH splits the UserKnownHostsFile VALUE on whitespace as a file
 // list (inner double quotes keep a spaced path as one file). OpenSSH's config grammar
 // has no escape for a literal double quote inside a quoted value, so such paths are
 // rejected instead of being silently mis-pinned.
-function transferEnv(configFile: string, verification: HostKeyVerification): NodeJS.ProcessEnv {
+function transferEnv(configFile: string, access: SandboxSshAccess): NodeJS.ProcessEnv {
+  const { verification } = access
   const binary = process.env.DAYTONA_SSH_BINARY?.trim() || 'ssh'
   if (binary !== 'ssh' && !isAbsolute(binary)) {
     throw new Error('DAYTONA_SSH_BINARY must be an absolute path to an OpenSSH client binary')
@@ -121,7 +166,7 @@ function transferEnv(configFile: string, verification: HostKeyVerification): Nod
       '-o',
       'GlobalKnownHostsFile=/dev/null',
       '-o',
-      'StrictHostKeyChecking=yes',
+      verification.mode === 'pinned' ? 'StrictHostKeyChecking=accept-new' : 'StrictHostKeyChecking=yes',
       '-o',
       'KnownHostsCommand=none',
       '-o',
@@ -129,12 +174,12 @@ function transferEnv(configFile: string, verification: HostKeyVerification): Nod
       '-o',
       'VerifyHostKeyDNS=no',
       '-o',
-      shellQuote(`HostKeyAlias=${knownHostsHost(verification.endpoint)}`),
+      shellQuote(`HostKeyAlias=${knownHostsHost(access.endpoint)}`),
     )
   }
   // GIT_SSH_VARIANT=ssh: git otherwise applies the user's ssh.variant to OUR command -
-  // `tortoiseplink` appends -batch and `simple` drops every -o option, so the token would
-  // never reach ssh. The env var outranks the config setting for this invocation only.
+  // `tortoiseplink` appends -batch and `simple` drops every -o option (and -p, the
+  // gateway port), so the transfer would not reach the gateway as configured. The env var outranks the config setting for this invocation only.
   return { ...process.env, GIT_SSH_COMMAND: parts.join(' '), GIT_SSH_VARIANT: 'ssh' }
 }
 
@@ -329,8 +374,7 @@ export class HostGitManager {
    * Pushes local changes to the sandbox remote.
    * @param remoteName Numbered remote (e.g. sandbox-2) matching opencode/N.
    * @param remoteUrl Credential-free SSH URL of the sandbox repository.
-   * @param token Short-lived access token, supplied to the git invocation only, through a private ssh config file.
-   * @param verification How the gateway host key is verified for this transfer.
+   * @param access Provides the gateway user (with a short-lived token), endpoint and host-key verification for one attempt; called inside the repository queue, before each attempt. The user is supplied to the git invocation only, through a private ssh config file.
    * @param branch The branch to push to.
    * @param cwd Worktree path to run git in.
    * @returns true if push succeeded, false if no repo exists. Throws if the push fails.
@@ -338,8 +382,7 @@ export class HostGitManager {
   async pushLocalToSandboxRemote(
     remoteName: string,
     remoteUrl: string,
-    token: string,
-    verification: HostKeyVerification,
+    access: () => Promise<SandboxSshAccess>,
     branch: string,
     cwd: string,
   ): Promise<boolean> {
@@ -360,17 +403,26 @@ export class HostGitManager {
       this.setRemote(remoteName, remoteUrl, cwd)
       let attempts = 0
       while (attempts < 3) {
-        const pushRes = withTransferEnv(token, verification, (env) =>
-          execGit(['push', remoteName, `HEAD:${branch}`], { cwd, env }),
-        )
-        if (pushRes.ok) {
-          logger.info(`✓ Pushed local changes to ${remoteName}`)
-          return
+        let failure: Error
+        try {
+          // Minting the token calls Daytona, so its failures are retried like the push's.
+          const attemptAccess = await access()
+          const pushRes = withTransferEnv(attemptAccess, (env) =>
+            execGit(['push', RECEIVE_PACK, remoteName, `HEAD:${branch}`], { cwd, env }),
+          )
+          if (pushRes.ok) {
+            logger.info(`✓ Pushed local changes to ${remoteName}`)
+            return
+          }
+          failure = transferError(pushRes.stderr, attemptAccess)
+        } catch (err) {
+          failure = err instanceof Error ? err : new Error(String(err))
         }
+        if (failure instanceof HostKeyError) throw failure
         attempts++
         if (attempts >= 3) {
-          logger.error(`Error pushing to ${remoteName} after 3 attempts: ${pushRes.stderr}`)
-          throw new Error(pushRes.stderr)
+          logger.error(`Error pushing to ${remoteName} after 3 attempts: ${failure.message}`)
+          throw failure
         }
         logger.warn(`Push attempt ${attempts} failed, retrying...`)
       }
@@ -422,8 +474,7 @@ export class HostGitManager {
   async pull(
     remoteName: string,
     remoteUrl: string,
-    token: string,
-    verification: HostKeyVerification,
+    access: () => Promise<SandboxSshAccess>,
     branch: string,
     cwd: string,
     localBranch?: string,
@@ -435,13 +486,14 @@ export class HostGitManager {
       // The first pull attempt sometimes fails. I'm not sure what the cause is.
       while (attempts < 3) {
         try {
+          const attemptAccess = await access()
           if (localBranch) {
             // Fetch into FETCH_HEAD only (never into refs/heads) so we don't hit
             // "refusing to fetch into branch checked out" when this branch is checked out.
-            const fetchRes = withTransferEnv(token, verification, (env) =>
-              execGit(['fetch', remoteName, branch], { cwd, env }),
+            const fetchRes = withTransferEnv(attemptAccess, (env) =>
+              execGit(['fetch', UPLOAD_PACK, remoteName, branch], { cwd, env }),
             )
-            if (!fetchRes.ok) throw new Error(fetchRes.stderr)
+            if (!fetchRes.ok) throw transferError(fetchRes.stderr, attemptAccess)
 
             const updateRefRes = execGit(['update-ref', `refs/heads/${localBranch}`, 'FETCH_HEAD'], { cwd })
             if (!updateRefRes.ok) throw new Error(updateRefRes.stderr)
@@ -456,14 +508,15 @@ export class HostGitManager {
 
             logger.info(`✓ Force pulled latest changes from sandbox into ${localBranch}`)
           } else {
-            const pullRes = withTransferEnv(token, verification, (env) =>
-              execGit(['pull', remoteName, branch], { cwd, env }),
+            const pullRes = withTransferEnv(attemptAccess, (env) =>
+              execGit(['pull', UPLOAD_PACK, remoteName, branch], { cwd, env }),
             )
-            if (!pullRes.ok) throw new Error(pullRes.stderr)
+            if (!pullRes.ok) throw transferError(pullRes.stderr, attemptAccess)
             logger.info('✓ Pulled latest changes from sandbox')
           }
           return
         } catch (e) {
+          if (e instanceof HostKeyError) throw e
           lastError = e
           attempts++
           if (attempts >= 3) {

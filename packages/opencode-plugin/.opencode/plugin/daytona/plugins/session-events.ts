@@ -63,7 +63,8 @@ export function eventHandlers(
           const sandbox = await sessionManager.getSandbox(sessionId, projectId, worktree)
           const branchNumber = sessionManager.getBranchNumberForSandbox(projectId, sandbox.id)
           if (!branchNumber) return false
-          const sessionGit = new SessionGitManager(sandbox, sessionManager.repoPath, worktree, branchNumber)
+          const { repoPath } = await sessionManager.workspaceFor(sandbox)
+          const sessionGit = new SessionGitManager(sandbox, repoPath, worktree, branchNumber)
           const synced = await sessionGit.autoCommitAndPull()
           sessionManager.recordGitReturn(
             sessionId,
