@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.0](https://github.com/daytona/integrations/compare/n8n-nodes-daytona-v0.1.3...n8n-nodes-daytona-v1.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **n8n-nodes-daytona:** migrate to the Daytona v2 API ([#191](https://github.com/daytona/integrations/issues/191))
+
+### Features
+
+* **n8n-nodes-daytona:** migrate to the Daytona v2 API ([#191](https://github.com/daytona/integrations/issues/191)) ([f001ee9](https://github.com/daytona/integrations/commit/f001ee9e4ed595fd93615ea2441215dfff0d73bd))
+
 ## [0.1.3](https://github.com/daytona/integrations/compare/n8n-nodes-daytona-v0.1.2...n8n-nodes-daytona-v0.1.3) (2026-06-29)
 
 
