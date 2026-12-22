@@ -1,0 +1,19 @@
+apps/inngest-agentkit-coding-agent/package-lock.json
+  s_d479dc74d77db9::t_961982cc531a7c 375-377,384-386,393-395,400-402,1268-1270
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3cc29980329cb870a893c7d0b4e4bebb990636a3",
+  "prompts": {},
+  "sessions": {
+    "s_d479dc74d77db9": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d632696a1fferkJkEmnnI45VoG",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
