@@ -1,0 +1,30 @@
+packages/opencode-plugin/.opencode/plugin/daytona/git/host-git-manager.ts
+  s_fc715e1cf8c361::t_8630137a46b4a5 10-12
+  s_fc715e1cf8c361::t_7d7db63a4ca850 441-443
+  s_fc715e1cf8c361::t_46bf66ffe7fe31 102,107
+  s_fc715e1cf8c361::t_7e4f25f96a707a 332
+  s_fc715e1cf8c361::t_caea751e99b320 459-461
+  s_fc715e1cf8c361::t_1278396fc2b20c 363-365
+  s_fc715e1cf8c361::t_d2507534c9672b 47-54,56-82
+packages/opencode-plugin/README.md
+  s_fc715e1cf8c361::t_703eb1903348bd 157
+packages/opencode-plugin/test/host-git-transfer.test.cjs
+  s_fc715e1cf8c361::t_be0a1574654432 106,110
+  s_fc715e1cf8c361::t_dfff88000b5461 1-105,107-109,111-163
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a3f6168b82a775407e8ae82f598c6e1b899d0c73",
+  "prompts": {},
+  "sessions": {
+    "s_fc715e1cf8c361": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d63309fffffekJkUObuZBsym7V",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
