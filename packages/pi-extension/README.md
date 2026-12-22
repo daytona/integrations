@@ -31,7 +31,7 @@ pi install npm:@daytona/pi
 > [!NOTE]
 > To update the extension later, run `pi update` — `pi install` won't refresh an existing install.
 
-Requires Node.js 22.15 or newer. The extension uses the Daytona SDK 2.x (`@daytona/sdk` `^2.0.0`) through its `v0` namespace.
+Requires Node.js 22.15 or newer. The extension uses the Daytona v2 API (`@daytona/sdk` `^2.13.0`).
 
 ### Environment Configuration
 
@@ -43,11 +43,7 @@ Set your Daytona API key as an environment variable (e.g. in your shell profile)
 export DAYTONA_API_KEY="your-api-key"
 ```
 
-The extension also reads this optional variable:
-
-- `DAYTONA_TARGET` — e.g. `us`.
-
-Self-hosted / custom API URL: SDK 2.x targets Daytona Cloud only. If you need a custom API URL (self-hosted Daytona), stay on the last release built on Daytona SDK 0.x: `pi install npm:@daytona/pi@0.191.2`.
+Daytona v0 / self-hosted: this release runs on the Daytona v2 API, which targets Daytona Cloud only. To keep using the Daytona v0 API or a self-hosted Daytona, stay on version 1: `pi install npm:@daytona/pi@1`. Sessions started with version 1 don't carry their sandbox over: resuming one creates a new, empty v2 sandbox, and the old v0 sandbox is not deleted automatically (delete it in the Daytona dashboard).
 
 If no key is set and a UI is available, Pi prompts you for one once per session.
 
@@ -72,13 +68,16 @@ Or run outside a git repo to get a blank workspace.
 
 #### Flags
 
-| Flag                | Description                                                         |
-| ------------------- | ------------------------------------------------------------------- |
-| `--daytona`         | Run tools inside a Daytona sandbox                                  |
-| `--repo <url>`      | Git repo to clone into the sandbox (defaults to the repo you're in) |
-| `--branch <name>`   | Branch to clone (defaults to your current branch)                   |
-| `--snapshot <name>` | Choose a Daytona snapshot / base image                              |
-| `--public`          | Create a public sandbox so preview URLs need no token               |
+| Flag                    | Description                                                              |
+| ----------------------- | ------------------------------------------------------------------------ |
+| `--daytona`             | Run tools inside a Daytona sandbox                                       |
+| `--repo <url>`          | Git repo to clone into the sandbox (defaults to the repo you're in)      |
+| `--branch <name>`       | Branch to clone (defaults to your current branch)                        |
+| `--image <ref>`         | Image for a new sandbox: a Daytona image name or id, or a registry image |
+| `--public`              | Make preview URLs public (no Daytona sign-in or token needed)            |
+| `--idle-stop <minutes>` | Minutes without activity before the sandbox stops (default 15)           |
+
+New sandboxes use Daytona's default image (Debian with git, Python 3, curl and ripgrep; no Node.js). For a Node.js project, pass a registry image such as `--image node:22-bookworm`; Daytona imports it on first use. The flag applies when a sandbox is created, not when a session reattaches its existing one.
 
 #### Slash commands
 
@@ -96,10 +95,15 @@ The agent runs on your machine. Pi's tool layer is pluggable, so this extension 
 
 ### Lifecycle
 
-- **One sandbox per session, kept across runs.** A session's sandbox is recorded and **reattached** when you resume the session — your work and environment persist.
-- **Idle pauses** the sandbox after 15 min (`autoStopInterval`, overridable with `--idle-stop <minutes>`). Its filesystem is preserved; resuming transparently restarts it.
-- **Deleted when the session is.** When you delete a session from Pi's resume menu, its sandbox is reaped on the next Pi launch/exit (Pi has no session-deleted hook, so the extension reconciles live sessions against its sandboxes). There is no auto-delete timer — a sandbox lives until its session is gone.
+- **One persistent sandbox per session, kept across runs.** A session records its sandbox's id and **reattaches** it by that id when you resume the session — your work and environment persist.
+- **Idle stops** the sandbox after 15 minutes without activity (overridable with `--idle-stop <minutes>`). Its filesystem is preserved, running processes are not; the next tool call, a resume, or a private preview request starts it again. A command backgrounded with `&` (a dev server, say) stops counting as activity once the command that started it returns, so the sandbox stops after the idle interval even while the server runs; launch with a larger `--idle-stop` to keep a preview up longer.
+- **Deleted when the session is.** When you delete a session from Pi's resume menu, its sandbox is reaped on the next Pi launch/exit (Pi has no session-deleted hook, so the extension reconciles live sessions against its sandboxes). There is no auto-delete timer — a sandbox lives until its session is gone. (Daytona requires a lifetime limit, so the extension sets 24 hours of continuous running, after which the sandbox is stopped, never deleted; the next tool call starts it again.) Reaping only knows the sessions on this machine: if you use the same Daytona project from several machines, one machine's Pi deletes the other's sandboxes, so give each machine its own Daytona project.
 - **In-memory sessions** (`--blank` / no session) can't be resumed, so their sandbox is deleted on exit.
+- **Workspace.** The repo is cloned into `/workspace/<repo>` (a blank workspace is `/workspace`). The sandbox user is `root`.
+
+### Preview URLs
+
+Preview URLs are **private** by default: they open in a browser where you're signed in to Daytona, and other clients send the `X-Daytona-Preview-Token` header that `preview_url` prints. Launch Pi with `--public` to make the ports `preview_url` returns public, so anyone with the URL can open them. A port stays public until `preview_url` is asked for it in a launch without `--public`, which makes it private again; `/sandbox` lists the ports that are public.
 
 ### GitHub branch sync
 
@@ -117,16 +121,16 @@ All network git operations (clone/push) run **inside the sandbox** through Dayto
 
 ### Tools
 
-| Tool                | What it does                                                                       |
-| ------------------- | ---------------------------------------------------------------------------------- |
-| `bash` (+ user `!`) | Run a command in the sandbox; backgrounded processes (`&`) don't hang the agent    |
-| `read`              | Read a file from the sandbox                                                       |
-| `write`             | Write a file to the sandbox                                                        |
-| `edit`              | Edit a file (download → modify → upload; preserves Pi's exact-match semantics)     |
-| `ls`                | List a sandbox directory                                                           |
-| `find`              | Find files by glob inside the sandbox (gitignore-aware, supports path globs)       |
-| `grep`              | Search file contents inside the sandbox                                            |
-| `preview_url(port)` | Get a public preview URL for a port — the agent calls this after starting a server |
+| Tool                | What it does                                                                    |
+| ------------------- | ------------------------------------------------------------------------------- |
+| `bash` (+ user `!`) | Run a command in the sandbox; backgrounded processes (`&`) don't hang the agent |
+| `read`              | Read a file from the sandbox                                                    |
+| `write`             | Write a file to the sandbox                                                     |
+| `edit`              | Edit a file (download → modify → upload; preserves Pi's exact-match semantics)  |
+| `ls`                | List a sandbox directory                                                        |
+| `find`              | Find files by glob inside the sandbox (gitignore-aware, supports path globs)    |
+| `grep`              | Search file contents inside the sandbox                                         |
+| `preview_url(port)` | Get a preview URL for a port — the agent calls this after starting a server     |
 
 ## Development
 
@@ -181,6 +185,7 @@ DAYTONA_API_KEY=dtn_... pi -e ./index.ts --daytona
 ```bash
 npm run typecheck                 # type-check (tsc --noEmit)
 npm run smoke                     # offline: load the extension and check it registers (no API key/network)
+npm test                          # offline unit tests (fakes plus a contract check against the real SDK)
 npm run test:live                 # end-to-end against real Daytona (needs DAYTONA_API_KEY)
 ```
 
@@ -196,6 +201,7 @@ packages/pi-extension/
 ├── src/                # Daytona-backed tool implementations
 │   ├── tools.ts        # Tool registration (sandbox-backed tools + preview_url)
 │   ├── auth.ts         # Daytona API key resolution
+│   ├── lifecycle.ts    # Per-session sandbox: create, reattach, label search, reaping
 │   ├── sandbox.ts      # Sandbox resilience layer (auto-restart, exec)
 │   ├── ops.ts          # Daytona-backed bash/read/write/edit/ls operations
 │   ├── find-tool.ts    # In-sandbox find (ripgrep/find)
