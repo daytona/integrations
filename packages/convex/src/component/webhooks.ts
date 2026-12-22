@@ -4,10 +4,11 @@
  */
 
 /**
- * Webhook-driven sandbox state sync. Daytona delivers `sandbox.state.updated`
- * events to the route in `http.ts`; deliveries are signed (Svix / Standard
- * Webhooks scheme) with the endpoint's `whsec_…` secret, which the app passes
- * down to the component as `DAYTONA_WEBHOOK_SECRET`.
+ * Webhook-driven sandbox state sync. Daytona delivers `v2.sandbox.created` and
+ * `v2.sandbox.status_changed` events to the route in `http.ts`; deliveries are
+ * signed (Svix / Standard Webhooks scheme) with the endpoint's `whsec_…`
+ * secret, which the app passes down to the component as
+ * `DAYTONA_WEBHOOK_SECRET`.
  */
 
 import { v } from "convex/values";
@@ -111,18 +112,59 @@ export async function verifyWebhook(
   return matched ? { ok: true } : { ok: false, reason: "signature mismatch" };
 }
 
+/** Event types the component applies; every other type is acknowledged and ignored. */
+export const SANDBOX_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "v2.sandbox.created",
+  "v2.sandbox.status_changed",
+]);
+
 /**
- * Apply a `sandbox.state.updated` event. Only sandboxes this component
- * tracks are updated (endpoints receive every sandbox in the organization),
- * and events older than the last applied one are discarded, so duplicate and
+ * Parse an RFC 3339 timestamp to epoch milliseconds, keeping the microseconds
+ * Daytona sends (`occurred_at`) as the fraction: `Date.parse` drops them, and
+ * two events of one sandbox can be less than a millisecond apart.
+ */
+export function parseEventTime(value: string): number {
+  const match =
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})$/i.exec(
+      value,
+    );
+  if (!match) return Number.NaN;
+  const seconds = Date.parse(`${match[1]}${match[3]}`);
+  const fraction = match[2] ? Number(`0${match[2]}`) : 0;
+  return seconds + fraction * 1000;
+}
+
+/**
+ * Within one change, Daytona can (rarely) stamp two steps with the same
+ * `occurred_at`. On such a tie the event applies if it continues from the
+ * recorded status (its `from_status`), or else if it moves the sandbox
+ * further: in progress < at rest < terminal.
+ */
+function progress(state: string): number {
+  if (state === "destroyed" || state === "error") return 3;
+  if (state === "started" || state === "stopped" || state === "paused") return 2;
+  return 1;
+}
+
+/**
+ * Apply a sandbox event. Only sandboxes this component tracks are updated
+ * (endpoints receive every sandbox in the organization), and events older
+ * than the last applied observation are discarded, so duplicate and
  * out-of-order deliveries converge on the newest state.
  */
 export const applyStateEvent = internalMutation({
   args: {
     sandboxId: v.string(),
+    /** Decoded state name ("started", "destroyed", …). */
     state: v.string(),
-    /** Daytona's event time in ms. */
+    /** Daytona's wire status ("running", "deleted", …). */
+    status: v.string(),
+    /** Daytona's event time (`occurred_at`) in ms, with microsecond fractions. */
     eventTime: v.number(),
+    /** The sandbox's failure detail, when the event carries one. */
+    error: v.optional(v.string()),
+    /** The status the sandbox left (`from_status`), on status changes. */
+    fromStatus: v.optional(v.string()),
   },
   returns: v.union(
     v.literal("applied"),
@@ -135,16 +177,28 @@ export const applyStateEvent = internalMutation({
       .withIndex("sandboxId", (q) => q.eq("sandboxId", args.sandboxId))
       .unique();
     if (!sandbox) return "ignored-unknown";
-    if (
-      sandbox.remoteUpdatedAt !== undefined &&
-      args.eventTime <= sandbox.remoteUpdatedAt
-    ) {
-      return "ignored-stale";
+    const watermark = sandbox.remoteUpdatedAt;
+    if (watermark !== undefined) {
+      if (args.eventTime < watermark) return "ignored-stale";
+      const continues =
+        args.fromStatus !== undefined &&
+        sandbox.status !== undefined &&
+        args.fromStatus === sandbox.status &&
+        args.status !== sandbox.status;
+      if (
+        args.eventTime === watermark &&
+        !continues &&
+        progress(args.state) <= progress(sandbox.state)
+      ) {
+        return "ignored-stale";
+      }
     }
     await ctx.db.patch(sandbox._id, {
       state: args.state,
+      status: args.status,
       remoteUpdatedAt: args.eventTime,
       updatedAt: Date.now(),
+      ...(args.error ? { lastError: args.error } : {}),
     });
     return "applied";
   },

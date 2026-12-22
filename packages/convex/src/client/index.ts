@@ -11,6 +11,8 @@
  * you pass, falling back to the host deployment's environment variables
  * (`DAYTONA_API_KEY`, `DAYTONA_API_URL`) — components can't read your env vars
  * themselves, so the client forwards them on each call.
+ *
+ * 3.x talks to the Daytona v2 API. For Daytona v0, stay on `@daytona/convex@2`.
  */
 
 import { createFunctionHandle } from "convex/server";
@@ -20,42 +22,81 @@ import type { ComponentApi } from "../component/_generated/component.js";
 export interface DaytonaOptions {
   /** Daytona API key. Defaults to `process.env.DAYTONA_API_KEY`. */
   apiKey?: string;
-  /** API base URL. Defaults to `process.env.DAYTONA_API_URL` or Daytona Cloud. */
+  /**
+   * API base URL. Defaults to `process.env.DAYTONA_API_URL`, else the Daytona
+   * v2 API (`https://api.daytona.com`). The v0 URL 2.x used
+   * (`https://app.daytona.io/api`) counts as unset.
+   */
   apiUrl?: string;
 }
 
 /** A Daytona volume to mount into a sandbox when it is created. */
 export interface VolumeMount {
-  /** Volume ID or name. Create volumes with the Daytona SDK, CLI, or dashboard. */
-  volumeId: string;
+  /** Volume name or `vol_…` ID. Create volumes with the Daytona SDK, CLI, or dashboard. */
+  volume: string;
   /** Absolute path inside the sandbox where the volume is mounted. */
   mountPath: string;
-  /** Mount only this prefix within the volume. Omit to mount the entire volume. */
+  /** Mount only this subdirectory (disk) or key prefix (bucket). Omit to mount the whole volume. */
   subpath?: string;
+  /** Mount without write access (bucket volumes only). */
+  readOnly?: boolean;
 }
 
 export interface CreateSandboxArgs {
   name?: string;
-  /** Snapshot (ID or name) to base the sandbox on. Mutually exclusive with `image`. */
-  snapshot?: string;
-  /** Docker image to build from. Required if you want to set `cpu`/`memory`/`disk`. */
+  /** Registered image name or `img_…` ID. Omit for the platform default image (Debian, Python 3.12). */
   image?: string;
-  target?: string;
+  /** Registry image reference (e.g. `"python:3.12-slim"`), pulled into the project first. */
+  imageRef?: string;
+  /** Region to create the sandbox in, e.g. `"us"` or `"eu"`. */
+  region?: string;
+  /** Default OS user. Defaults to root (home `/root`). */
   user?: string;
   envVars?: Record<string, string>;
   labels?: Record<string, string>;
-  public?: boolean;
+  /** CPU cores (1 core = 2 vCPUs). */
   cpu?: number;
+  /** Memory in GiB. */
   memory?: number;
+  /** Disk in GiB. */
   disk?: number;
+  /**
+   * Keep the disk across stop/start and memory across pause/resume (default
+   * true). Non-persistent sandboxes can't be stopped or paused and are
+   * deleted when their lifetime ends or they go idle.
+   */
+  persistent?: boolean;
+  /**
+   * Seconds until the sandbox is stopped (persistent; restarts on every
+   * start) or deleted. Default 86400 (persistent) or 3600. Capped at your
+   * plan's maximum (86400 on most plans).
+   */
+  lifetimeSeconds?: number;
+  /** Idle minutes before the sandbox is stopped (persistent) or deleted. 0 disables. Default 15. */
   autoStopInterval?: number;
-  autoArchiveInterval?: number;
-  autoDeleteInterval?: number;
   /** Volumes to mount. Daytona attaches volumes only at creation, not afterwards. */
   volumes?: VolumeMount[];
   userKey?: string;
+  /** Wait until the sandbox is started (default true). */
   wait?: boolean;
   waitTimeoutMs?: number;
+  /** How long to wait for an `imageRef` pull (default 10 minutes). */
+  imageTimeoutMs?: number;
+  /**
+   * Makes the create safe to retry: repeating it with the same key returns
+   * the same sandbox. Generated per call when omitted.
+   */
+  idempotencyKey?: string;
+  /** @deprecated Removed in 3.0: use `image` or `imageRef`. Passing it throws. */
+  snapshot?: never;
+  /** @deprecated Removed in 3.0: use `region`. Passing it throws. */
+  target?: never;
+  /** @deprecated Removed in 3.0: use `exposePort`. Passing it throws. */
+  public?: never;
+  /** @deprecated Removed in 3.0 (no archiving on Daytona v2). Passing it throws. */
+  autoArchiveInterval?: never;
+  /** @deprecated Removed in 3.0: use `persistent: false` and `lifetimeSeconds`. Passing it throws. */
+  autoDeleteInterval?: never;
 }
 
 export interface RunCommandArgs {
@@ -70,11 +111,19 @@ export interface RunCommandArgs {
 export interface RunCodeArgs {
   sandboxId: string;
   code: string;
+  /** `"python"`, `"javascript"` or `"typescript"`. */
   language: string;
-  argv?: string[];
+  /** Environment for this run; runs in a fresh interpreter context. */
   envs?: Record<string, string>;
+  /**
+   * Run in a fresh interpreter context instead of the sandbox's shared one,
+   * where variables and imports persist between runs.
+   */
+  isolated?: boolean;
   timeoutSeconds?: number;
   autoStart?: boolean;
+  /** @deprecated Not supported on Daytona v2. Passing it throws. */
+  argv?: never;
 }
 
 // Minimal ctx types so methods accept any host function ctx (query, mutation,
@@ -126,7 +175,11 @@ export class Daytona {
 
   // ---- Lifecycle ----
 
-  /** Create a sandbox and (by default) wait until it's running. */
+  /**
+   * Create a sandbox and (by default) wait until it's running. Sandboxes are
+   * persistent by default: stopped after 15 idle minutes or a 24-hour
+   * lifetime (which restarts on every start), never deleted automatically.
+   */
   async createSandbox(ctx: RunActionCtx, args: CreateSandboxArgs = {}) {
     return await ctx.runAction(this.component.sandboxes.create, {
       config: this.config,
@@ -134,7 +187,7 @@ export class Daytona {
     });
   }
 
-  /** Start a stopped/archived sandbox and wait until it's running. */
+  /** Start a stopped sandbox (or resume a paused one) and wait until it's running. */
   async startSandbox(
     ctx: RunActionCtx,
     args: { sandboxId: string; waitTimeoutMs?: number },
@@ -145,12 +198,23 @@ export class Daytona {
     });
   }
 
-  /** Stop a running sandbox (filesystem is preserved). */
+  /** Stop a persistent sandbox (its disk is kept). */
   async stopSandbox(
     ctx: RunActionCtx,
     args: { sandboxId: string; waitTimeoutMs?: number },
   ) {
     return await ctx.runAction(this.component.sandboxes.stop, {
+      config: this.config,
+      ...args,
+    });
+  }
+
+  /** Pause a persistent sandbox (its memory and processes are kept). Resume with `startSandbox`. */
+  async pauseSandbox(
+    ctx: RunActionCtx,
+    args: { sandboxId: string; waitTimeoutMs?: number },
+  ) {
+    return await ctx.runAction(this.component.sandboxes.pause, {
       config: this.config,
       ...args,
     });
@@ -239,8 +303,10 @@ export class Daytona {
    * execution row (live logs while running, exit code + status when done) —
    * watch it reactively with `getExecution`/`listExecutions`.
    *
-   * A running background command does not reset the sandbox's idle timer;
-   * create sandboxes for long jobs with `autoStopInterval: 0`.
+   * The poller long-polls the command (it notices the exit at once), so
+   * the sandbox counts as active while it runs. If the sandbox stops or
+   * pauses meanwhile, the command can no longer be followed and the
+   * execution fails.
    *
    * The poller runs from the scheduler, so this doesn't use the client's API
    * key: it needs `DAYTONA_API_KEY` passed down to the component in your
@@ -262,9 +328,9 @@ export class Daytona {
       onComplete?: FunctionReference<"mutation", "public" | "internal">;
       /** Passed through to the onComplete handler as `context`. */
       onCompleteContext?: unknown;
-      /** First poll delay and backoff floor in ms (default 1000, min 250). */
+      /** First long-poll window in ms, doubled each poll (default 1000, min 250). */
       minPollMs?: number;
-      /** Backoff ceiling between polls in ms (default 10000, max 120000). */
+      /** Longest long-poll window in ms (default 60000, max 300000). */
       maxPollMs?: number;
     },
   ) {
@@ -279,8 +345,9 @@ export class Daytona {
   }
 
   /**
-   * Cancel a running background execution: stops the command (kills its
-   * session), marks the row "cancelled", and fires its onComplete handler.
+   * Cancel a running background execution: kills the command (and every
+   * process it started), marks the row "cancelled", and fires its onComplete
+   * handler.
    * Throws if the execution already reached a terminal state.
    */
   async cancelExecution(ctx: RunActionCtx, args: { executionId: string }) {
@@ -397,7 +464,12 @@ export class Daytona {
 
   // ---- Preview ----
 
-  /** Get a preview URL for a port. Signed URLs (default) embed a short-lived token. */
+  /**
+   * Get a preview URL for a port. Signed URLs (default) embed a short-lived
+   * token (Daytona's default lifetime is 60 s; set `expiresInSeconds`).
+   * Unsigned URLs are private: send the returned `token` in the
+   * `x-daytona-preview-token` header, or make the port public with `exposePort`.
+   */
   async getPreviewUrl(
     ctx: RunActionCtx,
     args: {
@@ -408,6 +480,17 @@ export class Daytona {
     },
   ) {
     return await ctx.runAction(this.component.sandboxes.previewUrl, {
+      config: this.config,
+      ...args,
+    });
+  }
+
+  /** Expose a port publicly (anyone with the URL) or privately (token required). */
+  async exposePort(
+    ctx: RunActionCtx,
+    args: { sandboxId: string; port: number; public: boolean },
+  ) {
+    return await ctx.runAction(this.component.sandboxes.exposePort, {
       config: this.config,
       ...args,
     });

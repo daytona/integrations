@@ -55,8 +55,8 @@ export const getInternal = internalQuery({
 export const updateExecution = internalMutation({
   args: {
     executionId: v.id("executions"),
-    sessionId: v.optional(v.string()),
-    commandId: v.optional(v.string()),
+    processId: v.optional(v.string()),
+    logCursor: v.optional(v.string()),
     result: v.optional(v.string()),
   },
   returns: v.null(),
@@ -67,6 +67,23 @@ export const updateExecution = internalMutation({
     );
     await ctx.db.patch(executionId, defined);
     return null;
+  },
+});
+
+/**
+ * Mark (or, with `clear`, unmark) a running execution as being cancelled.
+ * Returns false if it isn't running any more.
+ */
+export const requestCancel = internalMutation({
+  args: { executionId: v.id("executions"), clear: v.optional(v.boolean()) },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const execution = await ctx.db.get(args.executionId);
+    if (!execution || execution.status !== "running") return false;
+    await ctx.db.patch(args.executionId, {
+      cancelRequestedAt: args.clear ? undefined : Date.now(),
+    });
+    return true;
   },
 });
 
@@ -109,7 +126,11 @@ export const finishExecution = internalMutation({
     // Terminal states are final: a poll that raced a cancellation (or vice
     // versa) must not overwrite the winner, and must not notify again.
     if (!execution || execution.status !== "running") return false;
-    await ctx.db.patch(executionId, { ...rest, finishedAt: Date.now() });
+    await ctx.db.patch(executionId, {
+      ...rest,
+      finishedAt: Date.now(),
+      cancelRequestedAt: undefined,
+    });
     return true;
   },
 });

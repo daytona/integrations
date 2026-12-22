@@ -4,24 +4,33 @@
  */
 
 /**
- * Minimal fetch-based Daytona REST client.
+ * Minimal fetch-based client for the Daytona v2 REST API.
  *
  * Convex components run in Convex's default JavaScript runtime, which supports
- * `fetch` but not the Node.js APIs the full `@daytona/sdk` depends on (ws,
- * aws-sdk, tar, …) — and bundling that SDK would blow up component bundle size
- * and cold starts. So, like the official Convex components for other external
- * services, this wraps the Daytona REST + toolbox APIs directly. Endpoint and
- * payload shapes mirror `packages/n8n-nodes-daytona`.
+ * `fetch` but not the Node.js APIs the full `@daytona/sdk` depends on — and
+ * bundling that SDK would blow up component bundle size and cold starts. So,
+ * like the official Convex components for other external services, this wraps
+ * the Daytona REST + toolbox APIs directly: the control plane at
+ * `https://api.daytona.com`, and each sandbox's toolbox at
+ * `{toolbox_proxy_url}/{sandboxId}`. Both take the project API key as a Bearer
+ * token.
  */
 
 import {
-  DEFAULT_API_URL,
+  TERMINAL_STATES,
+  decodeStatus,
+  resolveApiUrl,
   type ApiSandbox,
+  type ApiSandboxCreateOperation,
   type CreateSandboxRequest,
   type DaytonaConfig,
+  type ExitResult,
   type FileInfo,
+  type LogFrame,
+  type LogPage,
   type PreviewUrlResponse,
-  type ProcessExecutionResponse,
+  type ProcessRecord,
+  type SandboxPortResponse,
   type SandboxState,
 } from "./types.js";
 
@@ -29,6 +38,8 @@ export class DaytonaApiError extends Error {
   constructor(
     message: string,
     public readonly status?: number,
+    /** Daytona's machine-readable error code (`ErrorBody.code`), when sent. */
+    public readonly code?: string,
   ) {
     super(message);
     this.name = "DaytonaApiError";
@@ -37,100 +48,158 @@ export class DaytonaApiError extends Error {
 
 type Query = Record<string, string | number | boolean | undefined>;
 
-const SANDBOX_READY_POLL = { intervalMs: 1000, timeoutMs: 60_000 };
-/** Terminal failure states — polling for readiness bails out on these. */
-const FAILURE_STATES: ReadonlySet<SandboxState> = new Set([
-  "error",
-  "build_failed",
-]);
+interface RequestOptions {
+  body?: unknown;
+  query?: Query;
+  /**
+   * Retry 5xx answers and dropped connections. Only for requests that are
+   * safe to repeat: reads, deletes, and creates that carry an idempotency key.
+   */
+  retry?: boolean;
+}
+
+/** Retries for safe-to-repeat requests (exported so tests can shorten the backoff). */
+export const retryPolicy = { attempts: 5, baseMs: 500 };
+/** The longest a 429's Retry-After is honored before retrying. */
+const MAX_RETRY_AFTER_MS = 10_000;
+/** The longest a single `?wait=` long-poll may block on the server. */
+const MAX_SERVER_WAIT_MS = 60_000;
+const DEFAULT_WAIT_TIMEOUT_MS = 60_000;
 
 function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Concatenate output frames in order: stdout and stderr, as a terminal shows them. */
+export function outputOf(frames: LogFrame[]): string {
+  return frames
+    .filter((f) => f.channel === "stdout" || f.channel === "stderr")
+    .map((f) => f.data)
+    .join("");
 }
 
 export class DaytonaClient {
   private readonly baseUrl: string;
-  /** toolboxProxyUrl per sandbox, cached for the lifetime of one action call. */
+  /** toolbox_proxy_url per sandbox, cached for the lifetime of one action call. */
   private readonly toolboxBaseCache = new Map<string, string>();
 
   constructor(private readonly config: DaytonaConfig) {
-    // A blank env var must fall back to Daytona Cloud, not produce relative URLs.
-    const apiUrl = config.apiUrl?.trim();
-    this.baseUrl = (apiUrl || DEFAULT_API_URL).replace(/\/+$/, "");
-  }
-
-  private headers(json: boolean): Record<string, string> {
-    return {
-      Authorization: `Bearer ${this.config.apiKey}`,
-      ...(json ? { "Content-Type": "application/json" } : {}),
-    };
+    this.baseUrl = resolveApiUrl(config.apiUrl);
   }
 
   private async request(
     url: string,
     method: string,
-    body?: unknown,
-    query?: Query,
+    options: RequestOptions = {},
   ): Promise<Response> {
     const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(query ?? {})) {
+    for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) params.set(key, String(value));
     }
     // `URLSearchParams.size` is not implemented in Convex's runtime — use toString().
     const encoded = params.toString();
-    const qs = encoded ? `?${encoded}` : "";
+    const target = `${url}${encoded ? `?${encoded}` : ""}`;
+    const { body } = options;
     const isForm = body instanceof FormData;
-    const response = await fetch(`${url}${qs}`, {
-      method,
-      headers: this.headers(body !== undefined && !isForm),
-      body:
-        body === undefined
-          ? undefined
-          : isForm
-            ? body
-            : JSON.stringify(body),
-    });
-    if (!response.ok) {
+    const attempts = options.retry ? retryPolicy.attempts : 1;
+    for (let attempt = 1; ; attempt++) {
+      let response: Response;
+      try {
+        response = await fetch(target, {
+          method,
+          headers: {
+            Authorization: `Bearer ${this.config.apiKey}`,
+            ...(body !== undefined && !isForm
+              ? { "Content-Type": "application/json" }
+              : {}),
+          },
+          body:
+            body === undefined
+              ? undefined
+              : isForm
+                ? body
+                : JSON.stringify(body),
+        });
+      } catch (error) {
+        // A dropped connection: the request may or may not have landed.
+        if (attempt < attempts) {
+          await sleep(retryPolicy.baseMs * 2 ** (attempt - 1));
+          continue;
+        }
+        throw new DaytonaApiError(
+          `Daytona API ${method} ${url} failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (response.ok) return response;
+      if (response.status >= 500 && attempt < attempts) {
+        await response.text().catch(() => undefined);
+        await sleep(retryPolicy.baseMs * 2 ** (attempt - 1));
+        continue;
+      }
       const detail = await response.text().catch(() => "");
+      let code: string | undefined;
+      let message = detail.slice(0, 500);
+      try {
+        const parsed = JSON.parse(detail) as { code?: unknown; message?: unknown };
+        if (typeof parsed.code === "string") code = parsed.code;
+        if (typeof parsed.message === "string") message = parsed.message;
+      } catch {
+        // Not the JSON error envelope — keep the raw text.
+      }
+      // Throttled: wait as told (bounded) and retry. A quota that's used up
+      // (LIMIT_EXCEEDED) won't clear by waiting.
+      if (
+        response.status === 429 &&
+        code !== "LIMIT_EXCEEDED" &&
+        attempt < attempts
+      ) {
+        const retryAfter = Number(response.headers.get("retry-after"));
+        const backoff = retryPolicy.baseMs * 2 ** (attempt - 1);
+        await sleep(
+          Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(retryAfter * 1000, MAX_RETRY_AFTER_MS)
+            : backoff,
+        );
+        continue;
+      }
       throw new DaytonaApiError(
-        `Daytona API ${method} ${url} failed with ${response.status}: ${detail.slice(0, 500)}`,
+        `Daytona API ${method} ${url} failed with ${response.status}${code ? ` ${code}` : ""}: ${message}`,
         response.status,
+        code,
       );
     }
-    return response;
   }
 
   private async api<T>(
     method: string,
     path: string,
-    body?: unknown,
-    query?: Query,
+    options?: RequestOptions,
   ): Promise<T> {
-    const response = await this.request(
-      `${this.baseUrl}${path}`,
-      method,
-      body,
-      query,
-    );
+    const response = await this.request(`${this.baseUrl}${path}`, method, options);
     const text = await response.text();
     return (text ? JSON.parse(text) : undefined) as T;
   }
 
   /**
    * Toolbox endpoints hang off a per-sandbox proxy base:
-   * `{toolboxProxyUrl}/{sandboxId}{path}`. The `toolboxProxyUrl` returned by
-   * `GET /sandbox/{id}` already includes the `/toolbox` segment.
+   * `{toolbox_proxy_url}/{sandboxId}{path}`. The URL stays the same across
+   * stop/start, so it is cached for the action call.
    */
   private async toolboxBase(sandboxId: string): Promise<string> {
     const cached = this.toolboxBaseCache.get(sandboxId);
     if (cached) return cached;
     const sandbox = await this.getSandbox(sandboxId);
-    if (!sandbox.toolboxProxyUrl) {
+    if (!sandbox.toolbox_proxy_url) {
       throw new DaytonaApiError(
-        `Sandbox "${sandboxId}" has no toolboxProxyUrl (state: ${sandbox.state}). It may not be started yet.`,
+        `Sandbox "${sandboxId}" has no toolbox URL (status: ${sandbox.status}). It may not be started yet.`,
       );
     }
-    const base = sandbox.toolboxProxyUrl.replace(/\/+$/, "");
+    return this.rememberToolbox(sandboxId, sandbox.toolbox_proxy_url);
+  }
+
+  private rememberToolbox(sandboxId: string, url: string): string {
+    const base = url.replace(/\/+$/, "");
     this.toolboxBaseCache.set(sandboxId, base);
     return base;
   }
@@ -139,219 +208,372 @@ export class DaytonaClient {
     sandboxId: string,
     method: string,
     path: string,
-    body?: unknown,
-    query?: Query,
+    options?: RequestOptions,
   ): Promise<Response> {
     const base = await this.toolboxBase(sandboxId);
     return await this.request(
       `${base}/${encodeURIComponent(sandboxId)}${path}`,
       method,
-      body,
-      query,
+      options,
     );
+  }
+
+  private async toolboxJson<T>(
+    sandboxId: string,
+    method: string,
+    path: string,
+    options?: RequestOptions,
+  ): Promise<T> {
+    const response = await this.toolbox(sandboxId, method, path, options);
+    const text = await response.text();
+    return (text ? JSON.parse(text) : undefined) as T;
+  }
+
+  /**
+   * Run a long-poll, repeating it after a transient failure (5xx, dropped
+   * connection, throttling) while the caller's deadline allows.
+   */
+  private async untilDeadline<T>(
+    deadline: number,
+    attempt: () => Promise<T>,
+  ): Promise<T> {
+    for (let failures = 0; ; failures++) {
+      try {
+        return await attempt();
+      } catch (error) {
+        const transient =
+          error instanceof DaytonaApiError &&
+          (error.status === undefined ||
+            error.status >= 500 ||
+            (error.status === 429 && error.code !== "LIMIT_EXCEEDED"));
+        if (!transient || Date.now() >= deadline) throw error;
+        await sleep(retryPolicy.baseMs * 2 ** Math.min(failures, 4));
+      }
+    }
+  }
+
+  // ---- Images ----
+
+  /**
+   * Register a registry image reference as an (anonymous) project image and
+   * wait until it is ready. Pulling the same reference again returns the same
+   * image, so this is safe to repeat. Returns the `img_…` ID.
+   */
+  async pullImage(
+    ref: string,
+    options: { region?: string; timeoutMs?: number } = {},
+  ): Promise<string> {
+    const operation = await this.api<{ id: string; status: string }>(
+      "POST",
+      "/images",
+      {
+        body: {
+          source: { type: "registry", ref },
+          ...(options.region ? { region_id: options.region } : {}),
+        },
+        retry: true,
+      },
+    );
+    const deadline = Date.now() + (options.timeoutMs ?? 600_000);
+    for (;;) {
+      const remaining = deadline - Date.now();
+      const image = await this.untilDeadline(deadline, () =>
+        this.api<{ id: string; status: string; error?: string | null }>(
+          "GET",
+          `/images/${encodeURIComponent(operation.id)}`,
+          {
+            query: {
+              wait: "ready",
+              timeout_ms: Math.max(1, Math.min(remaining, MAX_SERVER_WAIT_MS)),
+            },
+          },
+        ),
+      );
+      if (image.status === "ready") return image.id;
+      if (image.status === "failed") {
+        throw new DaytonaApiError(
+          `Pulling image "${ref}" failed${image.error ? `: ${image.error}` : ""}`,
+        );
+      }
+      if (Date.now() >= deadline) {
+        throw new DaytonaApiError(
+          `Timed out waiting for image "${ref}" to be ready (status: ${image.status}).`,
+        );
+      }
+    }
   }
 
   // ---- Sandbox lifecycle ----
 
-  async createSandbox(request: CreateSandboxRequest): Promise<ApiSandbox> {
-    return await this.api<ApiSandbox>("POST", "/sandbox", request);
+  async createSandbox(
+    request: CreateSandboxRequest,
+  ): Promise<ApiSandboxCreateOperation> {
+    // The idempotency key makes a retried create return the same sandbox.
+    const created = await this.api<ApiSandboxCreateOperation>(
+      "POST",
+      "/sandboxes",
+      { body: request, retry: true },
+    );
+    if (created.toolbox_proxy_url) {
+      this.rememberToolbox(created.id, created.toolbox_proxy_url);
+    }
+    return created;
   }
 
-  async getSandbox(sandboxId: string): Promise<ApiSandbox> {
-    return await this.api<ApiSandbox>(
+  /**
+   * Read a sandbox. With `wait`, a server-side long-poll; those aren't
+   * retried here (a retry would restart the whole wait) — `waitForState`
+   * retries within its own deadline.
+   */
+  async getSandbox(
+    sandboxId: string,
+    wait?: { waitExact: string; timeoutMs: number },
+  ): Promise<ApiSandbox> {
+    const sandbox = await this.api<ApiSandbox>(
       "GET",
-      `/sandbox/${encodeURIComponent(sandboxId)}`,
+      `/sandboxes/${encodeURIComponent(sandboxId)}`,
+      {
+        query: wait
+          ? { wait_exact: wait.waitExact, timeout_ms: wait.timeoutMs }
+          : undefined,
+        retry: !wait,
+      },
     );
+    if (sandbox.toolbox_proxy_url) {
+      this.rememberToolbox(sandboxId, sandbox.toolbox_proxy_url);
+    }
+    return sandbox;
   }
 
   async startSandbox(sandboxId: string): Promise<void> {
-    await this.api("POST", `/sandbox/${encodeURIComponent(sandboxId)}/start`);
+    await this.api("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/start`);
+  }
+
+  async resumeSandbox(sandboxId: string): Promise<void> {
+    await this.api("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/resume`);
   }
 
   async stopSandbox(sandboxId: string): Promise<void> {
-    await this.api("POST", `/sandbox/${encodeURIComponent(sandboxId)}/stop`);
+    await this.api("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/stop`);
+  }
+
+  async pauseSandbox(sandboxId: string): Promise<void> {
+    await this.api("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/pause`);
   }
 
   async deleteSandbox(sandboxId: string): Promise<void> {
-    await this.api("DELETE", `/sandbox/${encodeURIComponent(sandboxId)}`);
+    await this.api("DELETE", `/sandboxes/${encodeURIComponent(sandboxId)}`, {
+      retry: true,
+    });
   }
 
-  /** Poll until the sandbox reaches one of `targets`; throws on failure states. */
+  /**
+   * Wait until the sandbox reaches one of `targets`. Waits server-side with
+   * `?wait_exact=` long-polls (each up to 60 s) instead of trusting single
+   * reads, which can lag right after a transition. Throws on failure states,
+   * and on reaching a terminal state that isn't a target.
+   */
   async waitForState(
     sandboxId: string,
     targets: SandboxState[],
-    options?: { timeoutMs?: number; intervalMs?: number },
+    options?: { timeoutMs?: number },
   ): Promise<ApiSandbox> {
-    const targetSet = new Set(targets);
-    const timeoutMs = options?.timeoutMs ?? SANDBOX_READY_POLL.timeoutMs;
-    const intervalMs = options?.intervalMs ?? SANDBOX_READY_POLL.intervalMs;
-    const startedAt = Date.now();
-    let lastState: SandboxState = "unknown";
-    while (Date.now() - startedAt <= timeoutMs) {
-      const sandbox = await this.getSandbox(sandboxId);
-      lastState = sandbox.state;
-      if (targetSet.has(sandbox.state)) return sandbox;
-      if (FAILURE_STATES.has(sandbox.state)) {
+    const targetSet = new Set<SandboxState>(targets);
+    const wireTarget = WIRE_STATUS[targets[0]];
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
+    let last: ApiSandbox | undefined;
+    for (;;) {
+      const remaining = deadline - Date.now();
+      last = await this.untilDeadline(deadline, () =>
+        this.getSandbox(
+          sandboxId,
+          remaining > 0 && wireTarget
+            ? {
+                waitExact: wireTarget,
+                timeoutMs: Math.max(1, Math.min(remaining, MAX_SERVER_WAIT_MS)),
+              }
+            : undefined,
+        ),
+      );
+      const state = decodeStatus(last.status);
+      if (targetSet.has(state)) return last;
+      if (TERMINAL_STATES.has(state)) {
         throw new DaytonaApiError(
-          `Sandbox "${sandboxId}" entered failure state "${sandbox.state}"${sandbox.errorReason ? `: ${sandbox.errorReason}` : ""}`,
+          `Sandbox "${sandboxId}" entered ${state === "error" ? "failure" : "terminal"} state "${state}" (status "${last.status}")${last.error ? `: ${last.error}` : ""}`,
         );
       }
-      await sleep(intervalMs);
+      if (Date.now() >= deadline) break;
     }
     throw new DaytonaApiError(
-      `Timed out after ${timeoutMs}ms waiting for sandbox "${sandboxId}" to reach [${targets.join(", ")}]. Last state: "${lastState}".`,
+      `Timed out after ${timeoutMs}ms waiting for sandbox "${sandboxId}" to reach [${targets.join(", ")}]. Last state: "${decodeStatus(last?.status)}".`,
     );
   }
 
-  /** Start a stopped/paused/archived sandbox and wait until it's running. No-op if started. */
+  /**
+   * Bring a sandbox to `started`: start a stopped one, resume a paused one,
+   * wait out a transition in progress. No-op if it's already running.
+   */
   async ensureStarted(
     sandboxId: string,
     options?: { timeoutMs?: number },
   ): Promise<ApiSandbox> {
     const sandbox = await this.getSandbox(sandboxId);
-    if (sandbox.state === "started") return sandbox;
-    if (
-      sandbox.state === "stopped" ||
-      sandbox.state === "paused" ||
-      sandbox.state === "archived"
-    ) {
-      await this.startSandbox(sandboxId);
+    let state = decodeStatus(sandbox.status);
+    if (state === "started") return sandbox;
+    if (state === "stopping" || state === "pausing") {
+      const settled = await this.waitForState(
+        sandboxId,
+        [state === "stopping" ? "stopped" : "paused"],
+        options,
+      );
+      state = decodeStatus(settled.status);
     }
+    if (state === "stopped") await this.startSandbox(sandboxId);
+    else if (state === "paused") await this.resumeSandbox(sandboxId);
     return await this.waitForState(sandboxId, ["started"], options);
   }
 
   // ---- Process (toolbox) ----
 
-  async execute(
+  /** Create a toolbox process. With `waitMs`, the reply waits for it to finish (up to then). */
+  async createProcess(
     sandboxId: string,
-    args: {
-      command: string;
-      cwd?: string;
-      envs?: Record<string, string>;
-      timeoutSeconds?: number;
-    },
-  ): Promise<ProcessExecutionResponse> {
-    const response = await this.toolbox(sandboxId, "POST", "/process/execute", {
-      command: args.command,
-      cwd: args.cwd,
-      envs: args.envs,
-      timeout: args.timeoutSeconds,
+    body: Record<string, unknown>,
+    waitMs?: number,
+  ): Promise<ProcessRecord> {
+    return await this.toolboxJson<ProcessRecord>(sandboxId, "POST", "/processes", {
+      body,
+      query: waitMs !== undefined ? { waitMs, logs: "text" } : undefined,
     });
-    return (await response.json()) as ProcessExecutionResponse;
   }
 
-  async runCode(
+  /**
+   * Long-poll a process for its exit; `reason: "timed_out"` if it's still
+   * running. Not retried inside the request (a retry would restart the
+   * whole wait); with `retryUntil`, a transient failure repeats the wait
+   * until that deadline.
+   */
+  async waitProcess(
     sandboxId: string,
-    args: {
-      code: string;
-      language: string;
-      argv?: string[];
-      envs?: Record<string, string>;
-      timeoutSeconds?: number;
-    },
-  ): Promise<ProcessExecutionResponse> {
-    const response = await this.toolbox(
-      sandboxId,
-      "POST",
-      "/process/code-run",
-      {
-        code: args.code,
-        language: args.language,
-        argv: args.argv,
-        envs: args.envs,
-        timeout: args.timeoutSeconds,
-      },
-    );
-    return (await response.json()) as ProcessExecutionResponse;
+    processId: string,
+    timeoutMs: number,
+    options: { retryUntil?: number } = {},
+  ): Promise<ExitResult> {
+    const wait = () =>
+      this.toolboxJson<ExitResult>(
+        sandboxId,
+        "GET",
+        `/processes/${encodeURIComponent(processId)}/wait`,
+        { query: { timeoutMs: Math.max(1, Math.floor(timeoutMs)) } },
+      );
+    return options.retryUntil !== undefined
+      ? await this.untilDeadline(options.retryUntil, wait)
+      : await wait();
   }
 
-  // ---- Sessions (background execution) ----
-
-  async createSession(sandboxId: string, sessionId: string): Promise<void> {
-    await this.toolbox(sandboxId, "POST", "/process/session", { sessionId });
-  }
-
-  async sessionExec(
-    sandboxId: string,
-    sessionId: string,
-    args: { command: string; runAsync?: boolean },
-  ): Promise<{ cmdId: string }> {
-    const response = await this.toolbox(
-      sandboxId,
-      "POST",
-      `/process/session/${encodeURIComponent(sessionId)}/exec`,
-      { command: args.command, runAsync: args.runAsync },
-    );
-    return (await response.json()) as { cmdId: string };
-  }
-
-  /** `exitCode` is only present once the command has finished. */
-  async getSessionCommand(
-    sandboxId: string,
-    sessionId: string,
-    commandId: string,
-  ): Promise<{ id: string; command: string; exitCode?: number | null }> {
-    const response = await this.toolbox(
+  async getProcess(sandboxId: string, processId: string): Promise<ProcessRecord> {
+    return await this.toolboxJson<ProcessRecord>(
       sandboxId,
       "GET",
-      `/process/session/${encodeURIComponent(sessionId)}/command/${encodeURIComponent(commandId)}`,
+      `/processes/${encodeURIComponent(processId)}`,
+      { retry: true },
     );
-    return (await response.json()) as {
-      id: string;
-      command: string;
-      exitCode?: number | null;
-    };
   }
 
-  async getSessionCommandLogs(
+  /** One page of a process's logs, after `cursor` (from the start when omitted). */
+  async processLogs(
     sandboxId: string,
-    sessionId: string,
-    commandId: string,
-  ): Promise<string> {
-    const response = await this.toolbox(
+    processId: string,
+    cursor?: string,
+  ): Promise<LogPage> {
+    return await this.toolboxJson<LogPage>(
       sandboxId,
       "GET",
-      `/process/session/${encodeURIComponent(sessionId)}/command/${encodeURIComponent(commandId)}/logs`,
+      `/processes/${encodeURIComponent(processId)}/logs`,
+      { query: { cursor: cursor || undefined }, retry: true },
     );
-    // The toolbox serves logs as text/plain; tolerate a JSON variant too —
-    // but only when the response says so, or a command that PRINTS JSON
-    // would be misparsed as a logs envelope.
-    const raw = await response.text();
-    if (response.headers.get("content-type")?.includes("application/json")) {
-      try {
-        const logs = JSON.parse(raw) as {
-          output?: string;
-          stdout?: string;
-          stderr?: string;
-        };
-        if (logs && typeof logs === "object") {
-          if (logs.output) return logs.output;
-          const stdout = logs.stdout ?? "";
-          const stderr = logs.stderr ?? "";
-          if (stdout && stderr) {
-            return `${stdout}${stdout.endsWith("\n") ? "" : "\n"}${stderr}`;
-          }
-          return stdout || stderr;
-        }
-      } catch {
-        // Malformed JSON header/body combo — fall through to raw.
+  }
+
+  /**
+   * Read log pages after `cursor` until the end of what's available (or
+   * `maxChars` of output). Returns the output and the cursor to resume from.
+   */
+  async drainLogs(
+    sandboxId: string,
+    processId: string,
+    cursor: string | undefined,
+    maxChars: number,
+  ): Promise<{ frames: LogFrame[]; cursor: string | undefined; eof: boolean }> {
+    const frames: LogFrame[] = [];
+    let size = 0;
+    for (;;) {
+      const page = await this.processLogs(sandboxId, processId, cursor);
+      frames.push(...page.frames);
+      size += page.frames.reduce((n, f) => n + f.data.length, 0);
+      const advanced = page.nextCursor && page.nextCursor !== cursor;
+      cursor = page.nextCursor || cursor;
+      if (page.eof || !advanced || page.frames.length === 0 || size >= maxChars) {
+        return { frames, cursor, eof: page.eof };
       }
     }
-    return raw;
   }
 
-  async deleteSession(sandboxId: string, sessionId: string): Promise<void> {
+  /** Kill a process (if running) and delete its record. */
+  async deleteProcess(sandboxId: string, processId: string): Promise<void> {
     await this.toolbox(
       sandboxId,
       "DELETE",
-      `/process/session/${encodeURIComponent(sessionId)}`,
+      `/processes/${encodeURIComponent(processId)}`,
+      { retry: true },
+    );
+  }
+
+  /** Interrupt a process (a code run: KeyboardInterrupt in the kernel). */
+  async signalProcess(
+    sandboxId: string,
+    processId: string,
+    signal: string,
+  ): Promise<void> {
+    await this.toolbox(
+      sandboxId,
+      "POST",
+      `/processes/${encodeURIComponent(processId)}/signals`,
+      { body: { signal } },
+    );
+  }
+
+  /** Create an interpreter context (session) for code runs; returns its ID. */
+  async createCodeSession(
+    sandboxId: string,
+    kernel: string,
+    env?: Record<string, string>,
+  ): Promise<string> {
+    const session = await this.toolboxJson<{ id: string }>(
+      sandboxId,
+      "POST",
+      "/sessions",
+      { body: { kernel, ...(env ? { env } : {}) } },
+    );
+    return session.id;
+  }
+
+  async deleteCodeSession(sandboxId: string, sessionId: string): Promise<void> {
+    await this.toolbox(
+      sandboxId,
+      "DELETE",
+      `/sessions/${encodeURIComponent(sessionId)}`,
+      { retry: true },
     );
   }
 
   // ---- Files (toolbox) ----
 
   async downloadFile(sandboxId: string, path: string): Promise<string> {
-    const response = await this.toolbox(sandboxId, "GET", "/files/download", undefined, { path });
+    const response = await this.toolbox(sandboxId, "GET", "/files/download", {
+      query: { path: absolute(path) },
+      retry: true,
+    });
     return await response.text();
   }
 
@@ -360,7 +582,10 @@ export class DaytonaClient {
     sandboxId: string,
     path: string,
   ): Promise<ArrayBuffer> {
-    const response = await this.toolbox(sandboxId, "GET", "/files/download", undefined, { path });
+    const response = await this.toolbox(sandboxId, "GET", "/files/download", {
+      query: { path: absolute(path) },
+      retry: true,
+    });
     return await response.arrayBuffer();
   }
 
@@ -369,19 +594,25 @@ export class DaytonaClient {
     path: string,
     content: string | ArrayBuffer,
   ): Promise<void> {
+    const target = absolute(path);
     const form = new FormData();
-    const filename = path.split("/").pop() || "upload";
+    const filename = target.split("/").pop() || "upload";
     form.append(
       "file",
       new Blob([content], { type: "application/octet-stream" }),
       filename,
     );
-    await this.toolbox(sandboxId, "POST", "/files/upload-v2", form, { path });
+    await this.toolbox(sandboxId, "POST", "/files/upload", {
+      body: form,
+      query: { path: target },
+    });
   }
 
   async listFiles(sandboxId: string, path: string): Promise<FileInfo[]> {
-    const response = await this.toolbox(sandboxId, "GET", "/files", undefined, { path });
-    const files = (await response.json()) as FileInfo[];
+    const files = await this.toolboxJson<FileInfo[]>(sandboxId, "GET", "/files", {
+      query: { path: absolute(path) },
+      retry: true,
+    });
     return Array.isArray(files) ? files : [];
   }
 
@@ -390,31 +621,67 @@ export class DaytonaClient {
     path: string,
     recursive?: boolean,
   ): Promise<void> {
-    await this.toolbox(sandboxId, "DELETE", "/files", undefined, {
-      path,
-      ...(recursive ? { recursive: true } : {}),
+    await this.toolbox(sandboxId, "DELETE", "/files", {
+      query: { path: absolute(path), ...(recursive ? { recursive: true } : {}) },
     });
   }
 
-  // ---- Preview URLs ----
+  // ---- Ports / preview URLs ----
 
+  /** Private preview URL; requests send `token` in the `x-daytona-preview-token` header. */
   async previewUrl(sandboxId: string, port: number): Promise<PreviewUrlResponse> {
     return await this.api<PreviewUrlResponse>(
-      "GET",
-      `/sandbox/${encodeURIComponent(sandboxId)}/ports/${port}/preview-url`,
+      "POST",
+      `/sandboxes/${encodeURIComponent(sandboxId)}/ports/${port}/preview-url`,
     );
   }
 
+  /** Signed preview URL: the token is part of the URL. Server default lifetime 60 s. */
   async signedPreviewUrl(
     sandboxId: string,
     port: number,
     expiresInSeconds?: number,
   ): Promise<PreviewUrlResponse> {
     return await this.api<PreviewUrlResponse>(
-      "GET",
-      `/sandbox/${encodeURIComponent(sandboxId)}/ports/${port}/signed-preview-url`,
-      undefined,
-      { expiresInSeconds },
+      "POST",
+      `/sandboxes/${encodeURIComponent(sandboxId)}/ports/${port}/signed-preview-urls`,
+      {
+        body:
+          expiresInSeconds !== undefined
+            ? { expires_in_seconds: expiresInSeconds }
+            : {},
+      },
     );
   }
+
+  /** Expose a port, publicly (no credential needed) or privately. */
+  async setPort(
+    sandboxId: string,
+    port: number,
+    isPublic: boolean,
+  ): Promise<SandboxPortResponse> {
+    return await this.api<SandboxPortResponse>(
+      "PUT",
+      `/sandboxes/${encodeURIComponent(sandboxId)}/ports/${port}`,
+      { body: { public: isPublic } },
+    );
+  }
+}
+
+/** State name → the wire status a `?wait_exact=` long-poll waits for. */
+const WIRE_STATUS: Partial<Record<SandboxState, string>> = {
+  started: "running",
+  stopped: "stopped",
+  paused: "paused",
+  destroyed: "deleted",
+};
+
+/** Daytona v2 toolbox file routes refuse relative paths — fail early and clearly. */
+function absolute(path: string): string {
+  if (!path.startsWith("/")) {
+    throw new Error(
+      `Sandbox file paths must be absolute (got "${path}"). The default user is root, with home /root.`,
+    );
+  }
+  return path;
 }

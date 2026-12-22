@@ -17,11 +17,19 @@ import {
   internalMutation,
   mutation,
   query,
+  type ActionCtx,
   type QueryCtx,
 } from "./_generated/server.js";
 import { DaytonaApiError, DaytonaClient } from "./daytona.js";
 import { sandboxFields } from "./schema.js";
-import { clampLimit, configValidator, volumeMountValidator } from "./types.js";
+import {
+  clampLimit,
+  configValidator,
+  decodeStatus,
+  volumeMountValidator,
+  type ApiSandbox,
+  type LifecyclePolicyRequest,
+} from "./types.js";
 
 export const sandboxDoc = v.object({
   ...sandboxFields,
@@ -33,6 +41,13 @@ const sandboxSummary = v.object({
   sandboxId: v.string(),
   state: v.string(),
 });
+
+/** Lifetime of a persistent sandbox: the plan maximum on most organizations. */
+export const DEFAULT_PERSISTENT_LIFETIME_SECONDS = 86_400;
+/** Lifetime of a non-persistent sandbox. */
+export const DEFAULT_EPHEMERAL_LIFETIME_SECONDS = 3_600;
+/** Idle minutes before a sandbox is stopped (persistent) or deleted. */
+export const DEFAULT_AUTO_STOP_MINUTES = 15;
 
 export const get = query({
   args: { sandboxId: v.string() },
@@ -101,9 +116,9 @@ export const listPaginated = query({
 });
 
 /**
- * Delete sandbox rows in terminal states older than a cutoff, in bounded
- * batches — call again until `hasMore` is false. Remote sandboxes are not
- * touched; this only clears component bookkeeping.
+ * Delete sandbox rows in terminal states ("destroyed", "error") older than a
+ * cutoff, in bounded batches — call again until `hasMore` is false. Remote
+ * sandboxes are not touched; this only clears component bookkeeping.
  */
 export const purge = mutation({
   args: { olderThanMs: v.number() },
@@ -114,6 +129,7 @@ export const purge = mutation({
     }
     const cutoff = Date.now() - args.olderThanMs;
     // Filter BEFORE taking the batch so repeated calls always make progress.
+    // "build_failed" is a 2.x (Daytona v0) state still found in old rows.
     const victims = await ctx.db
       .query("sandboxes")
       .filter((q) =>
@@ -135,17 +151,10 @@ export const purge = mutation({
 });
 
 /**
- * Optional sandbox fields copied off a Daytona payload.
- *
- * `v.optional(v.string())` accepts a missing field and rejects JSON `null`.
- * `GET /sandbox/{id}` sends `null` for unset nullable columns — `snapshot` for
- * an image-built sandbox, and `labels` — and `name` / `target` / `public`
- * ride along on that same object. Accept null here so the mutation does not
- * throw, then write a missing field so `get`/`list` stay non-null.
- *
- * `snapshot` does not change after creation, and `name` / `target` / `public`
- * are not nullable columns, so a null leaves the stored value in place.
- * `labels` can be removed; a null clears a map already stored.
+ * Optional sandbox fields copied off a Daytona payload. `v.optional` rejects
+ * JSON `null`, and the API sends `null` for unset nullable fields, so accept
+ * null here and write a missing field instead. A null leaves a stored value
+ * in place, except `labels`, where null means "no labels" and clears the map.
  */
 const nullableString = v.optional(v.union(v.string(), v.null()));
 const nullableBoolean = v.optional(v.union(v.boolean(), v.null()));
@@ -157,10 +166,11 @@ export const upsertSandbox = internalMutation({
   args: {
     sandboxId: v.string(),
     state: v.string(),
+    status: v.optional(v.string()),
     name: nullableString,
-    snapshot: nullableString,
-    target: nullableString,
-    public: nullableBoolean,
+    image: nullableString,
+    region: nullableString,
+    persistent: nullableBoolean,
     labels: nullableLabels,
     userKey: v.optional(v.string()),
     lastError: v.optional(v.string()),
@@ -173,7 +183,7 @@ export const upsertSandbox = internalMutation({
       .withIndex("sandboxId", (q) => q.eq("sandboxId", args.sandboxId))
       .unique();
     // Omit undefined (partial update — the key stays off the patch) and null
-    // (unset API column). Null is not written into the table.
+    // (unset API field). Null is not written into the table.
     const defined = Object.fromEntries(
       Object.entries(args).filter(
         ([, value]) => value !== undefined && value !== null,
@@ -215,8 +225,9 @@ export const setSandboxError = internalMutation({
   args: {
     sandboxId: v.string(),
     error: v.string(),
-    /** Last observed remote state, when known (e.g. "build_failed"). */
+    /** Last observed remote state, when known (e.g. "error"). */
     state: v.optional(v.string()),
+    status: v.optional(v.string()),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -230,6 +241,7 @@ export const setSandboxError = internalMutation({
         ...(args.state !== undefined
           ? { state: args.state, remoteUpdatedAt: Date.now() }
           : {}),
+        ...(args.status !== undefined ? { status: args.status } : {}),
         updatedAt: Date.now(),
       });
     }
@@ -237,28 +249,128 @@ export const setSandboxError = internalMutation({
   },
 });
 
+/** The record fields observed on a `GET /sandboxes/{id}` body. */
+export function observedFields(sandbox: ApiSandbox) {
+  return {
+    state: decodeStatus(sandbox.status),
+    status: sandbox.status,
+    name: sandbox.name,
+    image: sandbox.image ? (sandbox.image.name ?? sandbox.image.id) : undefined,
+    region: sandbox.region_id,
+    persistent: sandbox.persistent,
+    labels: sandbox.labels,
+  };
+}
+
+/** Record the observed state after a lifecycle action. */
+export async function recordObserved(
+  ctx: ActionCtx,
+  sandboxId: string,
+  sandbox: ApiSandbox,
+) {
+  await ctx.runMutation(internal.sandboxes.upsertSandbox, {
+    sandboxId,
+    ...observedFields(sandbox),
+  });
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isNotFound(error: unknown): boolean {
+  return error instanceof DaytonaApiError && error.status === 404;
+}
+
+function newIdempotencyKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return `convex-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** Arguments 2.x accepted that Daytona v2 has no equivalent for. */
+const REMOVED_CREATE_ARGS: Record<string, string> = {
+  snapshot:
+    "`snapshot` is not supported on Daytona v2: pass `image` (a registered image name or `img_…` ID; Daytona v0 snapshots were imported as images) or `imageRef` (a registry reference such as `python:3.12-slim`, pulled first).",
+  target: "`target` is now `region` (e.g. \"us\", \"eu\", \"us-east-iad-2\").",
+  public:
+    "`public` is now set per port: call `exposePort({ sandboxId, port, public: true })` after creating the sandbox.",
+  autoArchiveInterval:
+    "`autoArchiveInterval` is not supported on Daytona v2 (sandboxes are never archived).",
+  autoDeleteInterval:
+    "`autoDeleteInterval` is replaced by `persistent: false` (deleted when its lifetime ends) and `lifetimeSeconds`.",
+};
+
+function positive(name: string, value: number | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`\`${name}\` must be a positive number, got ${value}`);
+  }
+  return value;
+}
+
+/** The lifecycle policy for a create: lifetime and idle expiry. */
+export function lifecyclePolicy(args: {
+  persistent: boolean;
+  lifetimeSeconds?: number;
+  autoStopInterval?: number;
+}): LifecyclePolicyRequest {
+  const lifetime =
+    positive("lifetimeSeconds", args.lifetimeSeconds) ??
+    (args.persistent
+      ? DEFAULT_PERSISTENT_LIFETIME_SECONDS
+      : DEFAULT_EPHEMERAL_LIFETIME_SECONDS);
+  const idleMinutes = args.autoStopInterval ?? DEFAULT_AUTO_STOP_MINUTES;
+  if (!Number.isFinite(idleMinutes) || idleMinutes < 0) {
+    throw new Error(
+      `\`autoStopInterval\` must be 0 (disabled) or a positive number of minutes, got ${idleMinutes}`,
+    );
+  }
+  const action = args.persistent ? "stop" : "delete";
+  return {
+    timeout_seconds: Math.ceil(lifetime),
+    on_timeout: action,
+    ...(idleMinutes > 0
+      ? {
+          idle_expiry_seconds: Math.ceil(idleMinutes * 60),
+          on_idle_timeout: action,
+        }
+      : {}),
+  };
+}
+
 export const create = action({
   args: {
     config: configValidator,
     name: v.optional(v.string()),
-    /** Snapshot (ID or name) to base the sandbox on. Omit for the org default. */
-    snapshot: v.optional(v.string()),
-    /** Docker image to build the sandbox from. Mutually exclusive with `snapshot`. */
+    /** Registered image name or `img_…` ID. Omit for the platform default image. */
     image: v.optional(v.string()),
-    target: v.optional(v.string()),
+    /** Registry image reference (e.g. "python:3.12-slim"), pulled into the project first. */
+    imageRef: v.optional(v.string()),
+    /** Region to create the sandbox in (e.g. "us", "eu"). */
+    region: v.optional(v.string()),
     user: v.optional(v.string()),
     envVars: v.optional(v.record(v.string(), v.string())),
     labels: v.optional(v.record(v.string(), v.string())),
-    public: v.optional(v.boolean()),
-    /** CPU cores — only valid with `image` (snapshots define their own resources). */
+    /** CPU cores (1 core = 2 vCPUs). */
     cpu: v.optional(v.number()),
+    /** Memory in GiB. */
     memory: v.optional(v.number()),
+    /** Disk in GiB. */
     disk: v.optional(v.number()),
-    /** Minutes idle before Daytona pauses the sandbox. */
+    /**
+     * Keep the sandbox's disk across stop/start and its memory across
+     * pause/resume (default true). A non-persistent sandbox can't be stopped
+     * or paused, and is deleted when its lifetime ends or it goes idle.
+     */
+    persistent: v.optional(v.boolean()),
+    /**
+     * Seconds until the sandbox is stopped (persistent) or deleted. Defaults
+     * to 86400 (persistent; restarts on every start) or 3600. Organizations
+     * cap it at their plan maximum (86400 on most plans).
+     */
+    lifetimeSeconds: v.optional(v.number()),
+    /** Idle minutes before the sandbox is stopped (persistent) or deleted. 0 disables. Default 15. */
     autoStopInterval: v.optional(v.number()),
-    autoArchiveInterval: v.optional(v.number()),
-    /** Minutes before auto-delete; -1 disables. */
-    autoDeleteInterval: v.optional(v.number()),
     /** Volumes to mount. Daytona only attaches volumes at creation, never afterwards. */
     volumes: v.optional(v.array(volumeMountValidator)),
     /** Opaque owner/tenant key from the host app (see schema). */
@@ -266,84 +378,108 @@ export const create = action({
     /** Wait until the sandbox is started (default true). */
     wait: v.optional(v.boolean()),
     waitTimeoutMs: v.optional(v.number()),
+    /** How long to wait for an `imageRef` pull (default 10 minutes). */
+    imageTimeoutMs: v.optional(v.number()),
+    /**
+     * Makes the create safe to retry: a create repeated with the same key
+     * returns the same sandbox instead of a new one. Generated per call when
+     * omitted (the component's own retries always reuse it).
+     */
+    idempotencyKey: v.optional(v.string()),
+    // Accepted only to explain that they were removed in 3.0 (Daytona v2).
+    snapshot: v.optional(v.string()),
+    target: v.optional(v.string()),
+    public: v.optional(v.boolean()),
+    autoArchiveInterval: v.optional(v.number()),
+    autoDeleteInterval: v.optional(v.number()),
   },
   returns: sandboxSummary,
   handler: async (ctx, args) => {
-    if (args.snapshot && args.image) {
+    for (const [arg, message] of Object.entries(REMOVED_CREATE_ARGS)) {
+      if (args[arg as keyof typeof args] !== undefined) throw new Error(message);
+    }
+    if (args.image && args.imageRef) {
       throw new Error(
-        "Pass either `snapshot` or `image`, not both — a snapshot already defines its base image.",
+        "Pass either `image` (a registered image) or `imageRef` (a registry reference), not both.",
       );
     }
-    const hasResources =
-      args.cpu !== undefined ||
-      args.memory !== undefined ||
-      args.disk !== undefined;
-    if (hasResources && !args.image) {
-      throw new Error(
-        "`cpu`/`memory`/`disk` are only valid with image-based creation (pass `image`). " +
-          "Snapshot-based sandboxes get their resources from the snapshot.",
-      );
-    }
+    const persistent = args.persistent ?? true;
+    const policy = lifecyclePolicy({
+      persistent,
+      lifetimeSeconds: args.lifetimeSeconds,
+      autoStopInterval: args.autoStopInterval,
+    });
+    const cpu = positive("cpu", args.cpu);
+    const memory = positive("memory", args.memory);
+    const disk = positive("disk", args.disk);
+
     const client = new DaytonaClient(args.config);
+    const image = args.imageRef
+      ? await client.pullImage(args.imageRef, {
+          region: args.region,
+          timeoutMs: args.imageTimeoutMs,
+        })
+      : args.image;
     const created = await client.createSandbox({
       name: args.name,
-      snapshot: args.snapshot,
-      buildInfo: args.image
-        ? { dockerfileContent: `FROM ${args.image}` }
-        : undefined,
-      target: args.target,
+      image,
+      region_id: args.region,
       user: args.user,
       env: args.envVars,
       labels: args.labels,
-      public: args.public,
-      cpu: args.cpu,
-      memory: args.memory,
-      disk: args.disk,
-      autoStopInterval: args.autoStopInterval,
-      autoArchiveInterval: args.autoArchiveInterval,
-      autoDeleteInterval: args.autoDeleteInterval,
-      volumes: args.volumes,
+      cpu,
+      memory_mib: memory !== undefined ? Math.round(memory * 1024) : undefined,
+      disk_mib: disk !== undefined ? Math.round(disk * 1024) : undefined,
+      persistent,
+      lifecycle_policy: policy,
+      volumes: args.volumes?.map((mount) => ({
+        volume: mount.volume,
+        mount_path: mount.mountPath,
+        ...(mount.subpath !== undefined ? { subpath: mount.subpath } : {}),
+        ...(mount.readOnly !== undefined ? { read_only: mount.readOnly } : {}),
+      })),
+      idempotency_key: args.idempotencyKey ?? newIdempotencyKey(),
+      wait_seconds: 0,
     });
     await ctx.runMutation(internal.sandboxes.upsertSandbox, {
       sandboxId: created.id,
-      state: created.state,
+      state: decodeStatus(created.status),
+      status: created.status,
       name: created.name,
-      snapshot: created.snapshot,
-      target: created.target,
-      public: created.public,
-      labels: created.labels,
+      image: created.image ? (created.image.name ?? created.image.id) : image,
+      persistent,
+      region: args.region,
+      labels: args.labels,
       userKey: args.userKey,
     });
-    let state = created.state as string;
+    let state: string = decodeStatus(created.status);
     if (args.wait !== false) {
       try {
         const started = await client.waitForState(created.id, ["started"], {
           timeoutMs: args.waitTimeoutMs,
         });
-        state = started.state;
+        state = decodeStatus(started.status);
+        await recordObserved(ctx, created.id, started);
       } catch (error) {
-        // Best-effort: capture the observed failure state (e.g. "build_failed")
-        // so the reactive record doesn't stay "creating" forever.
+        // Best-effort: capture the observed failure state so the reactive
+        // record doesn't stay "creating" forever.
         const observed = await client
           .getSandbox(created.id)
-          .then((s) => s.state as string)
           .catch(() => undefined);
         await ctx.runMutation(internal.sandboxes.setSandboxError, {
           sandboxId: created.id,
-          error: error instanceof Error ? error.message : String(error),
-          state: observed,
+          error: errorMessage(error),
+          state: observed ? decodeStatus(observed.status) : undefined,
+          status: observed?.status,
         });
         throw error;
       }
-      await ctx.runMutation(internal.sandboxes.upsertSandbox, {
-        sandboxId: created.id,
-        state,
-      });
     }
     return { sandboxId: created.id, state };
   },
 });
 
+/** Start a stopped sandbox, or resume a paused one, and wait until it's running. */
 export const start = action({
   args: {
     config: configValidator,
@@ -357,21 +493,63 @@ export const start = action({
       const sandbox = await client.ensureStarted(args.sandboxId, {
         timeoutMs: args.waitTimeoutMs,
       });
-      await ctx.runMutation(internal.sandboxes.upsertSandbox, {
-        sandboxId: args.sandboxId,
-        state: sandbox.state,
-      });
-      return { sandboxId: args.sandboxId, state: sandbox.state };
+      await recordObserved(ctx, args.sandboxId, sandbox);
+      return { sandboxId: args.sandboxId, state: decodeStatus(sandbox.status) };
     } catch (error) {
       await ctx.runMutation(internal.sandboxes.setSandboxError, {
         sandboxId: args.sandboxId,
-        error: error instanceof Error ? error.message : String(error),
+        error: errorMessage(error),
       });
       throw error;
     }
   },
 });
 
+/**
+ * Run a stop or pause and wait for its resting state. A sandbox that's
+ * already gone (404, or deleted meanwhile) is recorded as destroyed.
+ */
+async function transition(
+  ctx: ActionCtx,
+  args: { config: { apiKey: string; apiUrl?: string }; sandboxId: string; waitTimeoutMs?: number },
+  kind: "stop" | "pause",
+) {
+  const client = new DaytonaClient(args.config);
+  try {
+    if (kind === "stop") await client.stopSandbox(args.sandboxId);
+    else await client.pauseSandbox(args.sandboxId);
+    const sandbox = await client.waitForState(
+      args.sandboxId,
+      [kind === "stop" ? "stopped" : "paused", "destroyed"],
+      { timeoutMs: args.waitTimeoutMs },
+    );
+    await recordObserved(ctx, args.sandboxId, sandbox);
+    return { sandboxId: args.sandboxId, state: decodeStatus(sandbox.status) };
+  } catch (error) {
+    if (isNotFound(error)) {
+      await ctx.runMutation(internal.sandboxes.upsertSandbox, {
+        sandboxId: args.sandboxId,
+        state: "destroyed",
+      });
+      return { sandboxId: args.sandboxId, state: "destroyed" };
+    }
+    const message =
+      error instanceof DaytonaApiError &&
+      error.status === 409 &&
+      /not persistent/i.test(error.message)
+        ? `${errorMessage(error)} (only persistent sandboxes can be stopped or paused — delete a non-persistent sandbox instead)`
+        : errorMessage(error);
+    await ctx.runMutation(internal.sandboxes.setSandboxError, {
+      sandboxId: args.sandboxId,
+      error: message,
+    });
+    throw error instanceof DaytonaApiError
+      ? new DaytonaApiError(message, error.status, error.code)
+      : error;
+  }
+}
+
+/** Stop a persistent sandbox (its disk is kept) and wait until it's stopped. */
 export const stop = action({
   args: {
     config: configValidator,
@@ -379,37 +557,18 @@ export const stop = action({
     waitTimeoutMs: v.optional(v.number()),
   },
   returns: sandboxSummary,
-  handler: async (ctx, args) => {
-    const client = new DaytonaClient(args.config);
-    try {
-      await client.stopSandbox(args.sandboxId);
-      // `destroyed` is a valid terminal outcome: autoDeleteInterval 0 deletes
-      // a sandbox as soon as it stops.
-      const sandbox = await client.waitForState(
-        args.sandboxId,
-        ["stopped", "destroyed"],
-        { timeoutMs: args.waitTimeoutMs },
-      );
-      await ctx.runMutation(internal.sandboxes.upsertSandbox, {
-        sandboxId: args.sandboxId,
-        state: sandbox.state,
-      });
-      return { sandboxId: args.sandboxId, state: sandbox.state };
-    } catch (error) {
-      if (error instanceof DaytonaApiError && error.status === 404) {
-        await ctx.runMutation(internal.sandboxes.upsertSandbox, {
-          sandboxId: args.sandboxId,
-          state: "destroyed",
-        });
-        return { sandboxId: args.sandboxId, state: "destroyed" };
-      }
-      await ctx.runMutation(internal.sandboxes.setSandboxError, {
-        sandboxId: args.sandboxId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      throw error;
-    }
+  handler: async (ctx, args) => await transition(ctx, args, "stop"),
+});
+
+/** Pause a persistent sandbox (memory and processes are kept) and wait until it's paused. */
+export const pause = action({
+  args: {
+    config: configValidator,
+    sandboxId: v.string(),
+    waitTimeoutMs: v.optional(v.number()),
   },
+  returns: sandboxSummary,
+  handler: async (ctx, args) => await transition(ctx, args, "pause"),
 });
 
 export const remove = action({
@@ -420,10 +579,8 @@ export const remove = action({
     try {
       await client.deleteSandbox(args.sandboxId);
     } catch (error) {
-      // Already gone (e.g. auto-deleted) is a success for delete.
-      if (!(error instanceof DaytonaApiError && error.status === 404)) {
-        throw error;
-      }
+      // Already gone (e.g. deleted when its lifetime ended) is a success for delete.
+      if (!isNotFound(error)) throw error;
     }
     // Keep the row (with its execution history) as an audit record.
     await ctx.runMutation(internal.sandboxes.upsertSandbox, {
@@ -442,18 +599,12 @@ export const refresh = action({
     const client = new DaytonaClient(args.config);
     try {
       const sandbox = await client.getSandbox(args.sandboxId);
-      await ctx.runMutation(internal.sandboxes.upsertSandbox, {
-        sandboxId: args.sandboxId,
-        state: sandbox.state,
-        name: sandbox.name,
-        snapshot: sandbox.snapshot,
-        target: sandbox.target,
-        public: sandbox.public,
-        labels: sandbox.labels,
-      });
-      return { sandboxId: args.sandboxId, state: sandbox.state };
+      await recordObserved(ctx, args.sandboxId, sandbox);
+      const state = decodeStatus(sandbox.status);
+      // A deleted sandbox stays readable for a while before it 404s.
+      return state === "destroyed" ? null : { sandboxId: args.sandboxId, state };
     } catch (error) {
-      if (error instanceof DaytonaApiError && error.status === 404) {
+      if (isNotFound(error)) {
         await ctx.runMutation(internal.sandboxes.upsertSandbox, {
           sandboxId: args.sandboxId,
           state: "destroyed",
@@ -465,34 +616,65 @@ export const refresh = action({
   },
 });
 
+function validPort(port: number): number {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`port must be an integer from 1 to 65535, got ${port}`);
+  }
+  return port;
+}
+
 export const previewUrl = action({
   args: {
     config: configValidator,
     sandboxId: v.string(),
     port: v.number(),
-    /** Signed URLs embed a short-lived token in the URL itself (default true). */
+    /**
+     * Signed URLs (default) embed a short-lived token in the URL itself.
+     * Unsigned URLs are private: send `token` in the `x-daytona-preview-token`
+     * header (or make the port public with `exposePort`).
+     */
     signed: v.optional(v.boolean()),
+    /** Signed URL lifetime, 1..604800 seconds. Daytona's default is 60. */
     expiresInSeconds: v.optional(v.number()),
   },
   returns: v.object({
     url: v.string(),
     token: v.optional(v.string()),
     port: v.number(),
+    expiresAt: v.optional(v.string()),
   }),
   handler: async (_ctx, args) => {
+    const port = validPort(args.port);
     const client = new DaytonaClient(args.config);
     const response =
       args.signed === false
-        ? await client.previewUrl(args.sandboxId, args.port)
+        ? await client.previewUrl(args.sandboxId, port)
         : await client.signedPreviewUrl(
             args.sandboxId,
-            args.port,
+            port,
             args.expiresInSeconds,
           );
     return {
       url: response.url,
       token: response.token,
-      port: response.port ?? args.port,
+      port,
+      ...(response.expires_at ? { expiresAt: response.expires_at } : {}),
     };
+  },
+});
+
+/** Expose a port publicly (anyone with the URL) or privately (token required). */
+export const exposePort = action({
+  args: {
+    config: configValidator,
+    sandboxId: v.string(),
+    port: v.number(),
+    public: v.boolean(),
+  },
+  returns: v.object({ port: v.number(), public: v.boolean(), url: v.string() }),
+  handler: async (_ctx, args) => {
+    const client = new DaytonaClient(args.config);
+    const port = await client.setPort(args.sandboxId, validPort(args.port), args.public);
+    return { port: port.port, public: port.public, url: port.url };
   },
 });

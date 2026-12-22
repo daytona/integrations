@@ -31,6 +31,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null | {
           _creationTime: number;
           _id: string;
+          cancelRequestedAt?: number;
           commandId?: string;
           cwd?: string;
           error?: string;
@@ -38,8 +39,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           finishedAt?: number;
           input: string;
           kind: "command" | "code";
+          logCursor?: string;
           onComplete?: string;
           onCompleteContext?: any;
+          processId?: string;
           result?: string;
           sandboxId: string;
           sessionId?: string;
@@ -55,6 +58,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Array<{
           _creationTime: number;
           _id: string;
+          cancelRequestedAt?: number;
           commandId?: string;
           cwd?: string;
           error?: string;
@@ -62,8 +66,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           finishedAt?: number;
           input: string;
           kind: "command" | "code";
+          logCursor?: string;
           onComplete?: string;
           onCompleteContext?: any;
+          processId?: string;
           result?: string;
           sandboxId: string;
           sessionId?: string;
@@ -176,7 +182,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           sandboxId: string;
           timeoutSeconds?: number;
         },
-        { executionId: string; exitCode: number; result: string },
+        {
+          executionId: string;
+          exitCode: number;
+          result: string;
+          stderr: string;
+          stdout: string;
+        },
         Name
       >;
       runBackground: FunctionReference<
@@ -206,11 +218,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           code: string;
           config: { apiKey: string; apiUrl?: string };
           envs?: Record<string, string>;
+          isolated?: boolean;
           language: string;
           sandboxId: string;
           timeoutSeconds?: number;
         },
-        { executionId: string; exitCode: number; result: string },
+        {
+          error?: { name: string; traceback: string; value: string };
+          executionId: string;
+          exitCode: number;
+          outputs: Array<Record<string, any>>;
+          result: string;
+          stderr: string;
+          stdout: string;
+        },
         Name
       >;
     };
@@ -226,24 +247,43 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           cpu?: number;
           disk?: number;
           envVars?: Record<string, string>;
+          idempotencyKey?: string;
           image?: string;
+          imageRef?: string;
+          imageTimeoutMs?: number;
           labels?: Record<string, string>;
+          lifetimeSeconds?: number;
           memory?: number;
           name?: string;
+          persistent?: boolean;
           public?: boolean;
+          region?: string;
           snapshot?: string;
           target?: string;
           user?: string;
           userKey?: string;
           volumes?: Array<{
             mountPath: string;
+            readOnly?: boolean;
             subpath?: string;
-            volumeId: string;
+            volume: string;
           }>;
           wait?: boolean;
           waitTimeoutMs?: number;
         },
         { sandboxId: string; state: string },
+        Name
+      >;
+      exposePort: FunctionReference<
+        "action",
+        "internal",
+        {
+          config: { apiKey: string; apiUrl?: string };
+          port: number;
+          public: boolean;
+          sandboxId: string;
+        },
+        { port: number; public: boolean; url: string },
         Name
       >;
       get: FunctionReference<
@@ -254,14 +294,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           _creationTime: number;
           _id: string;
           createdAt: number;
+          image?: string;
           labels?: Record<string, string>;
           lastError?: string;
           name?: string;
+          persistent?: boolean;
           public?: boolean;
+          region?: string;
           remoteUpdatedAt?: number;
           sandboxId: string;
           snapshot?: string;
           state: string;
+          status?: string;
           target?: string;
           updatedAt: number;
           userKey?: string;
@@ -276,14 +320,18 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           _creationTime: number;
           _id: string;
           createdAt: number;
+          image?: string;
           labels?: Record<string, string>;
           lastError?: string;
           name?: string;
+          persistent?: boolean;
           public?: boolean;
+          region?: string;
           remoteUpdatedAt?: number;
           sandboxId: string;
           snapshot?: string;
           state: string;
+          status?: string;
           target?: string;
           updatedAt: number;
           userKey?: string;
@@ -308,6 +356,17 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         any,
         Name
       >;
+      pause: FunctionReference<
+        "action",
+        "internal",
+        {
+          config: { apiKey: string; apiUrl?: string };
+          sandboxId: string;
+          waitTimeoutMs?: number;
+        },
+        { sandboxId: string; state: string },
+        Name
+      >;
       previewUrl: FunctionReference<
         "action",
         "internal",
@@ -318,7 +377,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           sandboxId: string;
           signed?: boolean;
         },
-        { port: number; token?: string; url: string },
+        { expiresAt?: string; port: number; token?: string; url: string },
         Name
       >;
       purge: FunctionReference<
