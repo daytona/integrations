@@ -1,0 +1,19 @@
+packages/n8n-nodes-daytona/tests/v2/operations.test.ts
+  s_f10342aae57bbe::t_2b9899f09f47c4 245
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0a1ec0fd792a49e8e5fb0593bd80f72600a89ec4",
+  "prompts": {},
+  "sessions": {
+    "s_f10342aae57bbe": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d5d282a2dffe3IFD8yS0WZDqbA",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
