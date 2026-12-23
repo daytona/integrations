@@ -242,7 +242,7 @@ describe('Sandbox lifecycle', () => {
 		async (verb, op, accepted, target) => {
 			const { json, calls } = await exec(
 				op,
-				{ sandboxId: SBX, waitUntilDone: true, waitTimeoutSeconds: 60 },
+				{ sandboxId: SBX, waitUntilDone: true, waitTimeoutSeconds: 120 },
 				[
 					{
 						method: 'POST',
