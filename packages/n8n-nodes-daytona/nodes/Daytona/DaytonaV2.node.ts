@@ -144,7 +144,7 @@ export class DaytonaV2 implements INodeType {
 				displayOptions: { show: { resource: ['code'] } },
 				options: [
 					{
-						name: 'Run Code',
+						name: 'Run',
 						value: 'runCode',
 						action: 'Run code in a sandbox',
 						description:

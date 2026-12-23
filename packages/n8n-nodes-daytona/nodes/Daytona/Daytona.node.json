@@ -1,6 +1,6 @@
 {
 	"node": "@daytona/n8n-nodes-daytona.daytona",
-	"nodeVersion": "1.0",
+	"nodeVersion": "2.0",
 	"codexVersion": "1.0",
 	"categories": ["Development", "Utility"],
 	"resources": {
