@@ -1,4 +1,4 @@
-/* eslint-disable @n8n/community-nodes/no-restricted-imports, @n8n/community-nodes/require-node-api-error, no-console */
+/* eslint-disable @n8n/community-nodes/require-node-api-error, no-console */
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { sleep } from 'n8n-workflow';
 

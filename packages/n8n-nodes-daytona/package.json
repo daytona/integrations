@@ -31,6 +31,7 @@
     "dev": "n8n-node dev",
     "lint": "n8n-node lint",
     "lint:fix": "n8n-node lint --fix",
+    "lint:strict": "eslint . --max-warnings 0 --rule \"@n8n/community-nodes/node-registration-complete: off\"",
     "prepublishOnly": "n8n-node prerelease",
     "test": "vitest run",
     "test:watch": "vitest"
@@ -53,7 +54,7 @@
     ]
   },
   "devDependencies": {
-    "@n8n/node-cli": "*",
+    "@n8n/node-cli": "^1.7.4",
     "dotenv": "^17.4.2",
     "eslint": "9.32.0",
     "prettier": "3.6.2",

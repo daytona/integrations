@@ -163,6 +163,13 @@ jobs:
         if: steps.guard.outputs.ready == 'true'
         working-directory: packages/n8n-nodes-daytona
         run: npm run lint
+      # n8n's community package review reports lint warnings that `n8n-node lint`
+      # lets through; fail on them here. node-registration-complete is off because
+      # it flags DaytonaV1/DaytonaV2, the versions of the one registered node.
+      - name: Lint (no warnings)
+        if: steps.guard.outputs.ready == 'true'
+        working-directory: packages/n8n-nodes-daytona
+        run: npm run lint:strict
       - name: Build
         if: steps.guard.outputs.ready == 'true'
         working-directory: packages/n8n-nodes-daytona
