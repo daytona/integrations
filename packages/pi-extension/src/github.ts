@@ -6,11 +6,13 @@
 /**
  * GitHub control-plane helpers.
  *
- * These all run on the HOST via the `gh` CLI: minting a token and making GitHub
- * REST API calls (create branch ref, merge, delete, lookups). We never run
- * git-over-the-network on the host — the actual clone/commit/push happen INSIDE
- * the sandbox via the Daytona git API (see sync.ts). The only thing that crosses
- * over is a short-lived token, passed to the sandbox as the push credential.
+ * These all run on the HOST via the `gh` CLI: reading the user's token and making
+ * GitHub REST API calls (create branch ref, merge, delete, lookups). The clone
+ * runs INSIDE the sandbox via the Daytona git API, with the token as its
+ * credential: it runs once, in a freshly created sandbox, before any agent or
+ * repository code. Pushes run on the host (see sync.ts), so the token is never
+ * handed to a sandbox the agent has been running in. The token is the user's `gh`
+ * login (not short-lived or repo-scoped), so it must not reach the sandbox again.
  */
 
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
@@ -76,6 +78,11 @@ export function parseRepoSlug(url: string): RepoSlug | undefined {
   const [owner, repoRaw] = segments
   const repo = repoRaw.replace(/\.git$/i, '')
   return owner && repo ? { owner, repo } : undefined
+}
+
+/** The repo's HTTPS clone URL: what the sandbox clones and the host pushes to. */
+export function repoUrl(slug: RepoSlug): string {
+  return `https://github.com/${slug.owner}/${slug.repo}.git`
 }
 
 /** Build a GitHub compare URL (base...branch — shows the diff and a "Create pull request" button). */

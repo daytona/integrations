@@ -39,7 +39,8 @@
     "test:recovery": "node scripts/recovery.mjs",
     "test:cwd": "node scripts/cwd.mjs",
     "test:session": "node scripts/session.mjs",
-    "test:live": "npm run test:bash-bg && npm run test:recovery && npm run test:cwd && npm run test:session"
+    "test:push": "node scripts/push.mjs",
+    "test:live": "npm run test:bash-bg && npm run test:recovery && npm run test:cwd && npm run test:session && npm run test:push"
   },
   "dependencies": {
     "@daytona/sdk": "^2.13.0"

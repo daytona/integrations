@@ -110,11 +110,11 @@ Preview URLs are **private** by default: they open in a browser where you're sig
 If you're in a **github.com** repo and logged in via the GitHub CLI (`gh auth login`), each session gets its own branch and the agent's commits are pushed there automatically. The repo comes from `--repo`, or — when you omit it — is **detected from the git project you launched Pi in** (its `origin` and current branch).
 
 - On start, the extension creates `pi/<short-session-id>` on GitHub (off your current branch, or `--branch`) and clones it into the sandbox over HTTPS.
-- The agent **commits its own work** — it's prompted to commit after making changes, and not to push. After each turn the extension pushes those commits to the branch via the Daytona git API. A branch with nothing new is skipped.
+- The agent **commits its own work** — it's prompted to commit after making changes, and not to push. After each turn the extension pushes those commits to the branch from your machine (see below). A branch with nothing new is skipped.
 - `/merge` merges the branch into its base, and `/pr` opens a pull request.
 - **Forks** start a fresh sandbox and branch off the parent session's branch.
 
-All network git operations (clone/push) run **inside the sandbox** through Daytona; the host only uses `gh` to mint a token and call the GitHub API. A temporary git identity is configured in the sandbox so commits work out of the box.
+The clone runs **inside the sandbox** through Daytona, once, right after the sandbox is created. Pushes run **on your machine**: the sandbox packs its new commits into a git bundle, and the extension pushes them with `git` and your `gh` login to the session's branch. Your GitHub token is sent to the sandbox only for that initial clone, before any agent or repository code runs; it is never sent for a push, and the sandbox can't change where a push goes. The push only fast-forwards the session branch: a branch whose pushed history was rewritten, or that was deleted on GitHub, is not pushed. Pushing needs `git` on your machine. A temporary git identity is configured in the sandbox so commits work out of the box.
 
 > [!NOTE]
 > When you're not in a github.com repo (or `gh` isn't authenticated), push is disabled. The sandbox still gets a local git repo so the agent can commit, but nothing is pushed.
@@ -207,7 +207,7 @@ packages/pi-extension/
 │   ├── find-tool.ts    # In-sandbox find (ripgrep/find)
 │   ├── grep-tool.ts    # In-sandbox grep (ripgrep/grep)
 │   ├── github.ts       # Host gh control-plane (token + GitHub API)
-│   ├── sync.ts         # Sandbox-side git push (Daytona git API)
+│   ├── sync.ts         # Host-side git push of the sandbox's commits
 │   └── util.ts         # Small shared helpers
 ├── scripts/            # Offline smoke + live integration tests
 ├── package.json        # Package metadata (includes the "pi" extensions field)
