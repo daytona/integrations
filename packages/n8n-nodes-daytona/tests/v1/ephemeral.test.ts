@@ -1,4 +1,3 @@
-/* eslint-disable @n8n/community-nodes/no-restricted-imports */
 import { describe, expect, it } from 'vitest';
 
 import * as codeRunCode from '../../nodes/Daytona/v1/actions/code/runCode.operation';

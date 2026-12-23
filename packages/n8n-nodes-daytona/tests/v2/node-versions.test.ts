@@ -1,6 +1,5 @@
-/* eslint-disable @n8n/community-nodes/no-restricted-imports */
-import type { INode, INodeTypeDescription } from 'n8n-workflow';
-import { NodeHelpers } from 'n8n-workflow';
+import type { INode, INodeTypeDescription, IWorkflowDataProxyData } from 'n8n-workflow';
+import { Expression, NodeHelpers } from 'n8n-workflow';
 import { describe, expect, it } from 'vitest';
 
 import { DaytonaApi } from '../../credentials/DaytonaApi.credentials';
@@ -147,11 +146,10 @@ describe('Daytona API credential', () => {
 	const credential = new DaytonaApi();
 
 	function evaluateBaseUrl(baseUrl: unknown): string {
-		const expression = String(credential.test.request.baseURL).replace(
-			/^=\{\{([\s\S]*)\}\}$/,
-			'$1',
-		);
-		return new Function('$credentials', `return (${expression});`)({ baseUrl }) as string;
+		return new Expression('UTC').resolveSimpleParameterValue(
+			String(credential.test.request.baseURL),
+			{ $credentials: { baseUrl } } as unknown as IWorkflowDataProxyData,
+		) as string;
 	}
 
 	it('keeps the credential type and defaults to the v2 API', () => {
