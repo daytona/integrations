@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/daytona/integrations/compare/n8n-nodes-daytona-v1.0.0...n8n-nodes-daytona-v1.0.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **n8n-nodes-daytona:** address n8n community node review lint warnings ([#199](https://github.com/daytona/integrations/issues/199)) ([4079a5b](https://github.com/daytona/integrations/commit/4079a5b3f9e86d2c48b0030b623c73ff5af7dff5))
+
 ## [1.0.0](https://github.com/daytona/integrations/compare/n8n-nodes-daytona-v0.1.3...n8n-nodes-daytona-v1.0.0) (2026-12-22)
 
 
