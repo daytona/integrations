@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/daytona/integrations/compare/pi-extension-v2.0.0...pi-extension-v2.0.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **pi-extension:** push session commits from the host ([#197](https://github.com/daytona/integrations/issues/197)) ([8711679](https://github.com/daytona/integrations/commit/8711679d5908b933207d4093d41ee860c41276b7))
+
 ## [2.0.0](https://github.com/daytona/integrations/compare/pi-extension-v1.0.0...pi-extension-v2.0.0) (2026-12-22)
 
 

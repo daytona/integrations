@@ -2,7 +2,7 @@
   "packages/adk-plugin": "2.0.0",
   "packages/langchain-data-analysis": "2.0.0",
   "packages/n8n-nodes-daytona": "1.0.0",
-  "packages/pi-extension": "2.0.0",
+  "packages/pi-extension": "2.0.1",
   "packages/opencode-plugin": "3.0.0",
   "packages/pydantic-ai-daytona": "2.0.0",
   "packages/agentenv-daytona": "2.0.0",
