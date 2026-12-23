@@ -1,0 +1,25 @@
+packages/n8n-nodes-daytona/nodes/Daytona/DaytonaV2.node.ts
+  s_f10342aae57bbe::t_4a20accee61fd6 147
+packages/n8n-nodes-daytona/README.md
+  s_f10342aae57bbe::t_bd8568f790ef71 83-84,102-103
+packages/n8n-nodes-daytona/nodes/Daytona/Daytona.node.json
+  s_f10342aae57bbe::t_4a20accee61fd6 3
+packages/n8n-nodes-daytona/nodes/Daytona/DaytonaV1.node.ts
+  s_f10342aae57bbe::t_4a20accee61fd6 116
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "4596a01795953a6db544dafda00d7a52040ed132",
+  "prompts": {},
+  "sessions": {
+    "s_f10342aae57bbe": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d5d282a2dffe3IFD8yS0WZDqbA",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    }
+  }
+}
