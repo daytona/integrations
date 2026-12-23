@@ -1,0 +1,25 @@
+packages/pi-extension/src/sync.ts
+  s_d8550f7cfeceb3::t_ab9be47e2abea3 117,119-129
+  s_d8550f7cfeceb3::t_9a8a299ce9d908 177-178
+  s_d8550f7cfeceb3::t_c6641ff66c78eb 113
+  s_d8550f7cfeceb3::t_63ca276fef181c 51-57
+packages/pi-extension/scripts/unit.test.mjs
+  s_d8550f7cfeceb3::t_dabe371b545c2b 784-820
+  s_d8550f7cfeceb3::t_305399dfd90574 37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7fa3fa2618134ac12e5561e0422420d12ba8bbe9",
+  "prompts": {},
+  "sessions": {
+    "s_d8550f7cfeceb3": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d61c05bfbffeKJGgtCnbrd6EWd",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
