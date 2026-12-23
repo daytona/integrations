@@ -48,6 +48,13 @@ export interface PushResult {
   pushed: boolean
 }
 
+/**
+ * Largest bundle the host downloads: GitHub refuses a push over 2 GiB, so a
+ * larger one can't be pushed anyway. It bounds the host disk a sandbox can fill.
+ */
+export const MAX_BUNDLE_BYTES = 2 * 1024 ** 3
+const TOO_LARGE = "The sandbox's new commits are over GitHub's 2 GiB push limit; push smaller commits."
+
 /** Budget for each host git network call (fetch/push). */
 const HOST_GIT_TIMEOUT_MS = 30 * 60_000
 
@@ -103,11 +110,23 @@ async function doPush(target: PushTarget): Promise<PushResult> {
       `git cat-file -e ${shellQuote(`${base}^{commit}`)} 2>/dev/null || exit 4`,
       `git merge-base --is-ancestor ${shellQuote(base)} "$tip" || exit 5`,
       `git bundle create ${shellQuote(remoteBundle)} ${shellQuote(ref)} ${shellQuote(`^${base}`)} 2>&1 || exit 6`,
+      `[ $(wc -c < ${shellQuote(remoteBundle)}) -le ${MAX_BUNDLE_BYTES} ] || exit 7`,
     ])
     if (!bundled) return { pushed: false }
 
+    // The size check above is the sandbox's word: enforce the limit while downloading too.
     const bundle = join(dir, 'push.bundle')
-    await withRecovery(sandbox, () => sandbox.fs.downloadFile(remoteBundle, bundle))
+    const abort = new AbortController()
+    const limit = (bytes: number, total?: number) => {
+      if (bytes > MAX_BUNDLE_BYTES || (total ?? 0) > MAX_BUNDLE_BYTES) abort.abort()
+    }
+    try {
+      await withRecovery(sandbox, () =>
+        sandbox.fs.downloadFile(remoteBundle, bundle, { onProgress: limit, signal: abort.signal }),
+      )
+    } catch (err) {
+      throw abort.signal.aborted ? new Error(TOO_LARGE) : err
+    }
     // The bundle comes from the sandbox: check its objects, and take only the
     // session branch, as a fast-forward of the GitHub tip (no `+`).
     await hostGit(dir, ['fetch', '--no-tags', bundle, `${ref}:${ref}`], ['fetch.fsckObjects=true'])
@@ -155,6 +174,8 @@ async function sandboxStep(sandbox: Sandbox, cwd: string, branch: string, lines:
     case 4:
     case 5:
       throw new Error(`${branch} on GitHub has commits the sandbox's branch doesn't include (not a fast-forward).`)
+    case 7:
+      throw new Error(TOO_LARGE)
     default:
       throw new Error(`Could not bundle the sandbox's commits: ${res.output.trim() || `exit ${res.exitCode}`}`)
   }

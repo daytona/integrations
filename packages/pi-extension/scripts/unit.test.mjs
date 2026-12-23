@@ -34,7 +34,7 @@ const sandboxMod = await jiti.import(path.join(root, 'src/sandbox.ts'))
 const lifecycle = await jiti.import(path.join(root, 'src/lifecycle.ts'))
 const { createBashOps, createReadOps, createWriteOps } = await jiti.import(path.join(root, 'src/ops.ts'))
 const { previewText } = await jiti.import(path.join(root, 'src/tools.ts'))
-const { pushChanges } = await jiti.import(path.join(root, 'src/sync.ts'))
+const { MAX_BUNDLE_BYTES, pushChanges } = await jiti.import(path.join(root, 'src/sync.ts'))
 
 /** A fake v2 Sandbox: records calls; lifecycle methods move `state` like the real one. */
 function fakeSandbox({ id = 'sbx_test', state = 'started', labels, settlesTo = 'stopped', ...overrides } = {}) {
@@ -775,6 +775,43 @@ test('pushChanges: a lying sandbox still cannot replace the branch', async () =>
       return execResult({ exitCode: 0 })
     }
     await assert.rejects(pushChanges(target), /non-fast-forward|rejected/)
+    assert.equal(sh(github, 'git rev-parse pi/test'), before)
+  } finally {
+    cleanup()
+  }
+})
+
+test('pushChanges: a bundle over the 2 GiB push limit is not downloaded', async () => {
+  const { github, work, sandbox, downloads, target, cleanup } = pushFixture()
+  try {
+    const before = sh(github, 'git rev-parse pi/test')
+    sh(work, 'echo two >> a && git commit -qam two')
+    // The sandbox reports the bundle as too large.
+    const exec = sandbox.exec
+    sandbox.exec = async (command, options) =>
+      /git bundle create/.test(command) ? execResult({ exitCode: 7 }) : exec(command, options)
+    await assert.rejects(pushChanges(target), /2 GiB push limit/)
+    assert.deepEqual(downloads, [])
+    assert.equal(sh(github, 'git rev-parse pi/test'), before)
+  } finally {
+    cleanup()
+  }
+})
+
+test('pushChanges: a download past the limit is cut off, whatever the sandbox reported', async () => {
+  const { github, work, sandbox, target, cleanup } = pushFixture()
+  try {
+    const before = sh(github, 'git rev-parse pi/test')
+    sh(work, 'echo two >> a && git commit -qam two')
+    // Passes the size check, then streams more than the limit.
+    let aborted = false
+    sandbox.fs.downloadFile = async (_remote, _local, options) => {
+      options.onProgress(MAX_BUNDLE_BYTES + 1)
+      aborted = options.signal.aborted
+      throw new Error('request cancelled')
+    }
+    await assert.rejects(pushChanges(target), /2 GiB push limit/)
+    assert.equal(aborted, true, 'the download was cancelled')
     assert.equal(sh(github, 'git rev-parse pi/test'), before)
   } finally {
     cleanup()
