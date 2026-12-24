@@ -1,0 +1,43 @@
+packages/claude-toolsets/python/tests/unit_tests/test_xtest.py
+  s_718e8292c49cc2::t_7806fb465c5955 1-173
+packages/claude-toolsets/python/README.md
+  s_718e8292c49cc2::t_1fd3d98c6dbcdb 82,128
+packages/claude-toolsets/python/daytona_claude_toolsets/_chromium.py
+  s_718e8292c49cc2::t_a85b55bbf907ec 82-83,157-158
+packages/claude-toolsets/python/daytona_claude_toolsets/_image.py
+  s_718e8292c49cc2::t_cd02b1a4f06028 26-32,42-43,57,59-60,62-63,97,122-139,144-145,147,168-171,173,180,184-188
+packages/claude-toolsets/python/daytona_claude_toolsets/_sandbox.py
+  s_718e8292c49cc2::t_884a3c6b238b14 6-7,12-17,39-40,51-53,84,90,97-100,106,108,116,122-165,202-208,229-242
+packages/claude-toolsets/python/daytona_claude_toolsets/_xtest.py
+  s_718e8292c49cc2::t_52036dd6e79b86 90-93,95-120,127,130,136-142,148-149
+packages/claude-toolsets/python/daytona_claude_toolsets/browser.py
+  s_718e8292c49cc2::t_825d666dec9cfa 161-165,203-205,312-313,315-324,327-330,333-334,372-382,438-441,935-936
+packages/claude-toolsets/python/daytona_claude_toolsets/computer.py
+  s_718e8292c49cc2::t_24d40b2dcf1887 166-167
+packages/claude-toolsets/python/examples/exercise_browser.py
+  s_718e8292c49cc2::t_6d0e97d272eb02 475
+packages/claude-toolsets/python/examples/exercise_computer.py
+  s_718e8292c49cc2::t_1ddf2bce8c8b28 326
+packages/claude-toolsets/python/tests/unit_tests/test_browser.py
+  s_718e8292c49cc2::t_758df71e0b80ed 1024,1344-1516
+packages/claude-toolsets/python/tests/unit_tests/test_computer.py
+  s_718e8292c49cc2::t_10090f6bc5b52c 760,762-765,768-781
+packages/claude-toolsets/python/tests/unit_tests/test_sandbox.py
+  s_718e8292c49cc2::t_3639a4622a11d1 1-178
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "02d79d5a9a8f3ea468ae0658b2bacd7e918a3dcf",
+  "prompts": {},
+  "sessions": {
+    "s_718e8292c49cc2": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d56cddfc6ffeV18jsRqtj1ZSMm",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
