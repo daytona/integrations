@@ -11,7 +11,9 @@ import { pathToFileURL } from "node:url";
 
 import type { BetaToolResultBlockParam } from "@anthropic-ai/sdk/resources/beta";
 import { Daytona, DaytonaError } from "@daytona/sdk";
-import type { Sandbox } from "@daytona/sdk/v0";
+import type { Sandbox } from "@daytona/sdk/v2";
+
+import { IDLE_SECONDS, LABELS, LIFETIME_SECONDS, type CreateParams } from "../src/sandbox.js";
 
 /** One block of a `tool_result`, as the model receives it. */
 export type ResultBlock = Exclude<BetaToolResultBlockParam["content"], string | undefined>[number];
@@ -66,6 +68,35 @@ export const printBlocks = (
   }
 };
 
+/** The one client the examples share, closed by {@link closeClient} so the process can exit. */
+let client: Daytona | undefined;
+export const daytona = (): Daytona => (client ??= new Daytona());
+export const closeClient = async (): Promise<void> => {
+  await client?.close();
+  client = undefined;
+};
+
+/**
+ * Extra labels for every sandbox the examples create, from `CTTS_LABELS` (`key=value,key=value`), so
+ * a harness can find and clean up what a run left behind.
+ */
+export const exampleLabels = (): Readonly<Record<string, string>> => {
+  const labels: Record<string, string> = {};
+  for (const pair of (process.env["CTTS_LABELS"] ?? "").split(",")) {
+    const at = pair.indexOf("=");
+    if (at > 0) labels[pair.slice(0, at).trim()] = pair.slice(at + 1).trim();
+  }
+  return labels;
+};
+
+/** `createParams` for a driver-created sandbox carrying {@link exampleLabels}, or `undefined` without any. */
+export const exampleCreateParams = (extra: CreateParams = {}): CreateParams | undefined => {
+  const labels = exampleLabels();
+  return Object.keys(labels).length === 0 && Object.keys(extra).length === 0
+    ? undefined
+    : { ...extra, labels: { ...labels, ...(extra.labels ?? {}) } };
+};
+
 /**
  * The sandbox named by `CTTS_SANDBOX_ID`, or `undefined` to let the driver create its own.
  *
@@ -75,32 +106,50 @@ export const printBlocks = (
  */
 export const borrowedSandbox = async (): Promise<Sandbox | undefined> => {
   const id = process.env["CTTS_SANDBOX_ID"];
-  return id === undefined || id === "" ? undefined : new Daytona().v0.get(id);
+  return id === undefined || id === "" ? undefined : daytona().v2.get(id);
 };
 
 /**
- * Whether the sandbox is still there.
+ * The sandbox's state: `destroyed` once it has been deleted.
  *
- * Only a not-found answer means gone. Reading every failure as "gone" would let a transient API
- * error or a bad credential satisfy the deletion check while the sandbox is still running.
+ * v2 keeps answering for a deleted sandbox, with the state `destroyed`; only a not-found error is
+ * read as gone as well. Any other failure is thrown, so a transient API error or a bad credential
+ * cannot pass for a deleted sandbox.
  */
-export const exists = async (sandboxId: string): Promise<boolean> => {
+export const stateOfSandbox = async (sandboxId: string): Promise<string> => {
   try {
-    await new Daytona().v0.get(sandboxId);
+    return String((await daytona().v2.get(sandboxId)).state);
   } catch (error: unknown) {
-    if (error instanceof DaytonaError && error.statusCode === 404) return false;
+    if (error instanceof DaytonaError && error.statusCode === 404) return "destroyed";
     throw error;
   }
-  return true;
 };
 
-/** The sandbox's state, or `gone` once it has been deleted. */
-export const stateOfSandbox = async (sandboxId: string): Promise<string> =>
-  (await exists(sandboxId)) ? String((await new Daytona().v0.get(sandboxId)).state) : "gone";
+/**
+ * A sandbox of this package's own making, for the checks about a sandbox the caller passes in, with
+ * the same label and lifecycle a driver gives the sandboxes it creates.
+ */
+export const throwawaySandbox = async (image?: string): Promise<Sandbox> =>
+  daytona().v2.create(image, {
+    labels: { ...exampleLabels(), ...LABELS },
+    lifecyclePolicy: {
+      timeoutSeconds: LIFETIME_SECONDS,
+      onTimeout: "delete",
+      idleExpirySeconds: IDLE_SECONDS,
+      onIdleTimeout: "delete",
+    },
+  });
 
-/** A sandbox of this package's own making, for the checks about a sandbox the caller passes in. */
-export const throwawaySandbox = async (): Promise<Sandbox> =>
-  new Daytona().v0.create({ labels: { "created-by": "daytona-claude-toolsets" } });
+/**
+ * Check that a sandbox the caller passed in is still running after the driver closed.
+ *
+ * A state read can lag a sandbox that was just created (it reads `creating` for a moment), so this
+ * waits for `started` instead of reading once; a stopped or deleted sandbox fails the check.
+ */
+export const assertStillRunning = async (sandbox: Sandbox): Promise<void> => {
+  await sandbox.wait({ until: "started", timeoutSeconds: 30 });
+  assert.equal(String(sandbox.state), "started", "expected that a passed-in sandbox survives close()");
+};
 
 /** Whether this module's file is the one node was asked to run, rather than one a harness imported. */
 export const invokedDirectly = (moduleUrl: string): boolean => {

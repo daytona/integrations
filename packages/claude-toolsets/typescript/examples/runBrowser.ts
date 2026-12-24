@@ -13,14 +13,16 @@
  * is an example, not a production policy.
  *
  * Needs `ANTHROPIC_API_KEY` and `DAYTONA_API_KEY`. `ALLOWED_DOMAINS` (default `example.com,iana.org`)
- * and `MODEL` are read from the environment. Sandbox egress follows your Daytona organization's
- * network tier; pass `createParams` with a `domainAllowList` to narrow it further.
+ * and `MODEL` are read from the environment. Sandbox egress follows your Daytona project's network
+ * settings; pass `createParams` with a `networkPolicy` (`{ blockAll: true, allowDomains: [...] }`)
+ * to narrow it further. `CTTS_LABELS` (`key=value,...`) adds labels to the sandbox it creates.
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { ToolError } from "@anthropic-ai/sdk/helpers/beta/toolsets";
 import type { BetaURLPolicy } from "@anthropic-ai/sdk/helpers/beta/toolsets";
 
 import { DaytonaBrowser } from "../src/index.js";
+import { exampleCreateParams } from "./support.js";
 
 const TASK = "Open example.com and tell me the page heading.";
 
@@ -56,7 +58,8 @@ const main = async (): Promise<void> => {
   const allowed = (process.env["ALLOWED_DOMAINS"] ?? "example.com,iana.org").split(",");
 
   const client = new Anthropic();
-  const browser = await DaytonaBrowser.create({ urlPolicy: examplePolicy(allowed) });
+  const createParams = exampleCreateParams();
+  const browser = await DaytonaBrowser.create({ urlPolicy: examplePolicy(allowed), ...(createParams === undefined ? {} : { createParams }) });
   try {
     console.log(`sandbox ${browser.sandbox.id}, allowed hosts: ${allowed.join(", ")}`);
     const runner = client.beta.messages.toolRunner({
