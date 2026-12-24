@@ -9,7 +9,7 @@
  * Usage:
  *
  *     npm run example:exercise-browser
- *     CTTS_SANDBOX_ID=sbx-… npm run example:exercise-browser   # borrow a sandbox you already have
+ *     CTTS_SANDBOX_ID=sbx_… npm run example:exercise-browser   # borrow a sandbox you already have (with Chromium)
  *
  * It creates a sandbox (deleted at the end), serves a few test pages inside it on localhost, and
  * sends every member the driver implements through `toolset.toolResult(...)`, the entry point the
@@ -36,13 +36,18 @@ import type {
   BetaBrowserStateBlockParam,
   BetaToolResultBlockParam,
 } from "@anthropic-ai/sdk/resources/beta";
-import type { Sandbox } from "@daytona/sdk/v0";
+import type { Sandbox } from "@daytona/sdk/v2";
 
-import { DaytonaBrowser, DaytonaFilePolicy } from "../src/index.js";
+import { DaytonaBrowser, DaytonaFilePolicy, type CreateParams } from "../src/index.js";
+import { ensureChromiumImage } from "../src/image.js";
 import { SCREENSHOT_BOUNDS, decodePng } from "../src/png.js";
 import {
+  assertStillRunning,
   blocksOf,
   borrowedSandbox,
+  closeClient,
+  daytona,
+  exampleCreateParams,
   invokedDirectly,
   pngOf,
   pngSize,
@@ -58,7 +63,7 @@ const ORIGIN = "http://localhost:8000";
 const UPLOADS = "/tmp/exercise-uploads";
 const MAX_TABS = 100;
 const PRINT_LIMIT = 600;
-const SERVER_SESSION = "exercise-server";
+const SERVER_TAG = "exercise-server";
 
 const INDEX = `<!doctype html>
 <title>Exercise page</title>
@@ -192,15 +197,11 @@ class BrowserCalls {
 }
 
 const serve = async (sandbox: Sandbox): Promise<void> => {
-  await sandbox.fs.uploadFile(Buffer.from(INDEX), "/tmp/exercise-index.html");
-  await sandbox.fs.uploadFile(Buffer.from(SERVER), "/tmp/exercise-server.py");
-  await sandbox.process.createSession(SERVER_SESSION);
-  await sandbox.process.executeSessionCommand(SERVER_SESSION, {
-    command: "python3 /tmp/exercise-server.py /tmp/exercise-index.html",
-    runAsync: true,
-  });
+  await sandbox.fs.writeBytes("/tmp/exercise-index.html", Buffer.from(INDEX));
+  await sandbox.fs.writeBytes("/tmp/exercise-server.py", Buffer.from(SERVER));
+  await sandbox.process.start("python3 /tmp/exercise-server.py /tmp/exercise-index.html", { tag: SERVER_TAG });
   for (let attempt = 0; attempt < 40; attempt += 1) {
-    const probe = await sandbox.process.executeCommand(`curl -sf -o /dev/null ${ORIGIN}/`);
+    const probe = await sandbox.exec(`curl -sf -o /dev/null ${ORIGIN}/`);
     if (probe.exitCode === 0) return;
     await sleep(0.25);
   }
@@ -210,7 +211,7 @@ const serve = async (sandbox: Sandbox): Promise<void> => {
 export const exercise = async (browser: DaytonaBrowser): Promise<void> => {
   const calls = new BrowserCalls(browser);
   await serve(browser.sandbox);
-  await browser.sandbox.process.executeCommand(
+  await browser.sandbox.exec(
     `mkdir -p ${UPLOADS} && printf 'hello upload' > ${UPLOADS}/hello.txt && ` +
       `ln -sf /etc/passwd ${UPLOADS}/escape.txt`,
   );
@@ -355,9 +356,9 @@ export const exercise = async (browser: DaytonaBrowser): Promise<void> => {
       firstCompleted.path === undefined,
     JSON.stringify(seen),
   );
-  const listing = await browser.sandbox.process.executeCommand(`cat ${browser.downloadDir}/*`);
+  const listing = await browser.sandbox.exec(`cat ${browser.downloadDir}/*`);
   assert.ok(
-    listing.result.includes("downloaded content"),
+    listing.stdout.includes("downloaded content"),
     "expected the download in the sandbox's download directory",
   );
 
@@ -430,9 +431,17 @@ export const exercise = async (browser: DaytonaBrowser): Promise<void> => {
   await calls.refused("hold_key", { text: "shift", duration: 31 }, "between 0 and 30");
 };
 
+/** The example labels as `createParams`, when `CTTS_LABELS` sets any. */
+const withCreateParams = (): { readonly createParams?: CreateParams } => {
+  const createParams = exampleCreateParams();
+  return createParams === undefined ? {} : { createParams };
+};
+
 /** A sandbox the caller passes in survives `close()`; the driver's Chromium does not. */
 const exerciseBorrowedSandbox = async (): Promise<void> => {
-  const borrowed = await throwawaySandbox();
+  // The default image has no Chromium, so the caller's sandbox boots the driver's own image.
+  const borrowed = await throwawaySandbox(await ensureChromiumImage(daytona()));
+  console.log(`\npassed-in sandbox ${borrowed.id}`);
   try {
     const browser = await DaytonaBrowser.create({ sandbox: borrowed, urlPolicy: policy });
     try {
@@ -440,27 +449,24 @@ const exerciseBorrowedSandbox = async (): Promise<void> => {
     } finally {
       await browser.close();
     }
-    await borrowed.refreshData();
-    assert.equal(String(borrowed.state), "started");
+    await assertStillRunning(borrowed);
     // `[d]aytona-claude-toolsets-ts-`: the shell running this very command has the pattern in its
     // own command line, and `pgrep -f` matches that too, so a plain pattern always finds itself and
     // the check can never pass. The bracket matches the same literal text without matching the
     // pattern as written.
-    const running = await borrowed.process.executeCommand(
-      "pgrep -f '[d]aytona-claude-toolsets-ts-' || true",
-    );
-    assert.equal(running.result.trim(), "", `expected the driver's Chromium stopped: ${running.result}`);
+    const running = await borrowed.exec("pgrep -f '[d]aytona-claude-toolsets-ts-' || true");
+    assert.equal(running.stdout.trim(), "", `expected the driver's Chromium stopped: ${running.stdout}`);
   } finally {
     await borrowed.delete();
   }
 };
 
-const main = async (): Promise<void> => {
+const run = async (): Promise<void> => {
   const borrowed = await borrowedSandbox();
   let browser: DaytonaBrowser;
   try {
     browser = await DaytonaBrowser.create({
-      ...(borrowed === undefined ? {} : { sandbox: borrowed }),
+      ...(borrowed === undefined ? withCreateParams() : { sandbox: borrowed }),
       urlPolicy: policy,
       filePolicy: new DaytonaFilePolicy({ uploadRoots: [UPLOADS] }),
       configs: {
@@ -486,16 +492,21 @@ const main = async (): Promise<void> => {
 
   if (borrowed === undefined) {
     const state = await stateOfSandbox(sandboxId);
-    assert.ok(
-      state.includes("destroy") || state === "gone",
-      `expected the owned sandbox deleted: ${state}`,
-    );
+    assert.ok(state.includes("destroy"), `expected the owned sandbox deleted: ${state}`);
     await exerciseBorrowedSandbox();
   } else {
-    await borrowed.refreshData();
-    assert.equal(String(borrowed.state), "started", "expected that a passed-in sandbox survives close()");
+    await assertStillRunning(borrowed);
   }
   console.log("\nAll calls came back as expected.");
+};
+
+/** The whole run, with the examples' shared Daytona client closed however it ends. */
+const main = async (): Promise<void> => {
+  try {
+    await run();
+  } finally {
+    await closeClient();
+  }
 };
 
 if (invokedDirectly(import.meta.url)) {

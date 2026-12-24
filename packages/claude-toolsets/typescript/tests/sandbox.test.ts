@@ -1,146 +1,343 @@
 import { createRequire } from "node:module";
 
 import { Daytona } from "@daytona/sdk";
-import type { Sandbox } from "@daytona/sdk/v0";
-import { describe, expect, it, vi } from "vitest";
+import {
+  BadRequestError,
+  InternalServerError,
+  SandboxCreateConnectionError,
+  SandboxCreateRequestTimeoutError,
+  SandboxTerminalStateError,
+  type Sandbox,
+} from "@daytona/sdk/v2";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
-  DEFAULT_ENV,
+  CREATE_ATTEMPTS,
+  IDLE_SECONDS,
   LABELS,
+  LIFETIME_SECONDS,
   SandboxLease,
-  type SandboxCreator,
-  type SandboxTarget,
-  withDefaults,
+  createOptions,
+  ensureRunning,
 } from "../src/sandbox.js";
+import { fakeDaytona, mockSandbox } from "./helpers.js";
 
-type FakeSandbox = SandboxTarget & {
-  readonly delete: ReturnType<typeof vi.fn<() => Promise<void>>>;
-  readonly stop: ReturnType<typeof vi.fn<() => Promise<void>>>;
-};
+const DEFAULT_LIFECYCLE = {
+  timeoutSeconds: LIFETIME_SECONDS,
+  onTimeout: "delete",
+  idleExpirySeconds: IDLE_SECONDS,
+  onIdleTimeout: "delete",
+} as const;
 
-const fakeSandbox = (): FakeSandbox => ({
-  id: "sbx-test",
-  delete: vi.fn<() => Promise<void>>(async () => undefined),
-  stop: vi.fn<() => Promise<void>>(async () => undefined),
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
-const fakeCreator = (sandbox: FakeSandbox): SandboxCreator<FakeSandbox> => ({
-  create: vi.fn(async () => sandbox),
-});
+/** The idempotency keys the creates were sent with, in order. */
+const keysOf = (create: ReturnType<typeof fakeDaytona>["create"]): readonly (string | undefined)[] =>
+  create.mock.calls.map((call) => call[1]?.idempotencyKey);
 
-describe("sandbox lease", () => {
-  it("keeps caller-owned create params immutable while applying G6 precedence", () => {
-    // Given: caller values conflict with both package defaults.
+describe("create options", () => {
+  it("keeps caller-owned create params immutable while applying label and lifecycle precedence", () => {
+    // Given: caller values that conflict with the package's label and part of its lifecycle.
     const params = {
+      image: "my-image",
       labels: { "created-by": "caller", purpose: "demo" },
-      envVars: { VNC_RESOLUTION: "1024x768", OTHER: "caller" },
-      autoStopInterval: 7,
+      env: { OTHER: "caller" },
+      lifecyclePolicy: { idleExpirySeconds: 60 },
+      region: "us",
     };
     const before = structuredClone(params);
 
     // When: package defaults are applied.
-    const result = withDefaults(params, DEFAULT_ENV);
+    const { image, options } = createOptions(params, "delete");
 
-    // Then: env caller-wins, labels package-wins, and the input is unchanged.
-    expect(result.envVars).toEqual({ VNC_RESOLUTION: "1024x768", OTHER: "caller" });
-    expect(result.labels).toEqual({ "created-by": LABELS["created-by"], purpose: "demo" });
+    // Then: the image is split off, labels are package-wins, the lifecycle is merged key by key,
+    // and the input is unchanged.
+    expect(image).toBe("my-image");
+    expect(options).toEqual({
+      labels: { "created-by": LABELS["created-by"], purpose: "demo" },
+      env: { OTHER: "caller" },
+      lifecyclePolicy: { ...DEFAULT_LIFECYCLE, idleExpirySeconds: 60 },
+      region: "us",
+    });
     expect(params).toEqual(before);
   });
 
-  it("uses the default snapshot params and resolution when no create params are supplied", () => {
-    // Given: no caller create params.
-    // When: package defaults are applied.
-    const result = withDefaults(undefined);
-
-    // Then: the default snapshot shape carries the package label and 1280x800 desktop.
-    expect(result).toEqual({ envVars: { "VNC_RESOLUTION": "1280x800" }, labels: LABELS });
+  it("gives a sandbox with no create params the package label and an explicit lifecycle", () => {
+    expect(createOptions(undefined, "delete")).toEqual({
+      image: undefined,
+      options: { labels: LABELS, lifecyclePolicy: DEFAULT_LIFECYCLE },
+    });
   });
 
+  it("asks for a persistent sandbox that stops when the driver stops it on close", () => {
+    expect(createOptions(undefined, "stop").options).toEqual({
+      persistent: true,
+      labels: LABELS,
+      lifecyclePolicy: { ...DEFAULT_LIFECYCLE, onTimeout: "stop", onIdleTimeout: "stop" },
+    });
+  });
+
+  it("refuses a sandbox that cannot be stopped when it should stop on close", () => {
+    expect(() => createOptions({ persistent: false }, "stop")).toThrow("onClose 'stop' needs a persistent sandbox");
+  });
+
+  it("refuses a CIDR allow list that would leave egress open, before anything is created", () => {
+    expect(() => createOptions({ networkPolicy: { allowCidrs: ["10.0.0.0/8"] } }, "delete")).toThrow("allowCidrs restricts egress only with blockAll set to true or with allowDomains");
+    expect(() => createOptions({ networkPolicy: { blockAll: false, allowCidrs: ["10.0.0.0/8"] } }, "delete")).toThrow("blockAll");
+    expect(createOptions({ networkPolicy: { blockAll: true, allowCidrs: ["10.0.0.0/8"] } }, "delete").options.networkPolicy).toEqual({ blockAll: true, allowCidrs: ["10.0.0.0/8"] });
+    expect(createOptions({ networkPolicy: { allowCidrs: ["10.0.0.0/8"], allowDomains: ["example.com"] } }, "delete").options.networkPolicy).toBeDefined();
+    expect(createOptions({ networkPolicy: { allowCidrs: [] } }, "delete").options.networkPolicy).toEqual({ allowCidrs: [] });
+  });
+
+  it("refuses waitSeconds, which createTimeout sets", () => {
+    expect(() => createOptions({ waitSeconds: 5 } as never, "delete")).toThrow("use createTimeout instead");
+  });
+});
+
+describe("sandbox lease", () => {
   it("creates and deletes an owned sandbox exactly once", async () => {
-    // Given: a creator returning a sandbox.
-    const sandbox = fakeSandbox();
-    const creator = fakeCreator(sandbox);
+    // Given: a client returning a sandbox.
+    const mock = mockSandbox();
+    const { daytona } = fakeDaytona(mock.sandbox);
 
     // When: an owned lease is acquired and released twice.
-    const lease = await SandboxLease.acquire(undefined, { daytona: creator });
+    const lease = await SandboxLease.acquire(undefined, { daytona });
     await lease.release();
     await lease.release();
 
     // Then: the owned sandbox is deleted once and never stopped.
-    expect(sandbox.delete).toHaveBeenCalledOnce();
-    expect(sandbox.stop).not.toHaveBeenCalled();
+    expect(lease.owned).toBe(true);
+    expect(mock.raw.delete).toHaveBeenCalledOnce();
+    expect(mock.raw.stop).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["snapshot", { snapshot: "default" }],
-    ["image", { image: "debian:12.9" }],
-  ])("passes %s create params and the timeout through a real Daytona client", async (_shape, createParams) => {
-    // Given: a Daytona client whose create is observed.
-    const sandbox = fakeSandbox();
-    const daytona = new Daytona({ apiKey: "dtn_test" });
-    const create = vi.fn(async () => sandbox as unknown as Sandbox);
-    daytona.v0.create = create as unknown as Daytona["v0"]["create"];
+  it("passes the image, the options and the timeout through a real Daytona client", async () => {
+    // Given: a Daytona client whose v2 create is observed.
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
 
-    // When: an owned lease is acquired with those create params and a non-default timeout.
-    await SandboxLease.acquire(undefined, { daytona, createParams, createTimeout: 45 });
+    // When: an owned lease is acquired with an image and a non-default timeout.
+    await SandboxLease.acquire(undefined, { daytona, createParams: { image: "img_123", env: { A: "1" } }, createTimeout: 45 });
 
-    // Then: both shapes reach create unchanged, carrying the package defaults and the timeout.
-    expect(create).toHaveBeenCalledWith(
-      { ...createParams, envVars: DEFAULT_ENV, labels: LABELS },
-      { timeout: 45 },
-    );
+    // Then: the image and the package defaults reach create, with the timeout as the wait budget.
+    expect(create).toHaveBeenCalledWith("img_123", { env: { A: "1" }, labels: LABELS, lifecyclePolicy: DEFAULT_LIFECYCLE, idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/u), waitSeconds: 45 });
   });
 
   it("creates through a Daytona client from the SDK's CommonJS build", async () => {
     // Given: a client from `require("@daytona/sdk")`, a different class from the ESM build this package imports.
     const { Daytona: CommonJsDaytona } = createRequire(import.meta.url)("@daytona/sdk") as typeof import("@daytona/sdk");
     expect(CommonJsDaytona).not.toBe(Daytona);
-    const sandbox = fakeSandbox();
+    const mock = mockSandbox();
     const daytona = new CommonJsDaytona({ apiKey: "dtn_test" });
-    const create = vi.fn(async () => sandbox as unknown as Sandbox);
-    daytona.v0.create = create as unknown as Daytona["v0"]["create"];
+    const create = vi.fn(async () => mock.sandbox);
+    daytona.v2.create = create as unknown as Daytona["v2"]["create"];
 
     // When: an owned lease is acquired with that client.
     await SandboxLease.acquire(undefined, { daytona, createTimeout: 45 });
 
-    // Then: the sandbox is created through its v0 namespace.
-    expect(create).toHaveBeenCalledWith({ envVars: DEFAULT_ENV, labels: LABELS }, { timeout: 45 });
+    // Then: the sandbox is created through its v2 namespace.
+    expect(create).toHaveBeenCalledWith(undefined, { labels: LABELS, lifecyclePolicy: DEFAULT_LIFECYCLE, idempotencyKey: expect.any(String), waitSeconds: 45 });
+  });
+
+  it("asks for the default image, with the region, only when the caller names none", async () => {
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    const defaultImage = vi.fn(async () => "img_default");
+
+    await SandboxLease.acquire(undefined, { daytona, createParams: { region: "eu" }, defaultImage });
+    await SandboxLease.acquire(undefined, { daytona, createParams: { image: "mine" }, defaultImage });
+
+    expect(defaultImage.mock.calls).toEqual([[daytona, "eu"]]);
+    expect(create.mock.calls.map((call) => call[0])).toEqual(["img_default", "mine"]);
+  });
+
+  it("sends the caller's idempotency key, and a fresh one per create otherwise", async () => {
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+
+    await SandboxLease.acquire(undefined, { daytona, createParams: { idempotencyKey: "mine" } });
+    await SandboxLease.acquire(undefined, { daytona });
+    await SandboxLease.acquire(undefined, { daytona });
+
+    const [mine, first, second] = keysOf(create);
+    expect(mine).toBe("mine");
+    expect(first).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(second).not.toBe(first);
+  });
+
+  it.each([
+    ["a request timeout", (key: string) => new SandboxCreateRequestTimeoutError(key)],
+    ["a broken connection", (key: string) => new SandboxCreateConnectionError(key, "socket hang up")],
+  ])("sends a create lost to %s again with the same key", async (_name, lost) => {
+    vi.useFakeTimers();
+    const mock = mockSandbox();
+    const { daytona, create } = fakeDaytona(mock.sandbox);
+    create.mockImplementationOnce(async (_image, options) => { throw lost(options?.idempotencyKey ?? ""); });
+    const remove = vi.fn(async () => undefined);
+    daytona.v2.delete = remove as unknown as Daytona["v2"]["delete"];
+
+    const lease = SandboxLease.acquire(undefined, { daytona });
+    await vi.runAllTimersAsync();
+
+    expect((await lease).sandbox).toBe(mock.sandbox);
+    const [first, second] = keysOf(create);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(second).toBe(first);
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("gives up on lost creates after the last attempt and rethrows the last error", async () => {
+    vi.useFakeTimers();
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    create.mockImplementation(async (_image, options) => { throw new SandboxCreateRequestTimeoutError(options?.idempotencyKey ?? ""); });
+
+    const lease = SandboxLease.acquire(undefined, { daytona });
+    const outcome = expect(lease).rejects.toBeInstanceOf(SandboxCreateRequestTimeoutError);
+    await vi.runAllTimersAsync();
+    await outcome;
+
+    expect(create).toHaveBeenCalledTimes(CREATE_ATTEMPTS);
+    expect(new Set(keysOf(create)).size).toBe(1);
+  });
+
+  it("deletes a sandbox that failed while being created and creates it once more with a fresh key", async () => {
+    const mock = mockSandbox();
+    const { daytona, create } = fakeDaytona(mock.sandbox);
+    create.mockRejectedValueOnce(new SandboxTerminalStateError("sbx_failed", "error", { operation: "create" }));
+    const remove = vi.fn(async () => undefined);
+    daytona.v2.delete = remove as unknown as Daytona["v2"]["delete"];
+
+    const lease = await SandboxLease.acquire(undefined, { daytona });
+
+    expect(lease.sandbox).toBe(mock.sandbox);
+    expect(remove).toHaveBeenCalledWith("sbx_failed");
+    const [first, second] = keysOf(create);
+    expect(second).not.toBe(first);
+  });
+
+  it("deletes both sandboxes and rethrows when the second create fails as well", async () => {
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    const second = new SandboxTerminalStateError("sbx_second", "error", { operation: "create" });
+    create.mockRejectedValueOnce(new SandboxTerminalStateError("sbx_first", "error", { operation: "create" })).mockRejectedValueOnce(second);
+    const remove = vi.fn(async () => undefined);
+    daytona.v2.delete = remove as unknown as Daytona["v2"]["delete"];
+
+    await expect(SandboxLease.acquire(undefined, { daytona })).rejects.toBe(second);
+
+    expect(remove.mock.calls).toEqual([["sbx_first"], ["sbx_second"]]);
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("recognizes a terminal create error from the SDK's CommonJS build", async () => {
+    // v2 errors match across loaded copies of the SDK, so the CommonJS class is caught too.
+    const commonJs = createRequire(import.meta.url)("@daytona/sdk/v2") as typeof import("@daytona/sdk/v2");
+    expect(commonJs.SandboxTerminalStateError).not.toBe(SandboxTerminalStateError);
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    create.mockRejectedValueOnce(new commonJs.SandboxTerminalStateError("sbx_cjs", "error", { operation: "create" }));
+    const remove = vi.fn(async () => undefined);
+    daytona.v2.delete = remove as unknown as Daytona["v2"]["delete"];
+
+    await SandboxLease.acquire(undefined, { daytona });
+
+    expect(remove).toHaveBeenCalledWith("sbx_cjs");
+  });
+
+  it("does not retry a create the server refused", async () => {
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    const refused = new BadRequestError("bad image", { statusCode: 400 });
+    create.mockRejectedValueOnce(refused);
+
+    await expect(SandboxLease.acquire(undefined, { daytona })).rejects.toBe(refused);
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("rethrows the create's own error when closing its own client fails too", async () => {
+    vi.stubEnv("DAYTONA_API_KEY", "dtn_test");
+    const refused = new BadRequestError("bad image", { statusCode: 400 });
+    const v2 = { create: vi.fn(async () => { throw refused; }) };
+    vi.spyOn(Daytona.prototype, "v2", "get").mockReturnValue(v2 as unknown as Daytona["v2"]);
+    const close = vi.spyOn(Daytona.prototype, "close").mockRejectedValue(new Error("close failed"));
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+
+    await expect(SandboxLease.acquire(undefined, {})).rejects.toBe(refused);
+
+    expect(close).toHaveBeenCalledOnce();
+    expect(debug).toHaveBeenCalledWith("[daytona-claude-toolsets] could not close the Daytona client: Error");
+  });
+
+  it("waits for a created sandbox that is not started yet, and deletes it when the wait fails", async () => {
+    const mock = mockSandbox();
+    mock.raw.state = "creating";
+    mock.raw.wait.mockRejectedValueOnce(new InternalServerError("wait failed", { statusCode: 500 }));
+    const { daytona } = fakeDaytona(mock.sandbox);
+
+    await expect(SandboxLease.acquire(undefined, { daytona, createTimeout: 30 })).rejects.toThrow("wait failed");
+
+    expect(mock.raw.wait).toHaveBeenCalledWith({ until: "started", timeoutSeconds: 30 });
+    expect(mock.raw.delete).toHaveBeenCalledOnce();
+  });
+
+  it("deletes, rather than stops, a sandbox whose wait for started failed", async () => {
+    const mock = mockSandbox();
+    mock.raw.state = "creating";
+    mock.raw.wait.mockRejectedValueOnce(new InternalServerError("wait failed", { statusCode: 500 }));
+
+    await expect(SandboxLease.acquire(undefined, { daytona: fakeDaytona(mock.sandbox).daytona, onClose: "stop" })).rejects.toThrow("wait failed");
+
+    expect(mock.raw.delete).toHaveBeenCalledOnce();
+    expect(mock.raw.stop).not.toHaveBeenCalled();
+  });
+
+  it("deletes a discarded owned sandbox even when it should stop on close", async () => {
+    const mock = mockSandbox();
+    const lease = await SandboxLease.acquire(undefined, { daytona: fakeDaytona(mock.sandbox).daytona, onClose: "stop" });
+
+    lease.discard();
+    await lease.release();
+
+    expect(mock.raw.delete).toHaveBeenCalledOnce();
+    expect(mock.raw.stop).not.toHaveBeenCalled();
   });
 
   it("stops an owned sandbox when requested", async () => {
     // Given: an owned sandbox lease configured for stop-on-close.
-    const sandbox = fakeSandbox();
-    const creator = fakeCreator(sandbox);
-    const lease = await SandboxLease.acquire(undefined, { daytona: creator, onClose: "stop" });
+    const mock = mockSandbox();
+    const lease = await SandboxLease.acquire(undefined, { daytona: fakeDaytona(mock.sandbox).daytona, onClose: "stop" });
 
     // When: the lease is released.
     await lease.release();
 
     // Then: stop is used instead of delete.
-    expect(sandbox.stop).toHaveBeenCalledOnce();
-    expect(sandbox.delete).not.toHaveBeenCalled();
+    expect(mock.raw.stop).toHaveBeenCalledOnce();
+    expect(mock.raw.delete).not.toHaveBeenCalled();
   });
 
   it("never closes a borrowed sandbox", async () => {
     // Given: a sandbox handed to the driver.
-    const sandbox = fakeSandbox();
-    const lease = await SandboxLease.acquire(sandbox, { onClose: "delete" });
+    const mock = mockSandbox();
+    const lease = await SandboxLease.acquire(mock.sandbox, { onClose: "delete" });
 
     // When: the borrowed lease is released.
     await lease.release();
 
     // Then: the caller's sandbox remains untouched.
-    expect(sandbox.delete).not.toHaveBeenCalled();
-    expect(sandbox.stop).not.toHaveBeenCalled();
+    expect(mock.raw.delete).not.toHaveBeenCalled();
+    expect(mock.raw.stop).not.toHaveBeenCalled();
+  });
+
+  it("refuses a sandbox together with create params, and an unknown onClose", async () => {
+    const mock = mockSandbox();
+    await expect(SandboxLease.acquire(mock.sandbox, { createParams: {} })).rejects.toThrow("pass either sandbox or createParams, not both");
+    await expect(SandboxLease.acquire(mock.sandbox, { onClose: "pause" as never })).rejects.toThrow("onClose must be 'delete' or 'stop'");
   });
 
   it("swallows release failures and preserves the exact warning text", async () => {
     // Given: deletion fails after an owned sandbox was created.
-    const sandbox = fakeSandbox();
-    const failure = new Error("delete failed");
-    sandbox.delete.mockRejectedValueOnce(failure);
+    const mock = mockSandbox();
+    mock.raw.delete.mockRejectedValueOnce(new Error("delete failed"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const lease = await SandboxLease.acquire(undefined, { daytona: fakeCreator(sandbox) });
+    const lease = await SandboxLease.acquire(undefined, { daytona: fakeDaytona(mock.sandbox).daytona });
 
     // When: the lease is released.
     await lease.release();
@@ -151,16 +348,25 @@ describe("sandbox lease", () => {
     );
     warn.mockRestore();
   });
+});
 
-  it("allows a construction failure to release the already-created sandbox", async () => {
-    // Given: construction created an owned sandbox before a later setup step failed.
-    const sandbox = fakeSandbox();
-    const lease = await SandboxLease.acquire(undefined, { daytona: fakeCreator(sandbox) });
+describe("ensureRunning", () => {
+  it.each([
+    ["started", []],
+    ["stopped", ["start"]],
+    ["paused", ["resume"]],
+    ["starting", ["wait"]],
+  ] as const)("brings a %s sandbox to started", async (state, calls) => {
+    const mock = mockSandbox();
+    mock.raw.state = state;
+    await ensureRunning(mock.sandbox as Sandbox);
+    const made = (["start", "resume", "wait"] as const).filter((name) => mock.raw[name].mock.calls.length > 0);
+    expect(made).toEqual(calls);
+  });
 
-    // When: the caller releases during its failure cleanup.
-    await lease.release();
-
-    // Then: the partial construction does not leak its sandbox.
-    expect(sandbox.delete).toHaveBeenCalledOnce();
+  it.each(["destroyed", "error"])("refuses a %s sandbox with the SDK's terminal-state error", async (state) => {
+    const mock = mockSandbox();
+    mock.raw.state = state;
+    await expect(ensureRunning(mock.sandbox as Sandbox)).rejects.toBeInstanceOf(SandboxTerminalStateError);
   });
 });

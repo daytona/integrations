@@ -32,7 +32,7 @@ import type {
   BetaBrowserWaitInput, BetaBrowserZoomInput, BetaBrowserClickTarget,
 } from "@anthropic-ai/sdk/resources/beta";
 import type { Daytona } from "@daytona/sdk";
-import type { Sandbox } from "@daytona/sdk/v0";
+import type { Sandbox } from "@daytona/sdk/v2";
 import {
   chromium as playwrightChromium,
   errors as playwrightErrors,
@@ -53,10 +53,12 @@ import {
 import { CdpRefusedError, CdpRelay, debuggerPath, readVersion, signedOrigin } from "./cdp.js";
 import { createChromiumPaths, launch, shellQuote, type ChromiumPaths } from "./chromium.js";
 import { DaytonaFilePolicy, isUnder } from "./files.js";
+import { ensureChromiumImage } from "./image.js";
 import { PLAYWRIGHT, parseChord, playwrightChord, splitSequence } from "./keys.js";
 import { debug, errorName, warn } from "./logging.js";
 import { PAGE_JS } from "./pageJs.js";
-import { SandboxLease, type CreateParams, type OnClose, type SandboxCreator } from "./sandbox.js";
+import { hasPublicPort } from "./ports.js";
+import { SandboxLease, ensureRunning, type CreateParams, type OnClose } from "./sandbox.js";
 import { Tab } from "./tabs.js";
 import { MAX_TEXT, failurePhrase, formatRemote, normalizeUrl, rank, trimTrailingSlashes } from "./text.js";
 
@@ -68,7 +70,9 @@ export const KEEP_ALIVE = 45;
 const SCRIPT_TIMEOUT_MS = 10_000;
 const WHEEL_NOTCH = 100;
 const UNCHECKED_URL_POLICY = "no urlPolicy was given, so navigate and page requests are not checked; anything the sandbox network can reach is reachable, including local services. Pass urlPolicy (or null to refuse everything) to restrict it.";
-const PUBLIC_SANDBOX = "the sandbox is public, so its preview URLs need no authentication: anyone who knows the sandbox id can reach Chromium's debugging port and control the browser. Use a private sandbox.";
+const PUBLIC_SANDBOX = "the sandbox has a public preview port, which needs no authentication: anyone who has its URL reaches that port, and if it is Chromium's debugging port, controls the browser. Make the port private.";
+/** How long the signed preview URL the CDP connection opens through stays valid, in seconds. */
+const SIGNED_URL_SECONDS = 120;
 const MODIFIERS = { ctrl: "Control", alt: "Alt", shift: "Shift", cmd: "Meta" } as const;
 
 type Size = readonly [number, number];
@@ -81,7 +85,7 @@ const recordOf = (value: unknown): Readonly<Record<string, unknown>> => isRecord
 
 export type DaytonaBrowserOptions = Omit<BetaBrowserToolsetOptions, "browserState" | "urlPolicy"> & {
   readonly sandbox?: Sandbox;
-  readonly daytona?: Daytona | SandboxCreator<Sandbox>;
+  readonly daytona?: Daytona;
   readonly createParams?: CreateParams;
   readonly onClose?: OnClose;
   readonly viewport?: Size;
@@ -127,12 +131,12 @@ class BrowserConnectionError extends Error { readonly name = "BrowserConnectionE
  * exercised live against a real sandbox by `examples/exerciseBrowser.ts`.
  */
 export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
-  private lease: SandboxLease<Sandbox> | undefined;
+  private lease: SandboxLease | undefined;
   private browser: Browser | undefined;
   private context: BrowserContext | undefined;
   private browserCdp: CDPSession | undefined;
   private relay: CdpRelay | undefined;
-  private signed: { readonly port: number; readonly token: string } | undefined;
+  private signed = false;
   private readonly tabs = new Map<string, Tab>();
   private readonly byPage = new Map<Page, string>();
   private readonly recent: string[] = [];
@@ -203,17 +207,18 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
       browser.lease = await SandboxLease.acquire(options.sandbox, {
         ...(options.daytona === undefined ? {} : { daytona: options.daytona }),
         ...(options.createParams === undefined ? {} : { createParams: options.createParams }),
-        defaultEnv: {}, onClose: options.onClose ?? "delete", createTimeout: options.createTimeout ?? 120,
+        onClose: options.onClose ?? "delete", createTimeout: options.createTimeout ?? 120,
+        defaultImage: ensureChromiumImage,
       });
-      // Checked on the leased sandbox rather than on the options, so it covers a borrowed public
-      // sandbox as well as one `createParams.public` asked for. A public sandbox serves every
-      // preview port to anyone who knows its id, with no token — including the debugging port this
-      // driver is about to open, which is unrestricted control of the browser. The message carries
-      // no id and no URL: a log line must not become the credential it is warning about.
-      if (browser.sandbox.public === true) warn(PUBLIC_SANDBOX);
+      // Checked on the leased sandbox rather than on the options, so it covers a borrowed sandbox
+      // as well as an owned one. A public preview port needs no token, and Chromium's debugging port
+      // would be unrestricted control of the browser. The message carries no id and no URL: a log
+      // line must not become the credential it is warning about.
+      if (await hasPublicPort(browser.sandbox)) warn(PUBLIC_SANDBOX);
       await browser.start(options.chromium ?? "chromium", options.headless ?? true);
       return browser;
     } catch (error: unknown) {
+      browser.lease?.discard();
       await browser.close();
       throw error;
     }
@@ -231,25 +236,28 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
     const lease = this.lease;
     const signed = this.signed;
     this.browser = undefined; this.context = undefined; this.browserCdp = undefined;
-    this.lease = undefined; this.signed = undefined;
+    this.lease = undefined; this.signed = false;
     if (browser !== undefined) {
       // no-excuse-ok: catch — best-effort teardown of a dead CDP connection.
       try { await browser.close(); } catch (error: unknown) { debug(`browser close step failed: ${errorName(error)}`); }
     }
     this.relay?.close(); this.relay = undefined;
     if (lease === undefined) return;
-    if (signed !== undefined) {
+    // v2 can only expire every signed URL of a sandbox at once, so a borrowed sandbox's URL, which
+    // its owner's other links would go down with, is left to run out its two minutes instead.
+    if (signed && lease.owned) {
       // no-excuse-ok: catch — expiring an already-expired credential is best effort.
-      try { await lease.sandbox.expireSignedPreviewUrl(signed.port, signed.token); }
+      try { await lease.sandbox.ports.expireSignedPreviewLinks(); }
       catch (error: unknown) { debug(`could not revoke the preview URL: ${errorName(error)}`); }
     }
     if (!lease.owned) {
       try {
+        try { await lease.sandbox.process.killAll({ tag: this.paths.tag }); }
+        catch (error: unknown) { debug(`could not stop Chromium by its tag: ${errorName(error)}`); }
         const profilePattern = this.paths.profile.replace("daytona", "[d]aytona");
-        await lease.sandbox.process.executeCommand(
+        await lease.sandbox.exec(
           `pids=$(pgrep -f ${shellQuote(profilePattern)} || true); [ -z "$pids" ] || kill $pids; rm -rf -- ${shellQuote(this.paths.profile)}`,
         );
-        await lease.sandbox.process.deleteSession(this.paths.sessionId);
       } catch (error: unknown) {
         // no-excuse-ok: catch — borrowed-sandbox cleanup must not hide release.
         debug(`could not stop Chromium in the sandbox: ${errorName(error)}`);
@@ -259,10 +267,22 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
   }
 
   private async start(binary: string, headless: boolean): Promise<void> {
-    if (this.sandbox.state !== "started") await this.sandbox.start();
-    if (!headless && (await this.sandbox.computerUse.getStatus()).status !== "active") await this.sandbox.computerUse.start();
+    await ensureRunning(this.sandbox);
+    if (!headless) await this.startDesktop();
     const port = await launch(this.sandbox, { chromium: binary, headless, ...this.paths, downloadDir: this.downloadPath, viewport: this.viewport });
     await this.connect(port);
+  }
+
+  /** A headed Chromium shows on the sandbox's desktop: started if it is not running, then waited for. */
+  private async startDesktop(): Promise<void> {
+    const computerUse = this.sandbox.computerUse;
+    const status = await computerUse.status();
+    if (status.status !== "active" && status.desktop !== "starting") await computerUse.start();
+    const deadline = performance.now() + 60_000;
+    while ((await computerUse.status()).status !== "active") {
+      if (performance.now() > deadline) throw new BrowserConnectionError("the sandbox desktop did not start within 60 seconds");
+      await new Promise<void>((resolve) => { setTimeout(resolve, 1000); });
+    }
   }
 
   /**
@@ -272,8 +292,8 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
    * that refuses a redirect on the upgrade (see `cdp.ts`) rather than at the sandbox itself.
    */
   private async connect(port: number): Promise<void> {
-    const { url, token } = await this.sandbox.getSignedPreviewUrl(port, 120);
-    this.signed = { port, token };
+    const { url } = await this.sandbox.ports.signedPreviewLink(port, { expiresInSeconds: SIGNED_URL_SECONDS });
+    this.signed = true;
     let browser: Browser;
     try {
       const base = trimTrailingSlashes(url);
@@ -545,7 +565,7 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
     const now = performance.now() / 1000; if (now - this.lastActivity + reserve < KEEP_ALIVE) return;
     this.lastActivity = now;
     // no-excuse-ok: catch — a keep-alive failure is never worth failing a call for.
-    try { await this.sandbox.refreshActivity(); } catch (error: unknown) { debug(`could not refresh the sandbox activity: ${errorName(error)}`); }
+    try { await this.sandbox.resetIdleTimer(); } catch (error: unknown) { debug(`could not refresh the sandbox activity: ${errorName(error)}`); }
   }
   private memberBound(): number { return Math.max(this.navigationMs / 1000, MAX_DURATION, SCRIPT_TIMEOUT_MS / 1000) + this.settleMs / 1000; }
 
@@ -687,10 +707,10 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
    * per upload are the price of that; they are not an accidental repetition.
    */
   private async resolveInSandbox(paths: readonly string[]): Promise<string[]> {
-    const result = await this.sandbox.process.executeCommand(`realpath -e -- ${paths.map(shellQuote).join(" ")}`); const resolved = result.result.split(/\r?\n/u).filter(Boolean);
+    const result = await this.sandbox.exec(`realpath -e -- ${paths.map(shellQuote).join(" ")}`); const resolved = result.stdout.split(/\r?\n/u).filter(Boolean);
     if (result.exitCode !== 0 || resolved.length !== paths.length) throw new UploadRefusedError("An upload path does not exist in the sandbox.");
     if (this.filePolicy !== undefined) {
-      const rootsResult = await this.sandbox.process.executeCommand(`realpath -m -- ${this.filePolicy.uploadRoots.map(shellQuote).join(" ")}`); const roots = rootsResult.result.split(/\r?\n/u).filter(Boolean);
+      const rootsResult = await this.sandbox.exec(`realpath -m -- ${this.filePolicy.uploadRoots.map(shellQuote).join(" ")}`); const roots = rootsResult.stdout.split(/\r?\n/u).filter(Boolean);
       if (rootsResult.exitCode !== 0 || roots.length !== this.filePolicy.uploadRoots.length) throw new UploadRefusedError("An upload path could not be checked against the upload directory.");
       if (!resolved.every((path) => roots.some((root) => isUnder(path, root)))) throw new UploadRefusedError("An upload path is outside the upload directory.");
     } else if (resolved.some((path, index) => path !== posix.normalize(paths[index] ?? ""))) throw new UploadRefusedError("An upload path is a link to another path; upload the file itself.");
