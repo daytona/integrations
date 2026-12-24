@@ -14,9 +14,9 @@ pip install daytona-claude-toolsets             # DaytonaComputer
 pip install 'daytona-claude-toolsets[browser]'  # + DaytonaBrowser (Playwright client only; no local browser)
 ```
 
-This release uses the Daytona SDK 2.x `v0` namespace (`daytona[v0-sdk]>=2,<3`).
+Version 2 runs on the [Daytona v2 API](https://www.daytona.com/docs/migrate-from-v0.md) through the `daytona.v2` namespace of the Daytona SDK (`daytona>=2.19,<3`, no extras needed). Existing Daytona API keys work on v2.
 
-Self-hosted / custom API URL: SDK 2.x targets Daytona Cloud only. If you need a custom API URL (self-hosted Daytona), stay on the last release built on Daytona SDK 0.x: `pip install "daytona-claude-toolsets<1"`.
+Staying on Daytona v0: if you need the v0 API on Daytona Cloud, pin the previous major, which uses the SDK's `daytona.v0` namespace: `pip install "daytona-claude-toolsets<2"`. For a self-hosted Daytona, a custom API URL, or Daytona SDK 0.x, pin `"daytona-claude-toolsets<1"`. See [Migrating from 1.x](#migrating-from-1x) for what changed.
 
 Set your keys in the environment:
 
@@ -49,20 +49,41 @@ with DaytonaBrowser(url_policy=my_policy) as browser:
         print(message)
 ```
 
-With no `sandbox` argument and no custom snapshot or image in `create_params`, each driver creates a sandbox from Daytona's default snapshot, which ships the desktop and Chromium, and deletes it when the `with` block exits.
+With no `sandbox` argument, each driver creates a sandbox and deletes it when the `with` block exits. `DaytonaComputer` boots Daytona's default image and starts its desktop (XFCE, with a terminal and Firefox). Daytona's default image has no Chromium, so `DaytonaBrowser` boots an image with Chromium that it builds in your Daytona project the first time it needs one (`daytona-claude-toolsets-chromium-<hash>`: the default image plus Chromium and fonts; building it takes well under a minute) and reuses afterwards. Pass `create_params={"image": ...}` to use your own.
 
 ## Sandbox lifecycle
 
 | | How | On `close()` |
 |---|---|---|
-| **Owned** (default) | `DaytonaComputer(create_params=CreateSandboxFromSnapshotParams(...))` (`from daytona.v0 import CreateSandboxFromSnapshotParams`), or no arguments | deleted (`on_close="stop"` stops it instead) |
-| **Borrowed** | `DaytonaComputer(sandbox)` with a running `Sandbox` | left running; `DaytonaBrowser` stops the Chromium it started |
+| **Owned** (default) | no arguments, or `create_params={...}`: keyword arguments for `Daytona().v2.create()` plus `image` | deleted (`on_close="stop"` stops it instead) |
+| **Borrowed** | `DaytonaComputer(sandbox)` with a `Sandbox` from `Daytona().v2.create()` or `.get()` | left running; `DaytonaBrowser` stops the Chromium it started |
 
-`close()` is idempotent and safe after a failed construction: a sandbox created before the failure is still removed. Sandboxes the drivers create always carry the label `created-by=daytona-claude-toolsets`, so a leftover one can be found and removed by it; `create_params.labels` adds your own labels but cannot change that one. Keyword arguments the drivers don't define (`confirm`, `configs`, `url_policy`, `file_policy`, `tool_configs`) go to the SDK unchanged.
+```python
+from daytona_claude_toolsets import DaytonaComputer
 
-Daytona auto-stops an idle sandbox, and counts only interactions made through the SDK — not traffic through a preview URL, which is how `DaytonaBrowser` reaches Chromium. It therefore makes a best-effort refresh of the sandbox's activity **around each browser member call**, counting the waiting that member is about to do rather than only the gap since the last one, so a successful refresh keeps any single call's quiet window within 45 seconds. A refresh failure is logged at debug level and does not fail the browser call, so Daytona can still stop the sandbox in that case. The refresh also covers a busy tool-calling loop, not an idle one: the driver refreshes nothing between calls, so a pause in the model loop (or in your own code) that is longer than the auto-stop interval can still stop the sandbox underneath you, and so can a single navigation if you raise `navigation_timeout` past that interval. It never changes the sandbox's auto-stop interval, so a borrowed sandbox keeps the lifecycle you configured.
+computer = DaytonaComputer(
+    confirm=my_confirm,
+    resolution=(1920, 1080),
+    create_params={
+        "region": "us-east-iad-2",
+        "labels": {"team": "qa"},
+        "env": {"TZ": "UTC"},
+        "lifecycle_policy": {"timeout_seconds": 3600},  # merged over the defaults below
+    },
+)
+```
 
-`AsyncDaytonaComputer` takes the same arguments through `await AsyncDaytonaComputer.create(...)`, for `AsyncAnthropic`. There is no async browser driver yet.
+`create_params` takes the options of [`Daytona().v2.create()`](https://www.daytona.com/docs/sandboxes.md) (`env`, `labels`, `resources`, `network_policy`, `lifecycle_policy`, `region`, `user`, ...) and `image`, an image name or `img_` id. `wait_seconds` is set from `create_timeout`. The caller's dict is not changed.
+
+Daytona v2 always ends a sandbox after its lifetime, and without a lifecycle policy that lifetime is your project's default or 300 seconds. So every sandbox a driver creates gets one: a lifetime of **one day** and an idle timeout of **15 minutes**, each **deleting** the sandbox. A `lifecycle_policy` in `create_params` is laid over those defaults key by key. `on_close="stop"` creates the sandbox **persistent** (v2 can only stop a persistent sandbox) and makes both timeouts stop it instead; it is refused together with `persistent=False`. Daytona v2 never deletes a stopped sandbox by itself, so delete it when you are done.
+
+A borrowed sandbox that is stopped is started, and a paused one is resumed with its memory; its desktop is started if it is not running, at `resolution` when you pass one, else at the size its owner last chose. A running desktop is left at its size.
+
+`close()` is idempotent and safe after a failed construction: a sandbox created before the failure is still removed. Sandboxes the drivers create always carry the label `created-by=daytona-claude-toolsets`, so a leftover one can be found and removed by it (`Daytona().v2.search_iter(labels={"created-by": "daytona-claude-toolsets"})`); `create_params["labels"]` adds your own labels but cannot change that one. Keyword arguments the drivers don't define (`confirm`, `configs`, `url_policy`, `file_policy`, `tool_configs`) go to the SDK unchanged.
+
+Daytona's idle timeout counts requests through the SDK, and traffic through a preview URL only while data flows. `DaytonaBrowser` reaches Chromium through a preview URL, so a long model turn, or a member that waits on a page, sends nothing. It therefore resets the sandbox's idle timer (`reset_idle_timer()`) as a best effort **around each browser member call**, counting the waiting that member is about to do rather than only the gap since the last one, so a successful reset keeps any single call's quiet window within 45 seconds. A reset failure is logged at debug level and does not fail the browser call. The reset covers a busy tool-calling loop, not an idle one: the driver resets nothing between calls, so a pause in the model loop (or in your own code) longer than the idle timeout can still end the sandbox underneath you, and so can a single navigation if you raise `navigation_timeout` past it. It never changes the sandbox's lifecycle policy, so a borrowed sandbox keeps the one you configured. Neither the idle reset nor activity extends the one-day lifetime.
+
+`AsyncDaytonaComputer` takes the same arguments through `await AsyncDaytonaComputer.create(...)`, for `AsyncAnthropic`. Its `sandbox` is the Daytona SDK's synchronous handle, and the synchronous client refuses to run inside an event loop, so call it in a worker thread from async code (`await asyncio.to_thread(computer.sandbox.exec, "ls")`). There is no async browser driver yet, but `DaytonaBrowser` runs Playwright on a thread of its own, so it can be called from inside an event loop (each call blocks it).
 
 ## What's implemented
 
@@ -71,15 +92,14 @@ Daytona auto-stops an idle sandbox, and counts only interactions made through th
 | Members | How |
 |---|---|
 | `screenshot`, `zoom` | Computer Use screenshots. `zoom` crops the real screen and scales the crop up to a screenshot's size. |
-| `left_click`, `right_click`, `middle_click`, `double_click` (plain), `mouse_move`, `cursor_position` | Native Computer Use mouse API; plain single/double clicks use `double` and work on older daemons too. |
-| `triple_click`, clicks with modifiers, `left_mouse_down`, `left_mouse_up`, `left_click_drag` (including modifier chords), `scroll` (all directions, including modifier chords) | Native Computer Use mouse API; migrated options are capability-probed and require a sandbox with native mouse hold endpoints. A click, drag or scroll chord holding a non-modifier key token uses XTest instead. |
-| `type` | One native Computer Use keyboard call, including tabs; capability-probed and requires the native keyboard hold endpoints. |
-| `key` | `key` takes xdotool-style names (`Return`, `Page_Up`, `ctrl+s`, `exclam`, single characters) and space-separated sequences. Named Daytona keys go through the native keyboard press; verified-correct numpad digits, decimal, equal and lock are capability-probed, while numpad Enter and operators use their `KP_*` X keysyms because daemon 0.222.1's native press emits the wrong characters. A single character with no named key is typed; modifier-only chords (`super`, `ctrl+alt`) and keysyms with no Daytona key name (`XF86…`) use XTest. |
-| `hold_key` | Native keyboard down, in-process sleep, and reverse-order up; capability-probed. An exotic keysym with no Daytona key name uses XTest. |
+| `left_click`, `right_click`, `middle_click`, `double_click`, `triple_click`, `mouse_move`, `cursor_position`, `left_mouse_down`, `left_mouse_up`, `left_click_drag`, `scroll` (all four directions) | Computer Use mouse API: click counts, held buttons, and modifier chords held during clicks, drags and scrolls. A plain key in the chord (`shift+a` + click) is held with the keyboard's own down and up around the mouse call. |
+| `type` | Computer Use keyboard, in calls of up to 4,000 characters, tabs and newlines included. |
+| `key` | xdotool-style names (`Return`, `Page_Up`, `ctrl+s`, `exclam`, single characters) and space-separated sequences. Keys the Computer Use keyboard names (Enter, Tab, Escape, arrows, Home/End, Page Up/Down, Insert, Delete, F1–F12, characters on the keymap) go through it; a modifier on its own (`super`, `ctrl+alt`) is pressed and released with its down and up. A single character off the keymap is typed. The keys it has no name for — every numpad key (`KP_Enter`, `KP_Add`, `KP_5` ...), F13–F24, Caps Lock, Num Lock, Menu, `XF86…` media keys and other X keysym names — are sent as X keysyms with XTest. |
+| `hold_key` | Keyboard down, a sleep in your process, and up in reverse order (released even when the hold fails). A key with no Computer Use name is held with XTest. |
 | `wait` | sleeps in your process |
 
 - **Coordinates** off the screen are refused with an error, never clamped.
-- **Scaling**: owned sandboxes run at 1280×800 (`resolution=`). A larger screen is scaled into `max_screenshot_size` (default 1920×1200), and the model's coordinates are scaled back.
+- **Scaling**: owned sandboxes run at 1280×720 (`resolution=`: 1024×768, 1280×720 or 1920×1080, the sizes the Computer Use API starts). A larger screen is scaled into `max_screenshot_size` (default 1920×1200), and the model's coordinates are scaled back.
 - **Freshness**: a screenshot waits `settle_delay` (0.3 s) after the last input.
 - **Bounds**: `wait` and `hold_key` take 0–30 s, `key` repeats 1–100, `scroll` 1–50 notches.
 
@@ -105,17 +125,17 @@ Before running either toolset, read **"Running a browser toolset safely"** / **"
 
 1. **URL policy.** Pass `url_policy`. Nothing is checked without one, and the SDK ships no policy: an unchecked run reaches whatever the sandbox's network reaches, services local to it included. The driver keeps that SDK behaviour rather than inventing a default, but `DaytonaBrowser()` logs one warning when it is given no policy, so an omission does not pass unnoticed. Passing `url_policy=None` installs a policy that refuses everything, which is the useful shape for a locked-down run, and warns about nothing.
 2. **Request interception.** The driver applies the same `url_policy` to every request a page makes (with `member=None`), with service workers blocked so they can't bypass it. A page-started navigation it refuses reaches the model as "A navigation was refused." WebSocket handshakes go through the same policy on their own hook (a refused one is closed before it reaches the network). Playwright follows a redirect without routing it again, so interception sees first hops only; the driver therefore asks the policy once more about the address a page actually landed on. For `navigate` that refuses the call; for a navigation a click or a script started, the tab is taken back to a blank page before the next member runs and the model is told the navigation was refused. A sub-resource's redirect chain and the requests and sockets a shared worker makes are still outside it. Each intercepted request also makes a round trip to your process, which slows heavy pages. Allow the CDNs a site needs, or pages render without them.
-3. **Egress.** The sandbox's network is the backstop. Daytona applies your organization's network tier. On tiers that allow it, set `domain_allow_list`, `network_allow_list` or `network_block_all` in `create_params`. Chromium also runs with Local Network Access checks on.
+3. **Egress.** The sandbox's network is the backstop. Daytona applies your organization's network tier. On tiers that allow it, set `network_policy` in `create_params` (`{"allow_domains": [...]}`, `{"allow_cidrs": [...]}` or `{"block_all": True}`). Chromium also runs with Local Network Access checks on. The first browser in a project needs Debian's package mirrors to build its image.
 4. **Files.** Uploads are refused unless you pass a `DaytonaFilePolicy`, and `BetaLocalFilePolicy` is refused because it checks paths on your machine, not in the sandbox. Downloads stay in the sandbox.
 5. **Approval.** Gate consequential members with `confirm`. The SDK requires it for `javascript_exec` and `file_upload`, and for the computer's `type`, `key` and `hold_key`. `javascript_exec` runs in the page's own world, so an enabled one is the model acting as the page: it reads whatever the page can, and the URL policy does not contain it — that policy decides which addresses may be opened and requested, not what a script may touch in a page already open. It stays disabled unless you enable it in `configs`.
 6. **Isolation.** Each driver gets its own sandbox by default. Chromium starts with a fresh profile and a scrubbed environment (`env -i`). Its own sandbox is off (`--no-sandbox`): it cannot start as root, and as a regular user it needs user namespaces that Daytona sandboxes don't let it create, so the Daytona sandbox is the isolation boundary. Its debugging port listens on loopback inside the sandbox, and is one the kernel chose: the driver reads it back from `DevToolsActivePort` in that fresh profile, so on a borrowed sandbox it can never attach to a browser someone else started.
-   - **Not a public sandbox.** Do not run either driver in a sandbox created with `public=True`. Live verification shows that a public sandbox's preview URLs need no authentication at all, so anyone who knows the sandbox id reaches every preview port on it — including Chromium's debugging port, which is unrestricted control of the browser, and noVNC on port 6080, which is the desktop. Sandboxes are private by default; leave them that way. Both drivers warn at construction when the sandbox they leased is public, but neither refuses to run on one.
+   - **No public ports.** Daytona v2 makes ports public one by one (`sandbox.ports.expose(port, public=True)`), and a public port needs no authentication at all. Do not make the desktop's ports public (its VNC server on 5900 has no password) or any port of a browser sandbox (the relay in front of Chromium's debugging port listens on a free port, and reaching it is unrestricted control of the browser). Ports are private by default; leave them that way. Both drivers warn at construction when the sandbox they borrow has a public port, but neither refuses to run on one.
 
-How the browser is reached: the driver connects through a **short-lived signed preview URL scoped to the debugging port**, and never sends the sandbox-wide preview token. That URL expires two minutes after it is issued — an established connection outlives that — and `close()` revokes it. It never appears in logs or error text, and member errors are fixed phrases (`The navigation failed (net::ERR_NAME_NOT_RESOLVED).`) with no URLs, paths or exception text.
+How the browser is reached: Chromium's debugging port listens on loopback only, which Daytona's preview proxy cannot reach, so the driver starts a small relay next to it in the sandbox (Python, from the sandbox's `python3`, under the same process tag as Chromium). The relay listens on a free port and forwards to Chromium, giving each request Chromium's own address as its `Host`. The driver connects to the relay through a **short-lived signed preview URL scoped to the relay's port**, and never sends a sandbox-wide preview token. That URL expires two minutes after it is issued — an established connection outlives that. On a sandbox the driver created, `close()` also revokes it; Daytona v2 revokes every signed preview URL of a sandbox at once, so on a borrowed sandbox the driver leaves its owner's URLs alone and lets its own expire. It never appears in logs or error text, and member errors are fixed phrases (`The navigation failed (net::ERR_NAME_NOT_RESOLVED).`) with no URLs, paths or exception text.
 
-The CDP connection goes only to the scheme, host and port of that signed URL. Chromium's `/json/version` answer comes from inside the sandbox, so the driver takes nothing from it but the `/devtools/browser/<id>` path, and refuses an answer in any other shape before connecting. The version request follows no redirects. Playwright connects to a single-use relay on `127.0.0.1` in your process rather than to the sandbox. The relay opens the WebSocket to the signed URL itself, and fails the connection on any answer other than `101 Switching Protocols`, so a redirect on the upgrade cannot move it to another host.
+The CDP connection goes only to the scheme, host and port of that signed URL. Chromium's `/json/version` answer comes from inside the sandbox, so the driver takes nothing from it but the `/devtools/browser/<id>` path, and refuses an answer in any other shape before connecting. The version request follows no redirects. Playwright connects to a single-use relay on `127.0.0.1` in your process rather than to the sandbox. That relay opens the WebSocket to the signed URL itself, and fails the connection on any answer other than `101 Switching Protocols`, so a redirect on the upgrade cannot move it to another host.
 
-That covers the driver's own credential, not the sandbox's. The sandbox-wide preview token `get_preview_link` hands back is not scoped to a port: it reaches the debugging port as well, and every other preview port with it, the toolbox and terminal included. Treat that token as a credential for the whole running sandbox — keep it out of logs, out of error text and out of anything a model can read.
+That covers the driver's own credential, not the sandbox's. Any other preview link to the sandbox (`sandbox.ports.preview_link(port)`) is a credential for that port, and the sandbox's access tokens reach more. Keep them out of logs, out of error text and out of anything a model can read.
 
 ### Files
 
@@ -125,7 +145,7 @@ from daytona_claude_toolsets import DaytonaBrowser, DaytonaFilePolicy
 browser = DaytonaBrowser(
     configs={"file_upload": {"enabled": True}},
     confirm=my_confirm,
-    file_policy=DaytonaFilePolicy(upload_roots=["/home/daytona/uploads"], expose_download_paths=True),
+    file_policy=DaytonaFilePolicy(upload_roots=["/root/uploads"], expose_download_paths=True),
 )
 ```
 
@@ -133,10 +153,8 @@ Upload paths are sandbox paths. The policy admits absolute paths under a root, w
 
 ## Limitations
 
-- **Computer platform floor:** migrated members (triple/multi-click, modifier clicks/drags/scrolls, horizontal scroll, `left_mouse_down`/`up`, `hold_key`, `type`, and native-routed numpad digits/decimal/equal/lock) need a sandbox on a Daytona version with the native mouse/keyboard hold endpoints. Older sandboxes return a `ToolError` telling you to recreate the sandbox. XTest remains for numpad Enter/operators, exotic keysyms without a Daytona key name and mouse click/drag/scroll chords holding a non-modifier key token.
-  - A sandbox created from a custom or older **image** may run an older daemon than the default snapshot does: `daytonaio/sandbox:latest` came up on daemon 0.217.0, where the capability probe gets a 404 and every migrated member returns that `ToolError`. Use the default snapshot (`create_params` omitted, or `CreateSandboxFromSnapshotParams()`) unless you have a reason not to.
-- **Browser:** frames are not traversed by `read_page`/`find`/`get_page_text`. `find` is keyword-based. A dropped CDP connection is not re-established, so build a new `DaytonaBrowser`. Use it from one thread, outside an asyncio event loop (Playwright's sync API).
-- **Both:** the default sandbox user's login shell is `/bin/sh`, so a terminal the model opens has no line editing (`ctrl+a` arrives as `^A`).
+- **Computer:** the XTest fallback needs `python3` in the sandbox (Daytona's default image has it) and uses the desktop's own X libraries. A keysym XTest sends that is not on the desktop's keymap is mapped onto a spare key for that one call.
+- **Browser:** frames are not traversed by `read_page`/`find`/`get_page_text`. `find` is keyword-based. A dropped CDP connection is not re-established, so build a new `DaytonaBrowser`. Use it from one thread at a time. A borrowed sandbox needs Chromium and `python3` on `PATH`. Building the browser image needs an API key that may create images.
 
 ## Examples
 
@@ -146,6 +164,28 @@ Upload paths are sandbox paths. The policy admits absolute paths under a root, w
 | [`examples/run_browser.py`](examples/run_browser.py) | Model-driven browser task with an example URL policy (`ALLOWED_DOMAINS`) |
 | [`examples/exercise_computer.py`](examples/exercise_computer.py) | No model: every computer member against a real sandbox, results and refusals asserted |
 | [`examples/exercise_browser.py`](examples/exercise_browser.py) | No model: every browser member against pages served inside a real sandbox |
+
+The `exercise_*` scripts add the labels in `EXERCISE_LABELS` (`key=value,key=value`) to every sandbox they create.
+
+## Migrating from 1.x
+
+Version 2 moves from the Daytona v0 API to v2. The toolsets, their members and what the model sees are unchanged; these settings changed:
+
+| 1.x (Daytona v0) | 2.x (Daytona v2) |
+|---|---|
+| `daytona[v0-sdk]>=2,<3` | `daytona>=2.19,<3` (v2 namespace, no extras) |
+| `sandbox=` a `daytona.v0.Sandbox` | `sandbox=` a `daytona.v2.Sandbox` (`Daytona().v2.create()` / `.get()`) |
+| `create_params=CreateSandboxFromSnapshotParams(...)` / `CreateSandboxFromImageParams(...)` | `create_params={...}`: `Daytona().v2.create()` options plus `image` (v0 snapshots are v2 images: pass an image name or `img_` id) |
+| `env_vars`, `labels`, `os_user`, `domain_allow_list` / `network_allow_list` / `network_block_all` | `env`, `labels`, `user`, `network_policy` |
+| `auto_stop_interval` and Daytona's defaults (stop after 15 idle minutes) | Explicit lifecycle: one-day lifetime and 15-minute idle timeout, both **deleting** the sandbox; override with `create_params["lifecycle_policy"]` |
+| `on_close="stop"` | Creates the sandbox persistent, and the timeouts stop it instead of deleting it |
+| `resolution=(1280, 800)` (default; owned sandboxes only, set with `VNC_RESOLUTION`) | 1280×720 by default; `resolution` is one of 1024×768, 1280×720, 1920×1080, and also sizes a borrowed sandbox's desktop that the driver starts |
+| Default snapshot: user `daytona`, home `/home/daytona`, desktop and Chromium in the image | Default image `daytona-base`: user `root`, home `/root`, desktop as a platform add-on (XFCE, terminal, Firefox), no Chromium: the browser builds its own image once per project |
+| Sandbox-wide `public=True` warning | Warning when the borrowed sandbox has a public port |
+| Capability probe and "recreate the sandbox" error for older daemons | Removed: every member uses the v2 Computer Use API |
+| XTest for modifier-only chords and for plain keys held during clicks | The Computer Use keyboard's down and up; XTest only for keys it has no name for (all numpad keys now) |
+| `close()` revoked the browser's signed preview URL | Only on a sandbox the driver created (v2 revokes every signed URL of a sandbox at once) |
+| `DaytonaBrowser` used from one thread, outside an event loop | Playwright runs on the driver's own thread; your thread stays free for the Daytona SDK |
 
 ## Development
 

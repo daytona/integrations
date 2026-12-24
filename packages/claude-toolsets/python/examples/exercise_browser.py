@@ -14,6 +14,7 @@ as `is_error`. Every `browser_state` block is checked against the API's rules. F
 a sandbox passed in by the caller survives `close()` with the driver's Chromium stopped.
 
 The first mismatch ends the script with a failed assertion (exit status 1). Needs `DAYTONA_API_KEY`.
+`EXERCISE_LABELS="team=qa,run=42"` adds labels to every sandbox it creates, to find them by.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import re
 import sys
 import time
@@ -30,8 +32,8 @@ from urllib.parse import urlsplit
 from anthropic.tools import ToolError
 from anthropic.tools.browser import BetaURLContext
 from anthropic.types.beta import BetaToolResultBlockParam, BetaToolUseBlock
-from daytona import Daytona
-from daytona.v0 import CreateSandboxFromSnapshotParams, Sandbox, SessionExecuteRequest
+from daytona import Daytona, DaytonaNotFoundError
+from daytona.v2 import Sandbox
 from PIL import Image
 
 from daytona_claude_toolsets import DaytonaBrowser, DaytonaFilePolicy
@@ -153,6 +155,12 @@ def refused(browser: DaytonaBrowser, name: str, input: dict[str, object], phrase
     ), f"expected that {name} {input} is refused with {phrase!r}"
 
 
+def labels() -> dict[str, str]:
+    """`EXERCISE_LABELS` (`key=value,key=value`) as the labels of every sandbox this creates."""
+    pairs = (item.partition("=") for item in os.environ.get("EXERCISE_LABELS", "").split(","))
+    return {key.strip(): value.strip() for key, _, value in pairs if key.strip()}
+
+
 def ref_of(tree: str, needle: str) -> str:
     line = next((line for line in tree.splitlines() if needle in line), "")
     match = re.search(r"\[(ref_\d+)\]", line)
@@ -165,17 +173,11 @@ def js(browser: DaytonaBrowser, script: str, **extra: object) -> str:
 
 
 def serve(sandbox: Sandbox) -> None:
-    sandbox.fs.upload_file(INDEX.encode(), "/tmp/exercise-index.html")
-    sandbox.fs.upload_file(SERVER.encode(), "/tmp/exercise-server.py")
-    sandbox.process.create_session("exercise-server")
-    sandbox.process.execute_session_command(
-        "exercise-server",
-        SessionExecuteRequest(
-            command="python3 /tmp/exercise-server.py /tmp/exercise-index.html", run_async=True
-        ),
-    )
+    sandbox.fs.write_bytes("/tmp/exercise-index.html", INDEX.encode())
+    sandbox.fs.write_bytes("/tmp/exercise-server.py", SERVER.encode())
+    sandbox.process.start("python3 /tmp/exercise-server.py /tmp/exercise-index.html")
     for _ in range(40):
-        if sandbox.process.exec(f"curl -sf -o /dev/null {ORIGIN}/").exit_code == 0:
+        if sandbox.exec(f"curl -sf -o /dev/null {ORIGIN}/", timeout=30).exit_code == 0:
             return
         time.sleep(0.25)
     raise RuntimeError("the exercise's page server did not start")
@@ -183,9 +185,10 @@ def serve(sandbox: Sandbox) -> None:
 
 def exercise(browser: DaytonaBrowser) -> None:
     serve(browser.sandbox)
-    browser.sandbox.process.exec(
+    browser.sandbox.exec(
         f"mkdir -p {UPLOADS} && printf 'hello upload' > {UPLOADS}/hello.txt && "
-        f"ln -sf /etc/passwd {UPLOADS}/escape.txt"
+        f"ln -sf /etc/passwd {UPLOADS}/escape.txt",
+        timeout=30,
     )
 
     # navigation
@@ -359,7 +362,7 @@ def exercise(browser: DaytonaBrowser) -> None:
     assert (
         completed and completed[0]["url"] == f"{ORIGIN}/file.txt" and "path" not in completed[0]
     ), seen
-    listing = browser.sandbox.process.exec(f"cat {browser.download_dir}/*").result
+    listing = browser.sandbox.exec(f"cat {browser.download_dir}/*", timeout=30).stdout
     assert (
         "downloaded content" in listing
     ), "expected the download in the sandbox's download directory"
@@ -447,37 +450,49 @@ def main() -> None:
         "confirm": lambda context: True,  # no one is at the terminal: approve every call
     }
     try:
-        browser = DaytonaBrowser(**options)
+        browser = DaytonaBrowser(create_params={"labels": labels()}, **options)
     except Exception as error:
         print(f"error: {type(error).__name__}: {error}", file=sys.stderr)
         sys.exit(1)
     sandbox_id = browser.sandbox.id
-    print(f"sandbox {sandbox_id}")
+    image = browser.sandbox.image
+    print(f"sandbox {sandbox_id}, image {image}")
     with browser:
         exercise(browser)
     browser.close()
     time.sleep(2)
     try:
-        state = str(Daytona().v0.get(sandbox_id).state)
-    except Exception:
+        state = str(Daytona().v2.get(sandbox_id).state)
+    except DaytonaNotFoundError:
         state = "gone"
     assert "destroy" in state or state == "gone", f"expected the owned sandbox deleted: {state}"
 
     # A sandbox the caller passes in survives close(); the driver's Chromium does not.
-    borrowed = Daytona().v0.create(
-        CreateSandboxFromSnapshotParams(labels={"created-by": "daytona-claude-toolsets"})
+    # It boots the image with Chromium the driver built (or found) for the first browser.
+    assert image is not None, "expected the owned sandbox to report its image"
+    borrowed = Daytona().v2.create(
+        image.id,
+        labels={"created-by": "daytona-claude-toolsets", **labels()},
+        lifecycle_policy={
+            "timeout_seconds": 3600,
+            "on_timeout": "delete",
+            "idle_expiry_seconds": 900,
+            "on_idle_timeout": "delete",
+        },
     )
+    print(f"\nborrowed sandbox {borrowed.id}")
     try:
         with DaytonaBrowser(borrowed, url_policy=policy) as browser:
             answered(browser, "navigate", {"url": "about:blank"})
-        borrowed.refresh_data()
-        assert str(getattr(borrowed.state, "value", borrowed.state)) == "started"
+        # Still there and still running commands. (Its state is not read back: right after a
+        # fast create, the API can report a running sandbox as "creating" for a while.)
+        assert borrowed.exec("true", timeout=60).exit_code == 0
         # `[d]aytona-claude-toolsets-`: the shell running this very command has the pattern in
         # its own command line, and `pgrep -f` matches that too, so a plain pattern always finds
         # itself and the check can never pass. The bracket matches the same literal text without
         # matching the pattern as written.
         pattern = "pgrep -f '[d]aytona-claude-toolsets-' || true"
-        running = borrowed.process.exec(pattern).result.strip()
+        running = borrowed.exec(pattern, timeout=60).stdout.strip()
         assert not running, f"expected the driver's Chromium stopped: {running}"
     finally:
         borrowed.delete()

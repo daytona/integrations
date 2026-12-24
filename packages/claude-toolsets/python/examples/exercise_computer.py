@@ -13,12 +13,14 @@ screenshot sizes) are there, and calls that should be refused come back as `is_e
 that a sandbox passed in by the caller survives `close()`.
 
 The first mismatch ends the script with a failed assertion (exit status 1). Needs `DAYTONA_API_KEY`.
+`EXERCISE_LABELS="team=qa,run=42"` adds labels to every sandbox it creates, to find them by.
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import os
 import struct
 import sys
 import time
@@ -26,10 +28,23 @@ from typing import Any
 
 from anthropic.tools.computer import BetaAbstractComputerToolset20260801
 from anthropic.types.beta import BetaToolResultBlockParam, BetaToolUseBlock
-from daytona import Daytona
-from daytona.v0 import CreateSandboxFromSnapshotParams, DaytonaError, SessionExecuteRequest
+from daytona import Daytona, DaytonaNotFoundError
 
 from daytona_claude_toolsets import DaytonaComputer
+
+TERMINAL = (
+    # The desktop is a platform add-on: its programs are under /opt/rlp/addons, and its display is
+    # the X socket there is (`exec` does not set DISPLAY).
+    "d=$(ls /tmp/.X11-unix | sed -n 's/^X//p' | sort -n | head -n 1); "
+    "DISPLAY=:$d PATH=/opt/rlp/addons/computeruse/bin:$PATH "
+    "xfce4-terminal --geometry=100x30+40+40 --command=bash >/dev/null 2>&1"
+)
+
+
+def labels() -> dict[str, str]:
+    """`EXERCISE_LABELS` (`key=value,key=value`) as the labels of every sandbox this creates."""
+    pairs = (item.partition("=") for item in os.environ.get("EXERCISE_LABELS", "").split(","))
+    return {key.strip(): value.strip() for key, _, value in pairs if key.strip()}
 
 
 def call(
@@ -108,9 +123,9 @@ def read_file(computer: DaytonaComputer, path: str, timeout: float = 10) -> str:
     """What a command typed into the terminal wrote, once it has run."""
     deadline = time.monotonic() + timeout
     while True:
-        result = computer.sandbox.process.exec(f"cat {path} 2>/dev/null")
-        if result.result.strip() or time.monotonic() > deadline:
-            return result.result.strip()
+        result = computer.sandbox.exec(f"cat {path} 2>/dev/null", timeout=30)
+        if result.stdout.strip() or time.monotonic() > deadline:
+            return result.stdout.strip()
         time.sleep(0.5)
 
 
@@ -129,19 +144,8 @@ def exercise(computer: DaytonaComputer) -> None:
         computer.height,
     ), "expected that screenshot is a PNG of the whole screen"
 
-    # A bash terminal (the sandbox user's login shell is /bin/sh, which has no line editing) to type
-    # into, opened on the desktop by the harness, not by the model.
-    sandbox = computer.sandbox
-    sandbox.process.create_session("exercise-terminal")
-    sandbox.process.execute_session_command(
-        "exercise-terminal",
-        SessionExecuteRequest(
-            command=(
-                "DISPLAY=:0 xfce4-terminal --geometry=100x30+40+40 --command=bash >/dev/null 2>&1"
-            ),
-            run_async=True,
-        ),
-    )
+    # A bash terminal to type into, opened on the desktop by the harness, not by the model.
+    computer.sandbox.process.start(TERMINAL)
     time.sleep(4)
     answered(computer, "left_click", {"coordinate": [300, 200]}, exercised)
 
@@ -171,6 +175,21 @@ def exercise(computer: DaytonaComputer) -> None:
     answered(computer, "key", {"text": "KP_Enter"}, exercised)
     answered(computer, "key", {"text": "XF86AudioPlay"}, exercised)
     assert read_file(computer, "/tmp/exercise-keys.txt") == "x!", "expected the key sequence"
+
+    # Numpad keys have no name in the Computer Use API, so they go out as X keysyms.
+    answered(computer, "type", {"text": "echo "}, exercised)
+    answered(computer, "key", {"text": "KP_4 KP_2 KP_Add KP_1"}, exercised)
+    answered(computer, "type", {"text": " > /tmp/exercise-numpad.txt"}, exercised)
+    answered(computer, "key", {"text": "KP_Enter"}, exercised)
+    assert read_file(computer, "/tmp/exercise-numpad.txt") == "42+1", "expected the numpad keys"
+
+    # A modifier on its own, and a plain key held through a click: both go through the keyboard's
+    # own down and up. The held key types into the terminal; ctrl+u clears the line again.
+    answered(computer, "key", {"text": "shift"}, exercised)
+    answered(computer, "left_click", {"coordinate": [300, 200], "text": "x"}, exercised)
+    answered(computer, "key", {"text": "ctrl+u"}, exercised)
+    answered(computer, "type", {"text": "echo held-ok > /tmp/exercise-held.txt\n"}, exercised)
+    assert read_file(computer, "/tmp/exercise-held.txt") == "held-ok", "expected no key left held"
 
     second = call(computer, "screenshot", {}, exercised)
     assert png_of(second) != png_of(first), "expected that the screen changed after the typing"
@@ -224,6 +243,7 @@ def exercise(computer: DaytonaComputer) -> None:
 
     # keys held and waits
     answered(computer, "hold_key", {"text": "shift", "duration": 1}, exercised)
+    answered(computer, "hold_key", {"text": "KP_Add", "duration": 0}, exercised)
     answered(computer, "wait", {"duration": 1}, exercised)
 
     # zoom: a 200x100 region comes back scaled up, keeping its shape, within a screenshot's size
@@ -264,7 +284,7 @@ def exercise(computer: DaytonaComputer) -> None:
 def main() -> None:
     try:
         # No one is at the terminal, so this confirm approves every call.
-        computer = DaytonaComputer(confirm=lambda context: True)
+        computer = DaytonaComputer(confirm=lambda context: True, create_params={"labels": labels()})
     except Exception as error:  # no Daytona credentials, or the sandbox did not come up
         print(f"error: {type(error).__name__}: {error}", file=sys.stderr)
         sys.exit(1)
@@ -274,7 +294,7 @@ def main() -> None:
         exercise(computer)
     computer.close()  # a second close is a no-op
     time.sleep(2)
-    state = Daytona().v0.get(sandbox_id).state if _exists(sandbox_id) else "gone"
+    state = Daytona().v2.get(sandbox_id).state if _exists(sandbox_id) else "gone"
     assert state in (
         "gone",
         "destroyed",
@@ -283,28 +303,42 @@ def main() -> None:
 
     # A desktop larger than the screenshot budget: screenshots are scaled down, and the model's
     # coordinates are scaled back up to the real screen.
-    with DaytonaComputer(resolution=(2560, 1440), confirm=lambda context: True) as computer:
-        assert (computer.width, computer.height) == (1920, 1080), "expected a 0.75 scale"
+    with DaytonaComputer(
+        resolution=(1920, 1080),
+        max_screenshot_size=(1280, 720),
+        confirm=lambda context: True,
+        create_params={"labels": labels()},
+    ) as computer:
+        print(f"\nsandbox {computer.sandbox.id}: screen {computer.width}x{computer.height}")
+        assert (computer.width, computer.height) == (1280, 720), "expected a 2/3 scale"
         shot = png_size(png_of(call(computer, "screenshot", {})))
-        assert shot == (1920, 1080), f"expected the screenshot scaled to 1920x1080: {shot}"
-        answered(computer, "mouse_move", {"coordinate": [960, 540]})
-        real = computer.sandbox.computer_use.mouse.get_position()
-        assert (real.x, real.y) == (1280, 720), f"expected the real pointer at 1280,720: {real}"
+        assert shot == (1280, 720), f"expected the screenshot scaled to 1280x720: {shot}"
+        answered(computer, "mouse_move", {"coordinate": [640, 360]})
+        real = computer.sandbox.computer_use.mouse.position()
+        assert (real.x, real.y) == (960, 540), f"expected the real pointer at 960,540: {real}"
         position = answered(computer, "cursor_position", {})
-        assert "X=960,Y=540" in position.replace(" ", ""), f"expected 960,540: {position}"
-        refused(computer, "left_click", {"coordinate": [1920, 100]}, "outside the 1920x1080")
+        assert "X=640,Y=360" in position.replace(" ", ""), f"expected 640,360: {position}"
+        refused(computer, "left_click", {"coordinate": [1280, 100]}, "outside the 1280x720")
 
     # A sandbox the caller passes in is not the driver's to delete.
     daytona = Daytona()
-    borrowed = daytona.v0.create(
-        CreateSandboxFromSnapshotParams(labels={"created-by": "daytona-claude-toolsets"})
+    borrowed = daytona.v2.create(
+        labels={"created-by": "daytona-claude-toolsets", **labels()},
+        lifecycle_policy={
+            "timeout_seconds": 3600,
+            "on_timeout": "delete",
+            "idle_expiry_seconds": 900,
+            "on_idle_timeout": "delete",
+        },
     )
+    print(f"\nborrowed sandbox {borrowed.id}")
     try:
         with DaytonaComputer(borrowed, confirm=lambda context: True) as computer:
             call(computer, "screenshot", {})
-        borrowed.refresh_data()
+        # Still there and still running commands. (Its state is not read back: right after a
+        # fast create, the API can report a running sandbox as "creating" for a while.)
         assert (
-            str(getattr(borrowed.state, "value", borrowed.state)) == "started"
+            borrowed.exec("true", timeout=60).exit_code == 0
         ), "expected that a passed-in sandbox survives close()"
     finally:
         borrowed.delete()
@@ -318,10 +352,8 @@ def _exists(sandbox_id: str) -> bool:
     API error or a bad credential satisfy the deletion check while the sandbox is still running.
     """
     try:
-        Daytona().v0.get(sandbox_id)
-    except DaytonaError as error:
-        if error.status_code != 404:
-            raise
+        Daytona().v2.get(sandbox_id)
+    except DaytonaNotFoundError:
         return False
     return True
 
