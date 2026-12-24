@@ -295,7 +295,7 @@ const exerciseBorrowedSandbox = async (): Promise<void> => {
   }
 };
 
-const main = async (): Promise<void> => {
+const run = async (): Promise<void> => {
   const borrowed = await borrowedSandbox();
   let computer: DaytonaComputer;
   try {
@@ -318,19 +318,24 @@ const main = async (): Promise<void> => {
   await computer.close(); // a second close is a no-op
   await sleep(2);
 
+  if (borrowed === undefined) {
+    const state = await stateOfSandbox(sandboxId);
+    assert.ok(["destroyed", "destroying"].includes(state), `expected the owned sandbox deleted: ${state}`);
+    await exerciseScaledDesktop();
+    await exerciseBorrowedSandbox();
+  } else {
+    await assertStillRunning(borrowed);
+  }
+  console.log("\nAll calls came back as expected.");
+};
+
+/** The whole run, with the examples' shared Daytona client closed however it ends. */
+const main = async (): Promise<void> => {
   try {
-    if (borrowed === undefined) {
-      const state = await stateOfSandbox(sandboxId);
-      assert.ok(["destroyed", "destroying"].includes(state), `expected the owned sandbox deleted: ${state}`);
-      await exerciseScaledDesktop();
-      await exerciseBorrowedSandbox();
-    } else {
-      await assertStillRunning(borrowed);
-    }
+    await run();
   } finally {
     await closeClient();
   }
-  console.log("\nAll calls came back as expected.");
 };
 
 if (invokedDirectly(import.meta.url)) {

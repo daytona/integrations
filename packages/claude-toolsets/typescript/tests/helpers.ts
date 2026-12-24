@@ -1,6 +1,6 @@
 import type { BetaBrowserStateBlockParam, BetaToolResultBlockParam, BetaToolUseBlock } from "@anthropic-ai/sdk/resources/beta";
 import { Daytona } from "@daytona/sdk";
-import type { CreateSandboxOptions, PreviewEndpoint, ProcessHandle, ProcessResult, Sandbox, WaitOptions } from "@daytona/sdk/v2";
+import { SandboxTerminalStateError, type CreateSandboxOptions, type PreviewEndpoint, type ProcessHandle, type ProcessResult, type Sandbox, type SandboxState, type WaitOptions } from "@daytona/sdk/v2";
 import { vi } from "vitest";
 
 import { encodePng } from "../src/png.js";
@@ -32,6 +32,8 @@ export const daytonaMethod = <TArgs extends readonly unknown[], TResult>(result:
 
 type ComputerUse = Sandbox["computerUse"];
 
+const TERMINAL_STATES: ReadonlySet<string> = new Set(["error", "destroying", "destroyed"]);
+
 /** What `sandbox.exec()` answers, with the fields the SDK always fills. */
 export const processResult = (stdout = "", exitCode = 0): ProcessResult => ({
   processId: "proc_test",
@@ -59,7 +61,11 @@ export const mockSandbox = (width = 1280, height = 800) => {
     stop: vi.fn<Sandbox["stop"]>(async () => undefined),
     resume: vi.fn<Sandbox["resume"]>(async () => undefined),
     delete: vi.fn<Sandbox["delete"]>(async () => undefined),
-    wait: vi.fn<(options?: WaitOptions) => Promise<unknown>>(async () => undefined),
+    /** Like the SDK's: a sandbox in a terminal state ends the wait with `SandboxTerminalStateError`. */
+    wait: vi.fn<(options?: WaitOptions) => Promise<unknown>>(async () => {
+      if (TERMINAL_STATES.has(raw.state)) throw new SandboxTerminalStateError(raw.id, raw.state as SandboxState, { operation: "wait" });
+      return undefined;
+    }),
     resetIdleTimer: vi.fn<Sandbox["resetIdleTimer"]>(async () => ({ wakeOnRequest: false })),
     exec: vi.fn<Sandbox["exec"]>(async () => processResult()),
     fs: {

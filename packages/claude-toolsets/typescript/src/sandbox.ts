@@ -1,5 +1,9 @@
+import { randomUUID } from "node:crypto";
+
 import { Daytona } from "@daytona/sdk";
 import {
+  SandboxCreateConnectionError,
+  SandboxCreateRequestTimeoutError,
   SandboxTerminalStateError,
   type CreateSandboxOptions,
   type LifecyclePolicyOptions,
@@ -30,6 +34,16 @@ export const LABELS = {
 export const LIFETIME_SECONDS = 86_400;
 /** How long a sandbox the driver creates may go without activity before it is deleted (or stopped). */
 export const IDLE_SECONDS = 900;
+
+/** How many times a create whose answer was lost is sent, with the same idempotency key. */
+export const CREATE_ATTEMPTS = 3;
+/** Seconds between those attempts. */
+export const REPLAY_PAUSES = [1, 2] as const;
+
+const sleep = (seconds: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, seconds * 1000);
+  });
 
 /** Picks the image an owned sandbox boots when `createParams` names none, given the region asked for. */
 export type DefaultImage = (daytona: Daytona, region: string | undefined) => Promise<string | undefined>;
@@ -68,6 +82,18 @@ export const createOptions = (
   }
   if (image !== undefined && typeof image !== "string") {
     throw new SandboxLeaseConfigError("createParams.image is an image name or img_ id");
+  }
+  // The SDK refuses this policy too, but only at create, after the browser may have built its image.
+  const policy = rest.networkPolicy;
+  if (
+    policy &&
+    (policy.allowCidrs?.length ?? 0) > 0 &&
+    policy.blockAll !== true &&
+    (policy.allowDomains === undefined || policy.allowDomains === null)
+  ) {
+    throw new SandboxLeaseConfigError(
+      "networkPolicy allowCidrs restricts egress only with blockAll set to true or with allowDomains; without them the policy is open",
+    );
   }
   if (onClose === "stop" && rest.persistent === false) {
     throw new SandboxLeaseConfigError("onClose 'stop' needs a persistent sandbox; drop persistent: false");
@@ -112,6 +138,62 @@ const deleteQuietly = async (daytona: Daytona, sandboxId: string): Promise<void>
   }
 };
 
+const closeQuietly = async (daytona: Daytona | undefined): Promise<void> => {
+  try {
+    await daytona?.close();
+  } catch (error: unknown) {
+    // no-excuse-ok: catch — closing the lease's own client only releases its connections.
+    debug(`could not close the Daytona client: ${errorName(error)}`);
+  }
+};
+
+/**
+ * Create the sandbox so that a lost answer cannot leave one behind or make a second one.
+ *
+ * Every create carries an idempotency key (the caller's `createParams.idempotencyKey`, or a fresh
+ * one). A create whose answer was lost (a request timeout or a broken connection before the server
+ * answered) is sent again with the same key, so the server hands back the sandbox it may already
+ * have made instead of making another. A sandbox that ends in a terminal state while being created
+ * is deleted, and the create is tried once more with a new key.
+ */
+const createSandbox = async (
+  client: Daytona,
+  image: string | undefined,
+  options: CreateSandboxOptions,
+  waitSeconds: number,
+): Promise<Sandbox> => {
+  let key = options.idempotencyKey ?? randomUUID();
+  let sent = 0;
+  let retriedTerminal = false;
+  for (;;) {
+    try {
+      sent += 1;
+      return await client.v2.create(image, { ...options, idempotencyKey: key, waitSeconds });
+    } catch (error: unknown) {
+      if (
+        (error instanceof SandboxCreateRequestTimeoutError || error instanceof SandboxCreateConnectionError) &&
+        sent < CREATE_ATTEMPTS
+      ) {
+        key = error.idempotencyKey || key;
+        await sleep(REPLAY_PAUSES[sent - 1] ?? 2);
+        continue;
+      }
+      if (error instanceof SandboxTerminalStateError) {
+        // The create was accepted and the sandbox failed: it exists, and nothing else deletes it
+        // before its lifetime runs out.
+        if (typeof error.sandboxId === "string" && error.sandboxId !== "") await deleteQuietly(client, error.sandboxId);
+        if (!retriedTerminal) {
+          retriedTerminal = true;
+          key = randomUUID();
+          sent = 0;
+          continue;
+        }
+      }
+      throw error;
+    }
+  }
+};
+
 export class SandboxLease {
   readonly sandbox: Sandbox;
   readonly owned: boolean;
@@ -119,6 +201,7 @@ export class SandboxLease {
   /** The client the lease made itself, closed with it; a caller's client is the caller's to close. */
   private readonly client: Daytona | undefined;
   private released = false;
+  private discarded = false;
 
   private constructor(sandbox: Sandbox, owned: boolean, onClose: OnClose, client?: Daytona) {
     this.sandbox = sandbox;
@@ -146,22 +229,29 @@ export class SandboxLease {
     let created: Sandbox;
     try {
       const chosen = image ?? (await options.defaultImage?.(client, create.region));
-      created = await client.v2.create(chosen, { ...create, waitSeconds: Math.max(0, Math.trunc(timeout)) });
+      created = await createSandbox(client, chosen, create, Math.max(0, Math.trunc(timeout)));
     } catch (error: unknown) {
-      // The create was accepted and the sandbox failed: it exists, and nothing else deletes it
-      // before its lifetime runs out.
-      if (error instanceof SandboxTerminalStateError && error.sandboxId) await deleteQuietly(client, error.sandboxId);
-      await own?.close();
+      await closeQuietly(own);
       throw error;
     }
     const lease = new SandboxLease(created, true, onClose, own);
     try {
       if (created.state !== "started") await created.wait({ until: "started", timeoutSeconds: Math.max(1, timeout) });
     } catch (error: unknown) {
+      lease.discard();
       await lease.release();
       throw error;
     }
     return lease;
+  }
+
+  /**
+   * Delete, rather than stop, an owned sandbox when the lease is released: for a driver whose
+   * construction failed. A stopped sandbox is never deleted by v2, so a failed one kept with
+   * `onClose: "stop"` would stay behind for good.
+   */
+  discard(): void {
+    this.discarded = true;
   }
 
   async release(): Promise<void> {
@@ -173,22 +263,18 @@ export class SandboxLease {
       return;
     }
 
+    const action = this.discarded ? "delete" : this.onClose;
     try {
-      if (this.onClose === "delete") {
+      if (action === "delete") {
         await this.sandbox.delete();
       } else {
         await this.sandbox.stop();
       }
     } catch (error: unknown) {
       warn(
-        `could not ${this.onClose} sandbox ${this.sandbox.id} (${errorName(error)}); remove it by its label created-by=daytona-claude-toolsets`,
+        `could not ${action} sandbox ${this.sandbox.id} (${errorName(error)}); remove it by its label created-by=daytona-claude-toolsets`,
       );
     }
-    try {
-      await this.client?.close();
-    } catch (error: unknown) {
-      // no-excuse-ok: catch — closing the lease's own client only releases its connections.
-      debug(`could not close the Daytona client: ${errorName(error)}`);
-    }
+    await closeQuietly(this.client);
   }
 }

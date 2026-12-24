@@ -208,14 +208,15 @@ export const launch = async (
 
   // performance.now() is monotonic; a wall-clock jump must not cut the launch wait short
   // or stretch it (the Python original uses time.monotonic() here for the same reason).
-  const deadline = performance.now() + START_TIMEOUT * 1000;
-  const port = await waitForPort(sandbox, active, deadline, options.profile);
+  const port = await waitForPort(sandbox, active, performance.now() + START_TIMEOUT * 1000, options.profile);
   const relayPort = relayPortPath(options.profile);
   await sandbox.process.start(
     `python3 -c ${shellQuote(RELAY)} ${port} ${shellQuote(relayPort)} >${shellQuote(`${options.profile}/cdp-relay.log`)} 2>&1`,
     { tag: options.tag },
   );
-  return waitForPort(sandbox, relayPort, deadline, options.profile);
+  // The relay gets a wait of its own: a Chromium that took most of its time must not leave the
+  // relay too little to start in.
+  return waitForPort(sandbox, relayPort, performance.now() + START_TIMEOUT * 1000, options.profile);
 };
 
 const waitForPort = async (
