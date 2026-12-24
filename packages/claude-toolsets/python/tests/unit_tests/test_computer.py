@@ -757,14 +757,28 @@ def test_a_create_that_returns_before_the_sandbox_started_is_waited_for() -> Non
     toolset.close()
 
 
-def test_a_sandbox_that_failed_to_start_is_deleted() -> None:
+def test_a_sandbox_that_failed_to_start_twice_is_deleted_both_times() -> None:
     client = fake_client()
-    client.v2.create.side_effect = SandboxTerminalStateError(
-        sandbox_id="sbx-failed", state="error", operation="create"
-    )
+    client.v2.create.side_effect = [
+        SandboxTerminalStateError(sandbox_id="sbx-failed-1", state="error", operation="create"),
+        SandboxTerminalStateError(sandbox_id="sbx-failed-2", state="error", operation="create"),
+    ]
     with pytest.raises(SandboxTerminalStateError):
         DaytonaComputer(daytona=client, confirm=approve)
-    client.v2.delete.assert_called_once_with("sbx-failed")
+    assert client.v2.delete.call_args_list == [mock_call("sbx-failed-1"), mock_call("sbx-failed-2")]
+
+
+def test_a_construction_failure_deletes_even_a_sandbox_meant_to_be_stopped() -> None:
+    """`on_close="stop"` keeps a working sandbox for later; one whose driver never came up is not
+    worth keeping, and v2 never deletes a stopped sandbox by itself."""
+    sandbox = fake_sandbox()
+    sandbox.computer_use.status.return_value = ComputerUseNotStartedStatus()
+    sandbox.computer_use.start.side_effect = RuntimeError("desktop failed")
+    client = fake_client(sandbox)
+    with pytest.raises(RuntimeError, match="desktop failed"):
+        DaytonaComputer(daytona=client, confirm=approve, on_close="stop")
+    sandbox.delete.assert_called_once_with()
+    sandbox.stop.assert_not_called()
 
 
 def test_partial_construction_failure_cleans_up() -> None:

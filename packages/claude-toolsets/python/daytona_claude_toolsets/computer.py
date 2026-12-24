@@ -163,6 +163,8 @@ class DaytonaComputer(BetaAbstractComputerToolset20260801):
             self._xtest = XTest(self._lease.sandbox)
             self._start_desktop()
         except BaseException:
+            if self._lease is not None:
+                self._lease.discard = True  # a sandbox it created is deleted, even on_close="stop"
             self.close()
             raise
 

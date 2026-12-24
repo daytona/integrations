@@ -79,8 +79,8 @@ the proxy with 502. The relay listens on every address, on a free port it writes
 and dials Chromium on loopback. Chromium also refuses a request whose `Host` is not an IP address
 or `localhost`, and the proxy sends the preview host, so the relay gives each request head
 Chromium's own address as its `Host`; after a WebSocket upgrade it only copies bytes. The port is
-reachable from outside only through the signed preview URL. The same script as the TypeScript
-package's `RELAY`, byte for byte."""
+reachable from outside only through the signed preview URL. The same script, byte for byte, as
+`RELAY` in the TypeScript package's `src/chromium.ts`."""
 
 
 def launch(
@@ -154,7 +154,8 @@ def launch(
         f">{shlex.quote(profile)}/cdp-relay.log 2>&1",
         tag=tag,
     )
-    return wait_for_port(sandbox, relay, deadline, profile)
+    # A deadline of its own: a Chromium that came up late must not leave the relay no time.
+    return wait_for_port(sandbox, relay, time.monotonic() + START_TIMEOUT, profile)
 
 
 def wait_for_port(sandbox: Sandbox, file: str, deadline: float, profile: str) -> int:

@@ -23,7 +23,13 @@ from daytona import (
     DaytonaServiceUnavailableError,
     DaytonaTimeoutError,
 )
-from daytona.v2 import ImageBuilder, ImageNameTakenError
+from daytona.v2 import (
+    ImageBuilder,
+    ImageNameTakenError,
+    LimitExceededError,
+    RateLimitError,
+    RequestTimeoutError,
+)
 
 log = logging.getLogger("daytona_claude_toolsets")
 
@@ -33,7 +39,8 @@ BASE_IMAGE = (
 )
 """Daytona's default Linux image (`daytona-base`: Debian 13, root), pinned so the name stays stable."""
 IMAGE_NAME_PREFIX = "daytona-claude-toolsets-chromium-"
-BUILD_TIMEOUT = 1200.0
+BUILD_TIMEOUT = 900.0
+"""Seconds to wait for the image to be ready (the same 15 minutes as the TypeScript package)."""
 PACKAGES = (
     "chromium",
     "fonts-liberation",
@@ -47,8 +54,13 @@ _TRANSIENT = (
     DaytonaTimeoutError,
     DaytonaServiceUnavailableError,
     DaytonaInternalServerError,
+    RateLimitError,
 )
+"""Failures of the API rather than of the request, tried again. `LimitExceededError` (an
+organization limit, `LIMIT_EXCEEDED`) is a `RateLimitError` too, but waiting does not lift it."""
 _ATTEMPTS = 4
+MAX_DELAY = 10.0
+"""The longest pause before trying again, whatever the server's retry hint says."""
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -82,6 +94,7 @@ def ensure_chromium_image(
     One build per name runs at a time in this process; a build another process started first is
     waited for. A failed build is deleted and built once more.
     """
+    region = region.strip() if region and region.strip() else None
     name = chromium_image_name(region)
     with _locks_guard:
         lock = _locks.setdefault(name, threading.Lock())
@@ -106,14 +119,32 @@ def ensure_chromium_image(
         )
 
 
+def _transient(exc: BaseException) -> bool:
+    return isinstance(exc, _TRANSIENT) and not isinstance(exc, LimitExceededError)
+
+
+def _delay(exc: BaseException, attempt: int) -> float:
+    """How long to wait before trying again: the server's retry hint when a throttling answer
+    carries one, else a doubling backoff; never more than `MAX_DELAY`."""
+    hint: Optional[float] = None
+    if isinstance(exc, RateLimitError):
+        seconds = getattr(exc, "retry_after_seconds", None)
+        millis = getattr(exc, "retry_after_ms", None)
+        if seconds is not None:
+            hint = float(seconds)
+        elif millis is not None:
+            hint = millis / 1000
+    return min(MAX_DELAY, hint if hint is not None else float(2**attempt))
+
+
 def _retry(call: Any) -> Any:
     for attempt in range(_ATTEMPTS):
         try:
             return call()
-        except _TRANSIENT:
-            if attempt + 1 == _ATTEMPTS:
+        except _TRANSIENT as exc:
+            if not _transient(exc) or attempt + 1 == _ATTEMPTS:
                 raise
-            time.sleep(2**attempt)
+            time.sleep(_delay(exc, attempt))
     raise AssertionError("unreachable")
 
 
@@ -134,15 +165,25 @@ def _get_or_build(client: Daytona, name: str, region: Optional[str]) -> Any:
 
 
 def _wait_ready(client: Daytona, image: Any, name: str, timeout: float) -> Any:
+    """`image` once it settles (`ready`, `failed` or `error`), waiting no longer than `timeout`.
+
+    The wait's own `RequestTimeoutError` (its budget ran out) is the timeout; a transient failure
+    of one poll (connection, a request timeout, 5xx, throttling) is tried again until then."""
     deadline = time.monotonic() + timeout
+    attempt = 0
     while image.status not in ("ready", "failed", "error"):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(f"the Daytona image {name} was not ready after {timeout:.0f}s")
         try:
             image = client.v2.images.get(image.id, wait="ready", timeout=remaining)
-        except DaytonaTimeoutError as exc:
+        except RequestTimeoutError as exc:
             raise TimeoutError(
                 f"the Daytona image {name} was not ready after {timeout:.0f}s"
             ) from exc
+        except _TRANSIENT as exc:
+            if not _transient(exc):
+                raise
+            time.sleep(max(0.0, min(_delay(exc, attempt), deadline - time.monotonic())))
+            attempt += 1
     return image

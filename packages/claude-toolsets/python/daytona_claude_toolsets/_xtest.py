@@ -87,54 +87,66 @@ display = x11.XOpenDisplay(display_name().encode())
 if not display:
     print("no-display"); sys.exit(3)
 actions = json.loads(base64.b64decode(sys.argv[1]))
-low, high = ctypes.c_int(), ctypes.c_int()
-x11.XDisplayKeycodes(display, ctypes.byref(low), ctypes.byref(high))
-per = ctypes.c_int()
-table = x11.XGetKeyboardMapping(display, low.value, high.value - low.value + 1, ctypes.byref(per))
-spare = [low.value + i for i in range(high.value - low.value + 1)
-         if all(table[i * per.value + j] == 0 for j in range(per.value))]
-x11.XFree(table)
-codes, borrowed = {}, []
-for action in actions:
-    if action[0] in ("keydown", "keyup") and action[1] not in codes:
-        keysym = x11.XStringToKeysym(action[1].encode())
-        if not keysym:  # NoSymbol: not a key name X knows
-            print("unknown-key:" + action[1]); sys.exit(4)
-        code = x11.XKeysymToKeycode(display, keysym)
-        if not code or x11.XkbKeycodeToKeysym(display, code, 0, 0) != keysym:
-            # Not on the keymap, or only on a level a modifier or a lock selects (KP_4 needs Num
-            # Lock): a spare keycode is mapped to the keysym on every level for this run, as the
-            # desktop's own keyboard does for characters off its keymap, so no lock state matters.
-            if not spare:
-                print("unknown-key:" + action[1]); sys.exit(4)
-            code = spare.pop(0)
-            syms = (ctypes.c_ulong * per.value)(*([keysym] * per.value))
-            x11.XChangeKeyboardMapping(display, code, per.value, syms, 1)
-            borrowed.append(code)
-        codes[action[1]] = code
-if borrowed:
-    x11.XSync(display, 0); time.sleep(0.05)
+codes, borrowed, held, per = {}, [], {}, ctypes.c_int()
+# One cleanup scope for every exit once the display is open (an unknown key, no spare keycode, an
+# error mid-run): keys and buttons still down are released, borrowed keycodes are unmapped again,
+# and the display is closed, so a failed run leaves the desktop as it found it.
 try:
+    low, high = ctypes.c_int(), ctypes.c_int()
+    x11.XDisplayKeycodes(display, ctypes.byref(low), ctypes.byref(high))
+    table = x11.XGetKeyboardMapping(display, low.value, high.value - low.value + 1, ctypes.byref(per))
+    spare = [low.value + i for i in range(high.value - low.value + 1)
+             if all(table[i * per.value + j] == 0 for j in range(per.value))]
+    x11.XFree(table)
+    for action in actions:
+        if action[0] in ("keydown", "keyup") and action[1] not in codes:
+            keysym = x11.XStringToKeysym(action[1].encode())
+            if not keysym:  # NoSymbol: not a key name X knows
+                print("unknown-key:" + action[1]); sys.exit(4)
+            code = x11.XKeysymToKeycode(display, keysym)
+            if not code or x11.XkbKeycodeToKeysym(display, code, 0, 0) != keysym:
+                # Not on the keymap, or only on a level a modifier or a lock selects (KP_4 needs
+                # Num Lock): a spare keycode is mapped to the keysym on every level for this run,
+                # as the desktop's own keyboard does for characters off its keymap, so no lock
+                # state matters.
+                if not spare:
+                    print("unknown-key:" + action[1]); sys.exit(4)
+                code = spare.pop(0)
+                syms = (ctypes.c_ulong * per.value)(*([keysym] * per.value))
+                x11.XChangeKeyboardMapping(display, code, per.value, syms, 1)
+                borrowed.append(code)
+            codes[action[1]] = code
+    if borrowed:
+        x11.XSync(display, 0); time.sleep(0.05)
     for action in actions:
         kind = action[0]
         if kind == "move":
             xtst.XTestFakeMotionEvent(display, x11.XDefaultScreen(display), int(action[1]), int(action[2]), 0)
         elif kind in ("down", "up"):
             xtst.XTestFakeButtonEvent(display, int(action[1]), kind == "down", 0)
+            held[("button", int(action[1]))] = kind == "down"
         elif kind in ("keydown", "keyup"):
             xtst.XTestFakeKeyEvent(display, codes[action[1]], kind == "keydown", 0)
+            held[("key", codes[action[1]])] = kind == "keydown"
         elif kind == "sleep":
             x11.XFlush(display); time.sleep(float(action[1])); continue
         x11.XFlush(display)
         time.sleep(0.012)
 finally:
+    for (kind, number), down in reversed(list(held.items())):
+        if not down:
+            continue
+        if kind == "key":
+            xtst.XTestFakeKeyEvent(display, number, 0, 0)
+        else:
+            xtst.XTestFakeButtonEvent(display, number, 0, 0)
     if borrowed:
         x11.XSync(display, 0); time.sleep(0.05)
         empty = (ctypes.c_ulong * per.value)()
         for code in borrowed:
             x11.XChangeKeyboardMapping(display, code, per.value, empty, 1)
-        x11.XSync(display, 0)
-x11.XCloseDisplay(display)
+    x11.XSync(display, 0)
+    x11.XCloseDisplay(display)
 """
 
 BUTTONS = {

@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import logging
+import time
+import uuid
 from collections.abc import Callable, Mapping
 from typing import Any, Literal, Optional
 
 from daytona import Daytona, DaytonaError
-from daytona.v2 import Sandbox, SandboxTerminalStateError
+from daytona.v2 import (
+    Sandbox,
+    SandboxCreateConnectionError,
+    SandboxCreateRequestTimeoutError,
+    SandboxTerminalStateError,
+)
 
 log = logging.getLogger("daytona_claude_toolsets")
 
@@ -29,6 +36,8 @@ IDLE_SECONDS = 900
 
 DRIVER_OPTIONS = frozenset({"wait_seconds"})
 """`create()` arguments the driver sets itself; `create_timeout` is the way to set the wait."""
+CREATE_ATTEMPTS = 3
+"""Requests one create may send with the same idempotency key while its outcome is unknown."""
 
 
 class SandboxLease:
@@ -39,6 +48,9 @@ class SandboxLease:
         self.sandbox = sandbox
         self.owned = owned
         self.on_close = on_close
+        self.discard = False
+        """Delete an owned sandbox on release whatever `on_close` says; set when the driver that
+        holds it failed to construct."""
         self._released = False
 
     @classmethod
@@ -69,32 +81,31 @@ class SandboxLease:
         client = daytona if daytona is not None else Daytona()
         if image is None and default_image is not None:
             image = default_image(client, options.get("region"))
-        try:
-            created = client.v2.create(image, wait_seconds=max(0, int(create_timeout)), **options)
-        except SandboxTerminalStateError as exc:
-            # The create was accepted and the sandbox failed: it exists, and nothing else will
-            # delete it before its lifetime runs out.
-            _delete_quietly(client, exc.sandbox_id)
-            raise
+        created = _create(client, image, max(0, int(create_timeout)), options)
         lease = cls(created, owned=True, on_close=on_close)
         try:
             if created.state != "started":
                 created.wait(until="started", timeout=max(1.0, float(create_timeout)))
         except BaseException:
+            lease.discard = True
             lease.release()
             raise
         return lease
 
     def release(self) -> None:
         """Delete or stop an owned sandbox. Safe to call more than once; a failure is logged, not
-        raised, so it cannot mask the error that led to the close."""
+        raised, so it cannot mask the error that led to the close.
+
+        With `discard` set it is deleted whatever `on_close` says: a sandbox that never became a
+        working toolset is not worth keeping, and v2 never deletes a stopped sandbox by itself."""
         if self._released:
             return
         self._released = True
         if not self.owned:
             return
+        action = "delete" if self.discard else self.on_close
         try:
-            if self.on_close == "delete":
+            if action == "delete":
                 self.sandbox.delete()
             else:
                 self.sandbox.stop()
@@ -102,10 +113,54 @@ class SandboxLease:
             log.warning(
                 "could not %s sandbox %s (%s); remove it by its label "
                 "created-by=daytona-claude-toolsets",
-                self.on_close,
+                action,
                 self.sandbox.id,
                 type(exc).__name__,
             )
+
+
+def _create(
+    client: Daytona, image: Optional[str], wait_seconds: int, options: dict[str, Any]
+) -> Sandbox:
+    """`v2.create()` that neither leaks nor duplicates a sandbox when a request goes wrong.
+
+    Every create carries an idempotency key (the caller's `idempotency_key`, else a fresh one).
+    When the answer is lost — the request timed out or the connection failed after it was sent —
+    the sandbox may or may not exist, so the same request is sent again with the same key, which
+    returns the sandbox the first one made instead of a second one. When the create was answered
+    but the sandbox failed, it is deleted and the create is tried once more with a fresh key (the
+    old key would only return the failed sandbox). A sandbox orphaned by answers lost on every
+    attempt still carries the lifecycle policy, so its idle timeout deletes it.
+    """
+    options = dict(options)
+    key = options.pop("idempotency_key", None) or str(uuid.uuid4())
+    for fresh_try in (True, False):
+        try:
+            return _create_with_key(client, image, wait_seconds, options, key)
+        except SandboxTerminalStateError as exc:
+            # Accepted, then failed: it exists, and nothing else deletes it before its lifetime.
+            _delete_quietly(client, exc.sandbox_id)
+            if not fresh_try:
+                raise
+            log.warning("a new sandbox failed to start (%s); creating another", exc.state)
+            key = str(uuid.uuid4())
+    raise AssertionError("unreachable")
+
+
+def _create_with_key(
+    client: Daytona, image: Optional[str], wait_seconds: int, options: dict[str, Any], key: str
+) -> Sandbox:
+    for attempt in range(CREATE_ATTEMPTS):
+        try:
+            return client.v2.create(
+                image, wait_seconds=wait_seconds, idempotency_key=key, **options
+            )
+        except (SandboxCreateRequestTimeoutError, SandboxCreateConnectionError):
+            if attempt + 1 == CREATE_ATTEMPTS:
+                raise
+            log.warning("a sandbox create got no answer; sending it again with the same key")
+            time.sleep(2**attempt)
+    raise AssertionError("unreachable")
 
 
 def _delete_quietly(client: Daytona, sandbox_id: Optional[str]) -> None:
@@ -144,6 +199,13 @@ def create_options(
         raise ValueError(
             f"create_params cannot set {', '.join(sorted(reserved))}; use create_timeout instead"
         )
+    check_network_policy(options.get("network_policy"))
+    region = options.get("region")
+    if isinstance(region, str):
+        if region.strip():
+            options["region"] = region.strip()
+        else:
+            options.pop("region")
     image = options.pop("image", None)
     if image is not None and not isinstance(image, str):
         raise TypeError("create_params['image'] is an image name or img_ id")
@@ -162,6 +224,20 @@ def create_options(
         **(options.get("lifecycle_policy") or {}),
     }
     return image, options
+
+
+def check_network_policy(policy: Any) -> None:
+    """Refuse an `allow_cidrs` list that would not restrict anything, before any image is built
+    or sandbox created. Daytona leaves a policy open unless `block_all` is true or `allow_domains`
+    is set, and an open policy ignores `allow_cidrs`; the SDK refuses that too, but only once the
+    create is sent. The policy is not rewritten: it is a security setting, stated by the caller."""
+    if not isinstance(policy, Mapping) or not policy.get("allow_cidrs"):
+        return
+    if policy.get("block_all") is not True and policy.get("allow_domains") is None:
+        raise ValueError(
+            "network_policy allow_cidrs restricts egress only with block_all set to true or with "
+            "allow_domains: pass {'block_all': True, 'allow_cidrs': [...]}"
+        )
 
 
 def is_running(sandbox: Sandbox) -> bool:

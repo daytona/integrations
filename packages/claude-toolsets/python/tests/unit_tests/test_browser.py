@@ -1021,7 +1021,7 @@ def test_the_chromium_image_is_built_once_when_the_project_lacks_it() -> None:
     dockerfile = builder.to_dockerfile()
     assert "chromium" in dockerfile and dockerfile.startswith("FROM docker.io/daytonaio/sandbox@")
     client.v2.images.get.assert_called_with(
-        "img_chromium", wait="ready", timeout=pytest.approx(1200, abs=5)
+        "img_chromium", wait="ready", timeout=pytest.approx(900, abs=5)
     )
 
     # Another process named it first: its image is read rather than built twice.
@@ -1341,3 +1341,176 @@ def test_playwright_runs_on_a_thread_of_its_own(monkeypatch: pytest.MonkeyPatch)
     assert resolved == ["/up/a.txt"]
     assert seen["exec"] not in (seen["member"], caller)
     browser.close()
+
+
+# --- the Chromium image: timeouts, throttling, transient failures ------------------------------
+
+
+def test_an_image_that_is_not_ready_in_time_is_a_named_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`images.get(wait="ready")` raises the SDK's `RequestTimeoutError` when its budget runs out;
+    the helper reports that as `TimeoutError` naming the image."""
+    from daytona.v2 import RequestTimeoutError
+
+    client = fake_client()
+    client.v2.images.get.side_effect = [
+        image("building"),
+        RequestTimeoutError("wait expired", status_code=408),
+    ]
+    with pytest.raises(TimeoutError, match=r"daytona-claude-toolsets-chromium-.* not ready"):
+        ensure_chromium_image(client, None, timeout=30)
+
+
+def test_image_calls_wait_out_throttling_within_ten_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daytona.v2 import NotFoundError, RateLimitError
+
+    sleeps: list[float] = []
+    monkeypatch.setattr("daytona_claude_toolsets._image.time.sleep", sleeps.append)
+    client = fake_client()
+    client.v2.images.get.side_effect = [
+        RateLimitError("slow down", status_code=429, retry_after_seconds=3),
+        RateLimitError("slow down", status_code=429, retry_after_seconds=60),
+        RateLimitError("slow down", status_code=429),
+        NotFoundError("no such image", status_code=404),
+        image("ready"),
+    ]
+    client.v2.images.build.return_value = image("building")
+    assert ensure_chromium_image(client, None) == "img_chromium"
+    assert sleeps == [3.0, 10.0, 4.0]  # the hint, capped at 10 s, then the backoff
+
+
+def test_an_exhausted_organization_limit_is_not_waited_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daytona.v2 import LimitExceededError
+
+    monkeypatch.setattr("daytona_claude_toolsets._image.time.sleep", lambda s: None)
+    client = fake_client()
+    client.v2.images.get.side_effect = LimitExceededError("too many images", status_code=429)
+    with pytest.raises(LimitExceededError):
+        ensure_chromium_image(client, None)
+    assert client.v2.images.get.call_count == 1
+
+
+def test_a_transient_failure_while_polling_a_build_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daytona.v2 import ConnectionError as DaytonaConnectionError, ServiceUnavailableError
+
+    monkeypatch.setattr("daytona_claude_toolsets._image.time.sleep", lambda s: None)
+    client = fake_client()
+    client.v2.images.get.side_effect = [
+        image("building"),
+        DaytonaConnectionError("reset"),
+        ServiceUnavailableError("busy", status_code=503),
+        image("ready"),
+    ]
+    assert ensure_chromium_image(client, None) == "img_chromium"
+
+
+def test_only_a_missing_image_is_ignored_when_deleting_a_failed_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daytona.v2 import ForbiddenError, NotFoundError
+
+    monkeypatch.setattr("daytona_claude_toolsets._image.time.sleep", lambda s: None)
+    client = fake_client()
+    client.v2.images.get.side_effect = [image("failed", "img_bad"), image("ready", "img_good")]
+    client.v2.images.delete.side_effect = NotFoundError("gone", status_code=404)
+    assert ensure_chromium_image(client, None) == "img_good"
+
+    client = fake_client()
+    client.v2.images.get.side_effect = [image("failed", "img_bad")]
+    client.v2.images.delete.side_effect = ForbiddenError("no delete:images", status_code=403)
+    with pytest.raises(ForbiddenError):
+        ensure_chromium_image(client, None)
+
+
+def test_the_image_region_is_trimmed_for_the_name_and_the_build() -> None:
+    from daytona.v2 import NotFoundError
+
+    client = fake_client()
+    client.v2.images.get.side_effect = [NotFoundError("no", status_code=404), image("ready")]
+    client.v2.images.build.return_value = image("building")
+    ensure_chromium_image(client, " eu-1 ")
+    options = client.v2.images.build.call_args.kwargs
+    assert options == {"name": chromium_image_name("eu-1"), "region": "eu-1"}
+
+
+def test_the_relay_gets_a_startup_deadline_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Chromium may use nearly all of its 30 s; the relay must still get its own."""
+    browser = make_browser(monkeypatch)
+    sandbox: Any = browser.sandbox
+    clock = iter([0.0, 29.5, 29.5, 45.0, 45.0])
+    monkeypatch.setattr("daytona_claude_toolsets._chromium.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("daytona_claude_toolsets._chromium.time.sleep", lambda s: None)
+    answers = iter([(1, ""), (0, "45725\n"), (1, ""), (0, "45800\n")])
+
+    def run(command: str, *args: Any, **kwargs: Any) -> Any:
+        if "head -n 1" in command:
+            code, out = next(answers)
+            return result(out, code)
+        return result()
+
+    sandbox.exec.side_effect = run
+    assert REAL_LAUNCH(browser, "chromium", True) == 45800
+
+
+def test_a_browser_can_be_built_and_used_inside_a_running_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The v2 sync client refuses a thread that runs an asyncio loop: every Daytona call the driver
+    makes — create, launch, preview link, keep-alive, close — goes to its sandbox thread."""
+    import asyncio
+
+    sandbox = fake_sandbox()
+    client = fake_client(sandbox)
+    client.v2.images.get.return_value = image("ready")
+
+    on_loop: list[str] = []
+
+    def refuse_in_loop(name: str) -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        on_loop.append(name)  # the real client raises BridgeError here
+
+    for mock in (
+        client.v2.create,
+        client.v2.images.get,
+        sandbox.exec,
+        sandbox.ports.signed_preview_link,
+        sandbox.reset_idle_timer,
+        sandbox.delete,
+        sandbox.ports.expire_signed_preview_links,
+    ):
+        returns = mock.return_value
+        mock.side_effect = lambda *a, _r=returns, _m=mock, **k: refuse_in_loop(str(_m)) or _r
+
+    context = FakeContext()
+
+    def connect(self: Any, port: int) -> None:
+        self._sandbox_thread.run(lambda: self.sandbox.ports.signed_preview_link(port))
+        self._context = context
+        self._browser_cdp = MagicMock()
+        self._browser_cdp.send.return_value = {"targetInfos": []}
+        self._signed = True
+        self._playwright_thread.run(lambda: self._on_page(context.new_page()))
+
+    monkeypatch.setattr(DaytonaBrowser, "_launch", lambda self, chromium, headless: 9222)
+    monkeypatch.setattr(DaytonaBrowser, "_connect", connect)
+
+    async def main() -> None:
+        browser = DaytonaBrowser(daytona=client, url_policy=None)
+        browser._last_activity -= 61
+        call(browser, "wait", {"duration": 0})
+        browser.close()
+
+    asyncio.run(main())
+    assert on_loop == []
+    sandbox.reset_idle_timer.assert_called()
+    sandbox.delete.assert_called_once_with()

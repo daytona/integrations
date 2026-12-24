@@ -323,7 +323,7 @@ def main() -> None:
     # A sandbox the caller passes in is not the driver's to delete.
     daytona = Daytona()
     borrowed = daytona.v2.create(
-        labels={"created-by": "daytona-claude-toolsets", **labels()},
+        labels={**labels(), "created-by": "daytona-claude-toolsets"},  # the cleanup label wins
         lifecycle_policy={
             "timeout_seconds": 3600,
             "on_timeout": "delete",

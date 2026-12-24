@@ -472,7 +472,7 @@ def main() -> None:
     assert image is not None, "expected the owned sandbox to report its image"
     borrowed = Daytona().v2.create(
         image.id,
-        labels={"created-by": "daytona-claude-toolsets", **labels()},
+        labels={**labels(), "created-by": "daytona-claude-toolsets"},  # the cleanup label wins
         lifecycle_policy={
             "timeout_seconds": 3600,
             "on_timeout": "delete",

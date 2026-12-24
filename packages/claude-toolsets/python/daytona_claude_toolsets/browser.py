@@ -158,12 +158,11 @@ T = TypeVar("T")
 class _Thread:
     """One thread of its own that runs a callable at a time and hands back its result or error.
 
-    `DaytonaBrowser` runs Playwright on one and the Daytona SDK off it. Playwright's sync API marks
-    the thread it runs on as running an asyncio event loop, between calls too, and the Daytona v2
-    sync client refuses to work on such a thread: in the caller's own thread, every `sandbox` call
-    made after the browser connected would fail. Kept on a thread of its own, Playwright leaves the
-    caller's thread as it was, and the driver may be used from any one thread at a time, inside an
-    asyncio event loop too (it blocks it, like any sync call)."""
+    `DaytonaBrowser` runs Playwright on one and the Daytona SDK on another. The Daytona v2 sync
+    client refuses to work on a thread that runs an asyncio event loop, and Playwright's sync API
+    marks the thread it runs on as running one, between calls too. Kept apart, neither touches the
+    caller's thread, so the driver may be used from any one thread at a time, inside an asyncio
+    event loop too (it blocks it, like any sync call)."""
 
     def __init__(self, name: str) -> None:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
@@ -201,9 +200,9 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
     model as a refused navigation. `file_policy` must be a `DaytonaFilePolicy` or your own
     `BetaFilePolicy` for sandbox paths: `BetaLocalFilePolicy` is refused.
 
-    Use it from one thread at a time. Playwright runs on a thread of the driver's own, so the
-    thread you use it from stays free for the Daytona SDK (`browser.sandbox`) and may run an
-    asyncio event loop.
+    Use it from one thread at a time. Playwright and the Daytona SDK each run on a thread of the
+    driver's own, so the thread you use it from stays free for the Daytona SDK (`browser.sandbox`),
+    and may run an asyncio event loop (each call blocks it).
 
     It is one large class on purpose. The SDK dispatches every member of `browser_toolset_20260801`
     to a method it looks up on this class (`anthropic.lib.tools._toolsets._base.overridden`: a
@@ -310,23 +309,29 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         self._playwright_thread = _Thread("daytona-claude-toolsets-playwright")
         """Where every Playwright call runs; see `_Thread`."""
         self._sandbox_thread = _Thread("daytona-claude-toolsets-sandbox")
-        """Where a Daytona call made from the Playwright thread (a member's) runs."""
+        """Where every Daytona call runs, so the driver works from any thread, one running an
+        asyncio event loop included: the v2 sync client refuses to run on such a thread."""
         try:
-            self._lease = SandboxLease.acquire(
-                sandbox,
-                daytona=daytona,
-                create_params=create_params,
-                default_env={},
-                on_close=on_close,
-                create_timeout=create_timeout,
-                default_image=_image.ensure_chromium_image,
+            self._lease = self._sandbox_thread.run(
+                lambda: SandboxLease.acquire(
+                    sandbox,
+                    daytona=daytona,
+                    create_params=create_params,
+                    default_env={},
+                    on_close=on_close,
+                    create_timeout=create_timeout,
+                    default_image=_image.ensure_chromium_image,
+                )
             )
             if not self._lease.owned:
-                ensure_running(self.sandbox)
-                warn_if_public(self.sandbox, PUBLIC_SANDBOX)
-            port = self._launch(chromium, headless)
+                leased = self._lease.sandbox
+                self._sandbox_thread.run(lambda: ensure_running(leased))
+                self._sandbox_thread.run(lambda: warn_if_public(leased, PUBLIC_SANDBOX))
+            port = self._sandbox_thread.run(lambda: self._launch(chromium, headless))
             self._connect(port)
         except BaseException:
+            if self._lease is not None:
+                self._lease.discard = True  # a sandbox it created is deleted, even on_close="stop"
             self.close()
             raise
 
@@ -362,13 +367,19 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         relay, self._relay = self._relay, None
         if relay is not None:
             relay.close()
-        if not self._playwright_thread.owns_current():
-            self._playwright_thread.close()
-            self._sandbox_thread.close()
         lease, self._lease = self._lease, None
-        if lease is None:
-            return
         signed, self._signed = self._signed, False
+        try:
+            if lease is not None:
+                self._sandbox_thread.run(lambda: self._release(lease, signed))
+        finally:
+            if not self._playwright_thread.owns_current():
+                self._playwright_thread.close()
+                self._sandbox_thread.close()
+
+    def _release(self, lease: SandboxLease, signed: bool) -> None:
+        """`close()`'s Daytona half, on the sandbox thread: revoke the link, stop this browser's
+        processes in a borrowed sandbox, and release the sandbox."""
         if signed and lease.owned:
             # v2 revokes every signed preview link of a sandbox at once, so only a sandbox the
             # driver owns is revoked; on a borrowed one that would cut off its owner's links too,
@@ -424,7 +435,10 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         The sandbox answers `/json/version`, so its answer contributes a validated path and nothing
         more, the version request follows no redirect, and Playwright is pointed at a loopback
         relay that refuses a redirect on the upgrade (see `_cdp.py`) rather than at the sandbox."""
-        signed = self.sandbox.ports.signed_preview_link(port, expires_in_seconds=120)
+        sandbox = self.sandbox
+        signed = self._sandbox_thread.run(
+            lambda: sandbox.ports.signed_preview_link(port, expires_in_seconds=120)
+        )
         self._signed = True
         self._playwright_thread.run(lambda: self._open(signed.url))
 
@@ -918,7 +932,8 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
             return
         self._last_activity = now
         try:
-            self.sandbox.reset_idle_timer()
+            sandbox = self.sandbox
+            self._sandbox_thread.run(sandbox.reset_idle_timer)
         except Exception as exc:
             log.debug("could not refresh the sandbox activity: %s", type(exc).__name__)
 
