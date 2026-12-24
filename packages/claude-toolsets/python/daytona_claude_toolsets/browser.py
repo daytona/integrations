@@ -12,8 +12,8 @@ tab map, the per-tab CDP sessions and isolated worlds, and the state changes que
 report — that the Playwright event handlers write to while a member is waiting on the network.
 Splitting the class across collaborators would mean threading that state between them for no
 isolation gained. What does not need it lives next door, each testable on its own: starting
-Chromium in the sandbox in `_chromium.py`, where the CDP connection may go in `_cdp.py`, the
-sandbox lease in `_sandbox.py`, the file policy in `_files.py`, one tab's console and network
+Chromium in the sandbox in `_chromium.py`, the image with Chromium in `_image.py`, where the CDP
+connection may go in `_cdp.py`, the sandbox lease in `_sandbox.py`, the file policy in `_files.py`, one tab's console and network
 records in `_tabs.py`, the URL, ranking and value-formatting vocabulary in `_text.py`, the key
 tables in `_keys.py`, the in-page JavaScript in `_page_js.py`. Read what is left by its section
 banners: setup, events, helpers, then the members in the toolset's own groups.
@@ -26,8 +26,11 @@ import logging
 import posixpath
 import secrets
 import shlex
+import threading
 import time
-from typing import Any, Literal, Optional, Union
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Literal, Optional, TypeVar, Union
 
 import httpx
 from anthropic.tools import ToolError, ToolsetConfigError
@@ -83,13 +86,13 @@ from anthropic.types.beta import (
     BetaBrowserZoomInput,
 )
 from daytona import Daytona
-from daytona.v0 import Sandbox
+from daytona.v2 import Sandbox
 from typing_extensions import override
 
-from . import _cdp, _chromium, _page_js
+from . import _cdp, _chromium, _image, _page_js
 from ._files import DaytonaFilePolicy as DaytonaFilePolicy, is_under
 from ._keys import parse_chord, playwright_chord, split_sequence, PLAYWRIGHT
-from ._sandbox import CreateParams, OnClose, SandboxLease
+from ._sandbox import CreateParams, OnClose, SandboxLease, ensure_running, warn_if_public
 from ._tabs import Tab
 from ._text import (
     MAX_TEXT as MAX_TEXT,
@@ -134,30 +137,62 @@ SCRIPT_TIMEOUT = 10.0
 """Seconds a `javascript_exec` script may run before the page terminates it."""
 KEEP_ALIVE = 45.0
 """The longest the sandbox may go unheard from while the browser is in use. Under Daytona's
-shortest auto-stop interval (one minute) with room for the round trip, and counted across a
-member's own wait, not just between calls."""
+shortest idle timeout (one minute) with room for the round trip, and counted across a member's own
+wait, not just between calls."""
 UNCHECKED_URL_POLICY = (
     "no url_policy was given, so navigate and page requests are not checked; anything the sandbox "
     "network can reach is reachable, including local services. Pass url_policy (or None to refuse "
     "everything) to restrict it."
 )
 PUBLIC_SANDBOX = (
-    "the sandbox is public, so its preview URLs need no authentication: anyone who knows the "
-    "sandbox id can reach Chromium's debugging port and control the browser. Use a private sandbox."
+    "a preview port of the sandbox is public, so it needs no authentication: anyone who has its "
+    "URL reaches it. Keep Chromium's debugging port, and every port near it, private."
 )
 
 PLAYWRIGHT_MODIFIERS = {"ctrl": "Control", "alt": "Alt", "shift": "Shift", "cmd": "Meta"}
 
 Button = Literal["left", "middle", "right"]
+T = TypeVar("T")
+
+
+class _Thread:
+    """One thread of its own that runs a callable at a time and hands back its result or error.
+
+    `DaytonaBrowser` runs Playwright on one and the Daytona SDK on another. The Daytona v2 sync
+    client refuses to work on a thread that runs an asyncio event loop, and Playwright's sync API
+    marks the thread it runs on as running one, between calls too. Kept apart, neither touches the
+    caller's thread, so the driver may be used from any one thread at a time, inside an asyncio
+    event loop too (it blocks it, like any sync call)."""
+
+    def __init__(self, name: str) -> None:
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=name)
+        self._ident: Optional[int] = None
+
+    def owns_current(self) -> bool:
+        return threading.get_ident() == self._ident
+
+    def run(self, call: Callable[[], T]) -> T:
+        if self.owns_current():
+            return call()
+
+        def on_thread() -> T:
+            self._ident = threading.get_ident()
+            return call()
+
+        return self._executor.submit(on_thread).result()
+
+    def close(self) -> None:
+        self._executor.shutdown(wait=True)
 
 
 class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
     """The browser toolset, driving Chromium inside a Daytona sandbox over CDP.
 
     Pass an existing `sandbox` (never stopped or deleted; the Chromium the driver started in it is
-    stopped on `close()`), or leave it out and the driver creates one from `create_params`
-    (Daytona's default snapshot, which ships Chromium) and deletes it on `close()`, or stops it with
-    `on_close="stop"`.
+    stopped on `close()`), or leave it out and the driver creates one from `create_params` and
+    deletes it on `close()`, or stops it with `on_close="stop"`. Without an `image` in
+    `create_params`, the sandbox boots an image with Chromium that the driver builds in your project
+    the first time it is needed (Daytona's default image has no browser).
 
     Keyword arguments not listed here are the SDK's toolset options (`url_policy`, `file_policy`,
     `confirm`, `configs`, `tool_configs`) and are passed on unchanged. A `url_policy` is also applied
@@ -165,8 +200,9 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
     model as a refused navigation. `file_policy` must be a `DaytonaFilePolicy` or your own
     `BetaFilePolicy` for sandbox paths: `BetaLocalFilePolicy` is refused.
 
-    Use it from one thread: Playwright's sync API is bound to the thread that started it, and cannot
-    run inside an asyncio event loop.
+    Use it from one thread at a time. Playwright and the Daytona SDK each run on a thread of the
+    driver's own, so the thread you use it from stays free for the Daytona SDK (`browser.sandbox`),
+    and may run an asyncio event loop (each call blocks it).
 
     It is one large class on purpose. The SDK dispatches every member of `browser_toolset_20260801`
     to a method it looks up on this class (`anthropic.lib.tools._toolsets._base.overridden`: a
@@ -179,11 +215,14 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
     the list.
 
     Args:
-        sandbox: A running Daytona sandbox with Chromium on `PATH` (Daytona's default snapshot).
+        sandbox: A Daytona v2 sandbox with Chromium on `PATH`. A stopped or paused one is started
+            or resumed first.
         daytona: The client used to create a sandbox; `Daytona()` when omitted.
-        create_params: How to create the sandbox when none is passed. Its `domain_allow_list` /
-            `network_allow_list` / `network_block_all` are the browser's egress policy.
-        on_close: What `close()` does to a sandbox the driver created: `"delete"` or `"stop"`.
+        create_params: How to create the sandbox when none is passed: keyword arguments for
+            `Daytona().v2.create()` plus `image`. Its `network_policy` is the browser's egress
+            policy.
+        on_close: What `close()` does to a sandbox the driver created: `"delete"` or `"stop"`
+            (`"stop"` creates it persistent, which v2 needs to stop a sandbox).
         viewport: The page size in CSS pixels, which is also the screenshot size (at most
             1920x1200, inside the API's image limits).
         headless: Run Chromium headless. `False` shows it on the sandbox desktop (VNC).
@@ -223,9 +262,10 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         # interception matches it by refusing every page request.
         self._url_policy = options.get("url_policy")
         self._has_url_policy = "url_policy" in options
-        self._session_id = f"daytona-claude-toolsets-{secrets.token_hex(4)}"
-        self._profile = f"/tmp/{self._session_id}-profile"
-        self._download_dir = f"/tmp/{self._session_id}-downloads"
+        self._tag = f"daytona-claude-toolsets-{secrets.token_hex(4)}"
+        """Every process of this browser's Chromium carries it, so `close()` can stop them all."""
+        self._profile = f"/tmp/{self._tag}-profile"
+        self._download_dir = f"/tmp/{self._tag}-downloads"
         policy = options.get("file_policy")
         if isinstance(policy, DaytonaFilePolicy):
             # Bind where this browser actually downloads to, so a policy that named no directory
@@ -249,7 +289,8 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
         self._browser_cdp: Optional[CDPSession] = None
-        self._signed: Optional[tuple[int, str]] = None
+        self._signed = False
+        """Whether a signed preview link was issued, so `close()` knows to revoke it."""
         self._relay: Optional[_cdp.CdpRelay] = None
         self._tabs: dict[str, Tab] = {}
         self._by_page: dict[Page, str] = {}
@@ -265,20 +306,32 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         self._disconnected = False
         self._last_activity = time.monotonic()
         """When the sandbox last saw something Daytona counts as activity. Construction does."""
+        self._playwright_thread = _Thread("daytona-claude-toolsets-playwright")
+        """Where every Playwright call runs; see `_Thread`."""
+        self._sandbox_thread = _Thread("daytona-claude-toolsets-sandbox")
+        """Where every Daytona call runs, so the driver works from any thread, one running an
+        asyncio event loop included: the v2 sync client refuses to run on such a thread."""
         try:
-            self._lease = SandboxLease.acquire(
-                sandbox,
-                daytona=daytona,
-                create_params=create_params,
-                default_env={},
-                on_close=on_close,
-                create_timeout=create_timeout,
+            self._lease = self._sandbox_thread.run(
+                lambda: SandboxLease.acquire(
+                    sandbox,
+                    daytona=daytona,
+                    create_params=create_params,
+                    default_env={},
+                    on_close=on_close,
+                    create_timeout=create_timeout,
+                    default_image=_image.ensure_chromium_image,
+                )
             )
-            if self.sandbox.public is True:
-                log.warning(PUBLIC_SANDBOX)
-            port = self._launch(chromium, headless)
+            if not self._lease.owned:
+                leased = self._lease.sandbox
+                self._sandbox_thread.run(lambda: ensure_running(leased))
+                self._sandbox_thread.run(lambda: warn_if_public(leased, PUBLIC_SANDBOX))
+            port = self._sandbox_thread.run(lambda: self._launch(chromium, headless))
             self._connect(port)
         except BaseException:
+            if self._lease is not None:
+                self._lease.discard = True  # a sandbox it created is deleted, even on_close="stop"
             self.close()
             raise
 
@@ -308,30 +361,46 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         ):
             if step is not None:
                 try:
-                    step()
+                    self._playwright_thread.run(step)
                 except Exception as exc:  # the connection may be gone already
                     log.debug("browser close step failed: %s", type(exc).__name__)
         relay, self._relay = self._relay, None
         if relay is not None:
             relay.close()
         lease, self._lease = self._lease, None
-        if lease is None:
-            return
-        signed, self._signed = self._signed, None
-        if signed is not None:
+        signed, self._signed = self._signed, False
+        try:
+            if lease is not None:
+                self._sandbox_thread.run(lambda: self._release(lease, signed))
+        finally:
+            if not self._playwright_thread.owns_current():
+                self._playwright_thread.close()
+                self._sandbox_thread.close()
+
+    def _release(self, lease: SandboxLease, signed: bool) -> None:
+        """`close()`'s Daytona half, on the sandbox thread: revoke the link, stop this browser's
+        processes in a borrowed sandbox, and release the sandbox."""
+        if signed and lease.owned:
+            # v2 revokes every signed preview link of a sandbox at once, so only a sandbox the
+            # driver owns is revoked; on a borrowed one that would cut off its owner's links too,
+            # and the driver's own link expires two minutes after it was issued anyway.
             try:
-                lease.sandbox.expire_signed_preview_url(signed[0], signed[1])
+                lease.sandbox.ports.expire_signed_preview_links()
             except Exception as exc:
                 log.debug("could not revoke the preview URL: %s", type(exc).__name__)
         if not lease.owned:
             try:
-                lease.sandbox.process.exec(
-                    f"pkill -f -- {shlex.quote('--user-data-dir=' + self._profile)}; "
-                    f"rm -rf -- {shlex.quote(self._profile)}"
-                )
-                lease.sandbox.process.delete_session(self._session_id)
+                lease.sandbox.process.kill_all(tag=self._tag)
             except Exception as exc:
                 log.debug("could not stop Chromium in the sandbox: %s", type(exc).__name__)
+            try:
+                lease.sandbox.exec(
+                    f"pkill -f -- {shlex.quote('--user-data-dir=' + self._profile)}; "
+                    f"rm -rf -- {shlex.quote(self._profile)}",
+                    timeout=60,
+                )
+            except Exception as exc:
+                log.debug("could not remove the browser profile: %s", type(exc).__name__)
         lease.release()
 
     # --- setup -----------------------------------------------------------------------------------
@@ -339,17 +408,20 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
     def _launch(self, chromium: str, headless: bool) -> int:
         """Start Chromium in the sandbox and return the debugging port it bound."""
         sandbox = self.sandbox
-        if str(getattr(sandbox.state, "value", sandbox.state)) != "started":
-            sandbox.start()
         if not headless:
             computer_use = sandbox.computer_use
-            if computer_use.get_status().status != "active":
+            if computer_use.status().status != "active":
                 computer_use.start()
+                deadline = time.monotonic() + 60
+                while computer_use.status().status != "active":
+                    if time.monotonic() > deadline:
+                        raise RuntimeError("the sandbox desktop did not start within 60 seconds")
+                    time.sleep(1)
         return _chromium.launch(
             sandbox,
             chromium=chromium,
             headless=headless,
-            session_id=self._session_id,
+            tag=self._tag,
             profile=self._profile,
             download_dir=self._download_dir,
             viewport=self._viewport,
@@ -363,10 +435,17 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         The sandbox answers `/json/version`, so its answer contributes a validated path and nothing
         more, the version request follows no redirect, and Playwright is pointed at a loopback
         relay that refuses a redirect on the upgrade (see `_cdp.py`) rather than at the sandbox."""
-        signed = self.sandbox.create_signed_preview_url(port, expires_in_seconds=120)
-        self._signed = (port, signed.token)
+        sandbox = self.sandbox
+        signed = self._sandbox_thread.run(
+            lambda: sandbox.ports.signed_preview_link(port, expires_in_seconds=120)
+        )
+        self._signed = True
+        self._playwright_thread.run(lambda: self._open(signed.url))
+
+    def _open(self, signed_url: str) -> None:
+        """`_connect`'s Playwright half, on the Playwright thread."""
         try:
-            base = signed.url.rstrip("/")
+            base = signed_url.rstrip("/")
             origin = _cdp.signed_origin(base)
             tls = httpx.create_ssl_context()
             path = _cdp.debugger_path(_cdp.read_version(base, ssl_context=tls, timeout=30))
@@ -834,26 +913,27 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
     def _keep_alive(self, reserve: float = 0.0) -> None:
         """Tell Daytona the sandbox is in use, at most once every `KEEP_ALIVE` seconds.
 
-        Daytona's auto-stop (and auto-pause) counts interactions made through the SDK and
-        explicitly not traffic through a preview URL — which, once Chromium is up, is everything
-        this driver sends: clicks, screenshots and page reads all ride the CDP connection. A long
-        browsing session would look idle and the sandbox would be stopped underneath it.
+        Once Chromium is up, everything this driver sends — clicks, screenshots, page reads —
+        rides the CDP WebSocket through a preview URL, and Daytona's idle timeout counts that only
+        while data is flowing. A long model turn between two members, or a member that waits on a
+        page, sends nothing, so the sandbox could be stopped or deleted underneath the session.
 
         `reserve` is how long the caller is about to be busy without being able to say anything.
         Counting it in is what keeps the quiet window at `KEEP_ALIVE` rather than `KEEP_ALIVE`
         plus a whole member: a refresh that would otherwise be skipped as too recent happens now,
-        before the wait, so a sandbox on Daytona's shortest auto-stop interval (one minute) is not
+        before the wait, so a sandbox on Daytona's shortest idle timeout (one minute) is not
         stopped in the middle of a navigation.
 
-        Refreshing the activity timestamp is all this does, so a borrowed sandbox keeps whatever
-        auto-stop interval its owner chose, and an owned one keeps Daytona's default as the
-        backstop against a leaked sandbox. A failure here is never worth failing a call for."""
+        Resetting the idle timer is all this does, so a borrowed sandbox keeps whatever lifecycle
+        its owner chose, and an owned one keeps its idle timeout as the backstop against a leaked
+        sandbox. A failure here is never worth failing a call for."""
         now = time.monotonic()
         if now - self._last_activity + reserve < KEEP_ALIVE:
             return
         self._last_activity = now
         try:
-            self.sandbox.refresh_activity()
+            sandbox = self.sandbox
+            self._sandbox_thread.run(sandbox.reset_idle_timer)
         except Exception as exc:
             log.debug("could not refresh the sandbox activity: %s", type(exc).__name__)
 
@@ -872,9 +952,17 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         refresh happens before a member that could outlast the remaining quiet budget rather than
         after it. The sandbox is therefore never left unheard from for longer than `KEEP_ALIVE`,
         however long the browsing session runs. The one case left is a `navigation_timeout` set
-        longer than the sandbox's own auto-stop interval: a single navigation can then outlast it
+        longer than the sandbox's own idle timeout: a single navigation can then outlast it
         whatever this does."""
         self._keep_alive(reserve=self._member_bound())
+        return self._playwright_thread.run(lambda: self._execute(context, name, input))
+
+    def _execute(
+        self,
+        context: BetaToolsetCallContext,
+        name: BetaBrowserMemberName,
+        input: BetaBrowserMemberInput,
+    ) -> BetaBrowserMemberResult:
         self._leave_refused_pages()
         return super().execute(context, name, input)
 
@@ -889,6 +977,10 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         """Every open tab, exactly one active, and the changes since the last report. Never raises:
         a browser that stopped answering is reported from what the driver last knew."""
         self._keep_alive()  # after the member, as `execute` did before it
+        return self._playwright_thread.run(self._state)
+
+    def _state(self) -> BetaBrowserState:
+        """`_browser_state` on the Playwright thread."""
         self._leave_refused_pages()
         try:
             for tab in list(self._tabs.values()):
@@ -1294,6 +1386,11 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         )
         self._settle(tab)
 
+    def _in_sandbox(self, command: str) -> Any:
+        """Run a shell command in the sandbox from a member, off the Playwright thread."""
+        sandbox = self.sandbox
+        return self._sandbox_thread.run(lambda: sandbox.exec(command, timeout=60))
+
     def _resolve_in_sandbox(self, paths: list[str]) -> list[str]:
         """Each path with symlinks resolved inside the sandbox, where the browser reads it, checked
         again now that it is resolved — the policy's check ran on the path as written.
@@ -1310,8 +1407,8 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
         drives the browser and has no shell in it — so keep the upload directory writable only by
         you, and hold it to the task's own files, as the README says."""
         quoted = " ".join(shlex.quote(p) for p in paths)
-        result = self.sandbox.process.exec(f"realpath -e -- {quoted}")
-        resolved = (result.result or "").splitlines()
+        result = self._in_sandbox(f"realpath -e -- {quoted}")
+        resolved = (result.stdout or "").splitlines()
         if result.exit_code != 0 or len(resolved) != len(paths):
             raise ToolError("An upload path does not exist in the sandbox.")
         if self._file_policy is not None:
@@ -1319,10 +1416,10 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
             # what it points at, like the paths are. `-m` and not `-e`: a root that does not exist
             # yet still has an answer, and answers for all of them or the check cannot be made.
             declared = self._file_policy.upload_roots
-            roots_result = self.sandbox.process.exec(
+            roots_result = self._in_sandbox(
                 "realpath -m -- " + " ".join(shlex.quote(r) for r in declared)
             )
-            roots = (roots_result.result or "").splitlines()
+            roots = (roots_result.stdout or "").splitlines()
             if roots_result.exit_code != 0 or len(roots) != len(declared):
                 raise ToolError("An upload path could not be checked against the upload directory.")
             if not all(any(is_under(path, root) for root in roots) for path in resolved):

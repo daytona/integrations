@@ -3,12 +3,31 @@ from __future__ import annotations
 import base64
 import io
 import json
-from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from anthropic.types.beta import BetaToolResultBlockParam, BetaToolUseBlock
+from daytona.v2 import (
+    ComputerUseService,
+    DisplayService,
+    FileSystemService,
+    KeyboardService,
+    ListResult,
+    MouseService,
+    PortsService,
+    ProcessResult,
+    ProcessService,
+    Sandbox,
+    ScreenService,
+)
+from daytona.v2.computer_use_types import (
+    ComputerUseDisplay,
+    ComputerUseDisplayInfo,
+    ComputerUsePoint,
+    ComputerUseReadyStatus,
+    ComputerUseScreenshot,
+)
 from PIL import Image
 
 
@@ -18,25 +37,59 @@ def png(width: int, height: int) -> str:
     return base64.b64encode(out.getvalue()).decode()
 
 
-def fake_sandbox(width: int = 1280, height: int = 800) -> MagicMock:
-    """A Daytona Sandbox double with a running desktop of the given size."""
-    sandbox = MagicMock(name="sandbox")
+def screenshot(data: str) -> ComputerUseScreenshot:
+    return ComputerUseScreenshot(screenshot=data, size_bytes=len(data))
+
+
+def result(stdout: str = "", exit_code: int = 0) -> ProcessResult:
+    return ProcessResult(process_id="proc", reason="exited", exit_code=exit_code, stdout=stdout)
+
+
+def fake_sandbox(width: int = 1280, height: int = 800) -> Any:
+    """A Daytona v2 `Sandbox` double with a running desktop of the given size.
+
+    Every service is autospecced from the real SDK classes, so a call with the wrong arguments
+    (a positional argument to a keyword-only parameter, a name the SDK does not have) fails here
+    as it would against Daytona."""
+    sandbox = create_autospec(Sandbox, instance=True, name="sandbox")
     sandbox.id = "sbx-test"
-    sandbox.state = SimpleNamespace(value="started")
-    cu = sandbox.computer_use
-    cu.get_status.return_value = SimpleNamespace(status="active")
-    cu.display.get_info.return_value = SimpleNamespace(
-        displays=[SimpleNamespace(width=width, height=height, is_active=True)]
+    sandbox.state = "started"
+    sandbox.computer_use = cu = create_autospec(ComputerUseService, instance=True)
+    cu.mouse = create_autospec(MouseService, instance=True)
+    cu.keyboard = create_autospec(KeyboardService, instance=True)
+    cu.screen = create_autospec(ScreenService, instance=True)
+    cu.display = create_autospec(DisplayService, instance=True)
+    sandbox.ports = create_autospec(PortsService, instance=True)
+    sandbox.process = create_autospec(ProcessService, instance=True)
+    sandbox.fs = create_autospec(FileSystemService, instance=True)
+    cu.status.return_value = ComputerUseReadyStatus()
+    cu.display.info.return_value = ComputerUseDisplayInfo(
+        displays=(ComputerUseDisplay(id=0, x=0, y=0, width=width, height=height, is_active=True),)
     )
-    cu.screenshot.take_full_screen.return_value = SimpleNamespace(screenshot=png(width, height))
-    cu.mouse.get_position.return_value = SimpleNamespace(x=5, y=6)
-    sandbox.process.exec.return_value = SimpleNamespace(exit_code=0, result="")
+    cu.screen.screenshot.return_value = screenshot(png(width, height))
+    cu.mouse.position.return_value = ComputerUsePoint(x=5, y=6)
+    sandbox.ports.list_endpoints.return_value = ListResult(items=())
+    sandbox.exec.return_value = result()
     return sandbox
+
+
+def fake_client(sandbox: Any = None) -> Any:
+    """A root `Daytona` client double whose `v2` namespace (and its `images`) is autospecced from
+    the real SDK, returning `sandbox` from `create`."""
+    from daytona.v2 import ImagesService
+    from daytona.v2._sync import Daytona as V2Client
+
+    client = MagicMock(name="daytona")
+    client.v2 = create_autospec(V2Client, instance=True)
+    client.v2.images = create_autospec(ImagesService, instance=True)
+    if sandbox is not None:
+        client.v2.create.return_value = sandbox
+    return client
 
 
 def xtest_actions(sandbox: MagicMock) -> list[list[Any]]:
     """The XTest event list of the last helper run."""
-    command = sandbox.process.exec.call_args.args[0]
+    command = sandbox.exec.call_args.args[0]
     actions: list[list[Any]] = json.loads(base64.b64decode(command.split()[-1]))
     return actions
 
@@ -68,5 +121,5 @@ def text_of(result: BetaToolResultBlockParam) -> str:
 
 
 @pytest.fixture
-def sandbox() -> MagicMock:
+def sandbox() -> Any:
     return fake_sandbox()
