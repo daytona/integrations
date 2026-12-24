@@ -26,28 +26,27 @@ import type {
   BetaComputerWaitInput,
   BetaComputerZoomInput,
 } from "@anthropic-ai/sdk/resources/beta";
-// DaytonaError comes from the root on purpose: it also matches errors from a second loaded
-// copy of the SDK (such as the caller's own), which the `/v0` class doesn't.
+// DaytonaError comes from the root on purpose: it matches every v2 error class, also from a second
+// loaded copy of the SDK (such as the caller's own).
 import { DaytonaError, type Daytona } from "@daytona/sdk";
-import type { Sandbox } from "@daytona/sdk/v0";
+import type { ComputerUseKeyboardModifier, ComputerUseMouseButton, Sandbox } from "@daytona/sdk/v2";
 
 import { XKEYSYMS, desktopKey, parseChord, splitSequence } from "./keys.js";
 import { debug, errorName, warn } from "./logging.js";
 import { SCREENSHOT_BOUNDS, decodePng, encodePng, resizePng, type PngImage } from "./png.js";
-import {
-  SandboxLease,
-  type CreateParams,
-  type OnClose,
-  type SandboxCreator,
-} from "./sandbox.js";
+import { hasPublicPort } from "./ports.js";
+import { SandboxLease, ensureRunning, type CreateParams, type OnClose } from "./sandbox.js";
 import { BUTTONS, XTest, type Action } from "./xtest.js";
 
 export const MAX_DURATION = 30;
 export const MAX_REPEAT = 100;
 export const MAX_SCROLL = 50;
-export const NATIVE_INPUT_FLOOR_ERROR = "This sandbox's platform does not support native held input; recreate the sandbox on a current Daytona version.";
 export const INVALID_SCREENSHOT_ERROR = "The sandbox desktop returned an invalid screenshot.";
-const PUBLIC_SANDBOX = "the sandbox is public, so its preview URLs need no authentication: the desktop's noVNC port is reachable by anyone who knows the sandbox id. Use a private sandbox.";
+/** The desktop size of a sandbox the driver creates, unless `resolution` says otherwise. */
+export const DEFAULT_RESOLUTION: readonly [number, number] = [1280, 720];
+/** The desktop sizes v2 computer use runs at. */
+export const RESOLUTIONS: readonly (readonly [number, number])[] = [[1024, 768], [1280, 720], [1920, 1080]];
+const PUBLIC_SANDBOX = "the sandbox has a public preview port, which needs no authentication: anyone who has its URL reaches that port, and if it is the desktop's VNC port, the desktop itself. Make the port private.";
 
 /** The rule a `zoom` region must satisfy, against whichever screen size is current when it is checked. */
 const regionRule = (width: number, height: number): string =>
@@ -65,7 +64,7 @@ type Point = readonly [number, number];
 
 export type DaytonaComputerOptions = BetaComputerToolsetOptions & {
   readonly sandbox?: Sandbox;
-  readonly daytona?: Daytona | SandboxCreator<Sandbox>;
+  readonly daytona?: Daytona;
   readonly createParams?: CreateParams;
   readonly onClose?: OnClose;
   readonly resolution?: Size;
@@ -98,10 +97,9 @@ const sleep = (seconds: number): Promise<void> =>
  * What looks like several responsibilities is one: translating a model coordinate or keystroke into
  * the input the sandbox desktop will actually accept. That decision is not separable, because every
  * part of it reads the same pinned state — `screen`/`scale` (set once at startup, see
- * {@link cursor_position}), `nativeInputCapability` (the one-shot probe whose result decides between
- * the native endpoints and XTest for EVERY member), and `lastInput` (the screenshot freshness
- * delay). Routing a single `key` call needs the key model, the probe result and the XTest runner at
- * once; splitting them would thread the same three values through every hop.
+ * {@link cursor_position}) and `lastInput` (the screenshot freshness delay) — and routing a single
+ * `key` call needs the key model, the Computer Use API and the XTest runner at once; splitting them
+ * would thread the same values through every hop.
  *
  * What IS separable is already separated, into single-purpose modules this class only consumes:
  * `keys.ts` (the key model and chord parsing), `xtest.ts` (the helper-script runner), `png.ts`
@@ -113,14 +111,13 @@ const sleep = (seconds: number): Promise<void> =>
  * real sandbox by `examples/exerciseComputer.ts`.
  */
 export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
-  private lease: SandboxLease<Sandbox> | undefined;
+  private lease: SandboxLease | undefined;
   private xtest: XTest | undefined;
   private readonly maxSize: Size;
   private readonly settleDelay: number;
   private lastInput = 0;
   private screen: Size = [0, 0];
   private scale = 1;
-  private nativeInputCapability: boolean | undefined;
 
   private constructor(options: BetaComputerToolsetOptions, maxSize: Size, settleDelay: number) {
     super(options);
@@ -134,7 +131,7 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
       daytona,
       createParams,
       onClose = "delete",
-      resolution = [1280, 800],
+      resolution,
       maxScreenshotSize = [1920, 1200],
       settleDelay = 0.3,
       createTimeout = 120,
@@ -142,23 +139,26 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
       confirm,
       toolConfigs,
     } = options;
+    if (resolution !== undefined && !RESOLUTIONS.some(([width, height]) => width === resolution[0] && height === resolution[1])) {
+      throw new RangeError(`resolution must be one of ${RESOLUTIONS.map(([width, height]) => `${width}x${height}`).join(", ")}`);
+    }
     const computer = new DaytonaComputer({ configs, confirm, toolConfigs }, maxScreenshotSize, settleDelay);
     try {
       computer.lease = await SandboxLease.acquire(sandbox, {
         ...(daytona === undefined ? {} : { daytona }),
         ...(createParams === undefined ? {} : { createParams }),
-        defaultEnv: { VNC_RESOLUTION: `${resolution[0]}x${resolution[1]}` },
         onClose,
         createTimeout,
       });
-      // Checked on the leased sandbox rather than on the options, so it covers a borrowed public
-      // sandbox as well as one `createParams.public` asked for. A public sandbox serves every
-      // preview port to anyone who knows its id, with no token — including the noVNC port
-      // `startDesktop` is about to bring up, which is the desktop itself. The message carries no id
-      // and no URL: a log line must not become the credential it is warning about.
-      if (computer.sandbox.public === true) warn(PUBLIC_SANDBOX);
+      // Checked on the leased sandbox rather than on the options, so it covers a borrowed sandbox
+      // as well as an owned one. A public preview port needs no token, and the desktop's VNC port
+      // would be the desktop itself. The message carries no id and no URL: a log line must not
+      // become the credential it is warning about.
+      if (await hasPublicPort(computer.sandbox)) warn(PUBLIC_SANDBOX);
       computer.xtest = new XTest(computer.lease.sandbox);
-      await computer.startDesktop();
+      // An owned sandbox's desktop runs at the default size unless the caller chose one; a borrowed
+      // one keeps the size its owner last chose unless the caller chose one here.
+      await computer.startDesktop(resolution ?? (computer.lease.owned ? DEFAULT_RESOLUTION : undefined));
       return computer;
     } catch (error: unknown) {
       await computer.close();
@@ -192,18 +192,21 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
     await lease.release();
   }
 
-  private async startDesktop(): Promise<void> {
+  private async startDesktop(resolution: Size | undefined): Promise<void> {
     const sandbox = this.sandbox;
-    if (sandbox.state !== "started") await sandbox.start();
-    if ((await sandbox.computerUse.getStatus()).status !== "active") await sandbox.computerUse.start();
+    await ensureRunning(sandbox);
+    const status = await sandbox.computerUse.status();
+    if (status.status !== "active" && status.desktop !== "starting") {
+      await sandbox.computerUse.start(resolution === undefined ? {} : { resolution: { width: resolution[0], height: resolution[1] } });
+    }
     const deadline = performance.now() + 60_000;
     while (true) {
       try {
-        const displays = (await sandbox.computerUse.display.getInfo()).displays ?? [];
-        if ((await sandbox.computerUse.getStatus()).status === "active" && displays.length > 0) {
+        const displays = (await sandbox.computerUse.display.info()).displays;
+        if ((await sandbox.computerUse.status()).status === "active" && displays.length > 0) {
           const primary = displays.find((display) => display.isActive) ?? displays[0];
           if (primary === undefined) throw new DesktopStartError("the sandbox desktop reported no displays");
-          this.setScreen(primary.width ?? 0, primary.height ?? 0);
+          this.setScreen(primary.width, primary.height);
           return;
         }
       } catch (error: unknown) {
@@ -263,8 +266,8 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
       if (x === undefined || y === undefined) throw new ToolError("coordinate must contain x and y values.");
       return this.toScreen(x, y);
     }
-    const position = await this.desktop("read the pointer position", false, () => this.sandbox.computerUse.mouse.getPosition());
-    return [position.x ?? 0, position.y ?? 0];
+    const position = await this.desktop("read the pointer position", false, () => this.sandbox.computerUse.mouse.position());
+    return [position.x, position.y];
   }
 
   private heldKeysyms(text: string | null | undefined): string[] {
@@ -284,34 +287,6 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
     await this.desktop("send the input", true, () => this.xtest?.run(actions) ?? Promise.reject(new DaytonaComputerClosedError("this DaytonaComputer is closed")));
   }
 
-  private async nativeInputSupported(): Promise<boolean> {
-    if (this.nativeInputCapability !== undefined) return this.nativeInputCapability;
-    try {
-      await this.sandbox.computerUse.mouse.down(0);
-    } catch (error: unknown) {
-      if (!(error instanceof DaytonaError)) throw error;
-      switch (error.statusCode) {
-        case 400:
-          this.nativeInputCapability = true;
-          break;
-        case 404:
-          this.nativeInputCapability = false;
-          break;
-        default:
-          throw error;
-      }
-    }
-    if (this.nativeInputCapability === undefined) {
-      this.nativeInputCapability = true;
-      await this.desktop("release the mouse button", true, () => this.sandbox.computerUse.mouse.up());
-    }
-    return this.nativeInputCapability;
-  }
-
-  private async requireNativeInput(): Promise<void> {
-    if (!(await this.nativeInputSupported())) throw new ToolError(NATIVE_INPUT_FLOOR_ERROR);
-  }
-
   private withKeysHeld(keysyms: readonly string[], actions: readonly Action[]): Action[] {
     return [
       ...keysyms.map((keysym): Action => ["keydown", keysym]),
@@ -320,16 +295,89 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
     ];
   }
 
-  private async click(coordinate: number[] | null | undefined, text: string | null | undefined, button: keyof Pick<typeof BUTTONS, "left" | "right" | "middle">, count = 1): Promise<void> {
-    const [x, y] = await this.point(coordinate);
+  /**
+   * Hold `keys` (API key names, modifiers included) down for `action` natively, then release them
+   * in reverse order. Every key pressed is released even if `action` or another release fails; the
+   * first error is the one thrown.
+   */
+  private async holding(what: string, keys: readonly string[], action: () => Promise<unknown>): Promise<void> {
+    const keyboard = this.sandbox.computerUse.keyboard;
+    await this.desktop(what, true, async () => {
+      const pressed: string[] = [];
+      let primaryError: unknown;
+      try {
+        for (const key of keys) {
+          await keyboard.down({ key });
+          pressed.push(key);
+        }
+        await action();
+      } catch (error: unknown) {
+        primaryError = error;
+        throw error;
+      } finally {
+        // Every key must be released even if one release fails, so no error — of any type —
+        // leaves the rest of the chord held down. The first one is kept and rethrown after the
+        // loop, and only when it would not mask the error that brought us into this `finally`.
+        let releaseError: unknown;
+        let released = false;
+        for (const key of [...pressed].reverse()) {
+          try {
+            await keyboard.up({ key });
+          } catch (error: unknown) {
+            if (!released) { releaseError = error; released = true; }
+          }
+        }
+        if (primaryError === undefined && released) throw releaseError;
+      }
+    });
+  }
+
+  /**
+   * The API names of a chord whose last token is a key, not a modifier: the modifiers, shift when the
+   * key is a shifted character, then the key. `undefined` when the key has no API name.
+   */
+  private nativeChord(modifiers: readonly string[], token: string): string[] | undefined {
+    const key = desktopKey(token);
+    if (key.daytona === null) return undefined;
+    const held = [...modifiers];
+    if (key.shift && !held.includes("shift")) held.push("shift");
+    return [...held, key.daytona];
+  }
+
+  /**
+   * A mouse action with `text` held: modifiers go with the request itself; a chord that ends in a
+   * key holds it (and its modifiers) through the API around the action; a key with no API name
+   * falls back to XTest, which moves the pointer to `at` and replays `buttons` with the chord held.
+   */
+  private async withChord(
+    what: string,
+    text: string | null | undefined,
+    native: (modifiers: ComputerUseKeyboardModifier[]) => Promise<unknown>,
+    at: Point,
+    buttons: () => readonly Action[],
+  ): Promise<void> {
     const [modifiers, token] = text ? parseChord(text.trim()) : [[], null];
     if (token === null) {
-      if (count > 2 || modifiers.length > 0) await this.requireNativeInput();
-      await this.desktop("click", true, () => this.sandbox.computerUse.mouse.click(x, y, button, count === 2, count, modifiers));
+      await this.desktop(what, true, () => native(modifiers as ComputerUseKeyboardModifier[]));
       return;
     }
-    const presses = Array.from({ length: count }, (): readonly Action[] => [["down", BUTTONS[button]], ["up", BUTTONS[button]]]).flat();
-    await this.runXtest([["move", x, y], ...this.withKeysHeld(this.heldKeysyms(text), presses)]);
+    const chord = this.nativeChord(modifiers, token);
+    if (chord !== undefined) {
+      await this.holding(what, chord, () => native([]));
+      return;
+    }
+    await this.runXtest([["move", at[0], at[1]], ...this.withKeysHeld(this.heldKeysyms(text), buttons())]);
+  }
+
+  private async click(coordinate: number[] | null | undefined, text: string | null | undefined, button: ComputerUseMouseButton, count = 1): Promise<void> {
+    const [x, y] = await this.point(coordinate);
+    await this.withChord(
+      "click",
+      text,
+      (modifiers) => this.sandbox.computerUse.mouse.click({ x, y, button, clicks: count, ...(modifiers.length > 0 ? { modifiers } : {}) }),
+      [x, y],
+      () => Array.from({ length: count }, (): readonly Action[] => [["down", BUTTONS[button]], ["up", BUTTONS[button]]]).flat(),
+    );
   }
 
   private async settle(): Promise<void> {
@@ -339,8 +387,8 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
 
   private async screenshotPng(): Promise<{ readonly png: Buffer; readonly image: PngImage }> {
     await this.settle();
-    const response = await this.desktop("take a screenshot", false, () => this.sandbox.computerUse.screenshot.takeFullScreen());
-    const encoded = response.screenshot ?? "";
+    const response = await this.desktop("take a screenshot", false, () => this.sandbox.computerUse.screen.screenshot());
+    const encoded = response.screenshot;
     // base64 spends 4 characters per 3 bytes, so the decoded payload is at most 3/4 of this.
     // Checked BEFORE `Buffer.from` so the byte cap applies to the allocation, not after it.
     if (encoded.length > Math.ceil((SCREENSHOT_BOUNDS.maxBytes * 4) / 3)) throw new ToolError(INVALID_SCREENSHOT_ERROR);
@@ -415,7 +463,7 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
 
   protected override async mouse_move(_context: BetaToolsetCallContext, input: BetaComputerMouseMoveInput): Promise<void> {
     const [x, y] = await this.point(input.coordinate);
-    await this.desktop("move the pointer", true, () => this.sandbox.computerUse.mouse.move(x, y));
+    await this.desktop("move the pointer", true, () => this.sandbox.computerUse.mouse.move({ x, y }));
   }
 
   protected override async left_click(_context: BetaToolsetCallContext, input: BetaComputerLeftClickInput): Promise<void> { await this.click(input.coordinate, input.text, "left"); }
@@ -427,38 +475,38 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
   protected override async left_click_drag(_context: BetaToolsetCallContext, input: BetaComputerLeftClickDragInput): Promise<void> {
     const start = await this.point(input.start_coordinate);
     const end = await this.point(input.coordinate);
-    const [modifiers, token] = input.text ? parseChord(input.text.trim()) : [[], null];
-    if (token === null) {
-      if (modifiers.length > 0) await this.requireNativeInput();
-      await this.desktop("drag", true, () => this.sandbox.computerUse.mouse.drag(start[0], start[1], end[0], end[1], "left", modifiers));
-      return;
-    }
-    const drag: readonly Action[] = [["down", 1], ["move", end[0], end[1]], ["up", 1]];
-    await this.runXtest([["move", start[0], start[1]], ...this.withKeysHeld(this.heldKeysyms(input.text), drag)]);
+    await this.withChord(
+      "drag",
+      input.text,
+      (modifiers) => this.sandbox.computerUse.mouse.drag({ startX: start[0], startY: start[1], endX: end[0], endY: end[1], button: "left", ...(modifiers.length > 0 ? { modifiers } : {}) }),
+      start,
+      () => [["down", 1], ["move", end[0], end[1]], ["up", 1]],
+    );
   }
 
   protected override async left_mouse_down(_context: BetaToolsetCallContext, _input: BetaComputerLeftMouseDownInput): Promise<void> {
-    await this.requireNativeInput();
-    await this.desktop("press the mouse button", true, () => this.sandbox.computerUse.mouse.down());
+    await this.desktop("press the mouse button", true, () => this.sandbox.computerUse.mouse.down({ button: "left" }));
   }
 
   protected override async left_mouse_up(_context: BetaToolsetCallContext, _input: BetaComputerLeftMouseUpInput): Promise<void> {
-    await this.requireNativeInput();
-    await this.desktop("release the mouse button", true, () => this.sandbox.computerUse.mouse.up());
+    await this.desktop("release the mouse button", true, () => this.sandbox.computerUse.mouse.up({ button: "left" }));
   }
 
   protected override async scroll(_context: BetaToolsetCallContext, input: BetaComputerScrollInput): Promise<void> {
     if (!(1 <= input.scroll_amount && input.scroll_amount <= MAX_SCROLL)) throw new ToolError(`scroll_amount must be between 1 and ${MAX_SCROLL}.`);
     const [x, y] = await this.point(input.coordinate);
-    const [modifiers, token] = input.text ? parseChord(input.text.trim()) : [[], null];
-    if (token === null) {
-      if (input.scroll_direction === "left" || input.scroll_direction === "right" || modifiers.length > 0) await this.requireNativeInput();
-      await this.desktop("scroll", true, () => this.sandbox.computerUse.mouse.scroll(x, y, input.scroll_direction, input.scroll_amount, modifiers));
-      return;
-    }
-    const number = BUTTONS[WHEEL[input.scroll_direction]];
-    const notches = Array.from({ length: input.scroll_amount }, (): readonly Action[] => [["down", number], ["up", number]]).flat();
-    await this.runXtest([["move", x, y], ...this.withKeysHeld(this.heldKeysyms(input.text), notches)]);
+    const direction = input.scroll_direction;
+    const amount = input.scroll_amount;
+    await this.withChord(
+      "scroll",
+      input.text,
+      (modifiers) => this.sandbox.computerUse.mouse.scroll({ x, y, direction, amount, ...(modifiers.length > 0 ? { modifiers } : {}) }),
+      [x, y],
+      () => {
+        const number = BUTTONS[WHEEL[direction]];
+        return Array.from({ length: amount }, (): readonly Action[] => [["down", number], ["up", number]]).flat();
+      },
+    );
   }
 
   protected override async key(_context: BetaToolsetCallContext, input: BetaComputerKeyInput): Promise<void> {
@@ -472,17 +520,19 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
 
   private async press(modifiers: string[], token: string | null): Promise<void> {
     if (token === null) {
-      await this.runXtest(this.withKeysHeld(modifiers.map((modifier) => XKEYSYMS[modifier as keyof typeof XKEYSYMS]), []));
+      // A modifier-only chord (`super`, `ctrl+alt`): pressed and released through the API.
+      await this.holding("press the key", modifiers, async () => undefined);
       return;
     }
     const key = desktopKey(token);
     const held = [...modifiers];
     if (key.shift && !held.includes("shift")) held.push("shift");
     if (key.daytona !== null) {
-      if (key.daytona.startsWith("num")) await this.requireNativeInput();
-      await this.desktop("press the key", true, () => this.sandbox.computerUse.keyboard.press(key.daytona ?? "", held));
+      const name = key.daytona;
+      await this.desktop("press the key", true, () => this.sandbox.computerUse.keyboard.key({ key: name, ...(held.length > 0 ? { modifiers: held as ComputerUseKeyboardModifier[] } : {}) }));
     } else if (modifiers.length === 0 && key.char !== null) {
-      await this.desktop("type the character", true, () => this.sandbox.computerUse.keyboard.type(key.char ?? ""));
+      const text = key.char;
+      await this.desktop("type the character", true, () => this.sandbox.computerUse.keyboard.type({ text }));
     } else {
       await this.runXtest(this.withKeysHeld(held.map((modifier) => XKEYSYMS[modifier as keyof typeof XKEYSYMS]), [["keydown", key.keysym], ["keyup", key.keysym]]));
     }
@@ -495,46 +545,12 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
     const chord = chords[0];
     if (chord === undefined) throw new ToolError("hold_key holds one key or chord, such as shift or ctrl+a.");
     const [modifiers, token] = parseChord(chord);
-    const key = token === null ? null : desktopKey(token);
-    if (key !== null && key.daytona === null) {
+    const held = token === null ? modifiers : this.nativeChord(modifiers, token);
+    if (held === undefined) {
       await this.runXtest(this.withKeysHeld(this.heldKeysyms(chord), [["sleep", input.duration]]));
       return;
     }
-    const held = [...modifiers];
-    if (key !== null) {
-      if (key.shift && !held.includes("shift")) held.push("shift");
-      if (key.daytona !== null) held.push(key.daytona);
-    }
-    await this.requireNativeInput();
-    const keyboard = this.sandbox.computerUse.keyboard;
-    await this.desktop("hold the key", true, async () => {
-      const pressed: string[] = [];
-      let primaryError: unknown;
-      try {
-        for (const name of held) {
-          await keyboard.down(name);
-          pressed.push(name);
-        }
-        await sleep(input.duration);
-      } catch (error: unknown) {
-        primaryError = error;
-        throw error;
-      } finally {
-        // Every key must be released even if one release fails, so no error — of any type —
-        // leaves the rest of the chord held down. The first one is kept and rethrown after the
-        // loop, and only when it would not mask the error that brought us into this `finally`.
-        let releaseError: unknown;
-        let released = false;
-        for (const name of [...pressed].reverse()) {
-          try {
-            await keyboard.up(name);
-          } catch (error: unknown) {
-            if (!released) { releaseError = error; released = true; }
-          }
-        }
-        if (primaryError === undefined && released) throw releaseError;
-      }
-    });
+    await this.holding("hold the key", held, () => sleep(input.duration));
   }
 
   protected override async type_(_context: BetaToolsetCallContext, input: BetaComputerTypeInput): Promise<void> {
@@ -542,8 +558,7 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
       const code = character.codePointAt(0) ?? 0;
       return (code < 0x20 && !"\n\r\t".includes(character)) || code === 0x7f;
     })) throw new ToolError("type sends text; send control keys with key, as in ctrl+c.");
-    await this.requireNativeInput();
-    await this.desktop("type the text", true, () => this.sandbox.computerUse.keyboard.type(input.text));
+    await this.desktop("type the text", true, () => this.sandbox.computerUse.keyboard.type({ text: input.text }));
   }
 
   protected override async wait(_context: BetaToolsetCallContext, input: BetaComputerWaitInput): Promise<void> {

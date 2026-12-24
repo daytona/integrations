@@ -1,14 +1,14 @@
 import { createRequire } from "node:module";
-import path from "node:path";
 
 import { ToolsetClosedError, ToolsetConfigError } from "@anthropic-ai/sdk/helpers/beta/toolsets";
-import { DaytonaError } from "@daytona/sdk/v0";
+import { InternalServerError } from "@daytona/sdk/v2";
 import pngjs from "pngjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DaytonaComputer, INVALID_SCREENSHOT_ERROR, NATIVE_INPUT_FLOOR_ERROR } from "../src/computer.js";
+import { DaytonaComputer, INVALID_SCREENSHOT_ERROR } from "../src/computer.js";
 import { SCREENSHOT_BOUNDS, decodePng, encodePng } from "../src/png.js";
-import { callMember, imageData, mockSandbox, resultText, xtestActions } from "./helpers.js";
+import { IDLE_SECONDS, LABELS, LIFETIME_SECONDS } from "../src/sandbox.js";
+import { callMember, fakeDaytona, imageData, mockSandbox, resultText, xtestActions } from "./helpers.js";
 
 const { PNG } = pngjs;
 
@@ -27,19 +27,7 @@ const pngHeader = (width: number, height: number): string => {
 
 const approve = async (): Promise<boolean> => true;
 
-/** A second copy of `@daytona/sdk/v0`, as loaded by a separate install of the SDK (such as the caller's own). */
-const loadSecondSdkCopy = (): typeof import("@daytona/sdk/v0") => {
-  const require = createRequire(import.meta.url);
-  const dir = path.dirname(require.resolve("@daytona/sdk/v0")) + path.sep;
-  const loaded = Object.entries(require.cache).filter(([key]) => key.startsWith(dir));
-  for (const [key] of loaded) delete require.cache[key];
-  try {
-    return require("@daytona/sdk/v0") as typeof import("@daytona/sdk/v0");
-  } finally {
-    for (const key of Object.keys(require.cache)) if (key.startsWith(dir)) delete require.cache[key];
-    for (const [key, module] of loaded) require.cache[key] = module;
-  }
-};
+const screenshot = (data: string) => ({ screenshot: data, sizeBytes: 0 });
 
 const computer = async (mock = mockSandbox(), options: { readonly maxScreenshotSize?: readonly [number, number]; readonly settleDelay?: number } = {}) => ({
   mock,
@@ -55,7 +43,7 @@ describe("DaytonaComputer setup and members", () => {
   it("requires confirmation while keyboard members are enabled", async () => {
     const mock = mockSandbox();
     await expect(DaytonaComputer.create({ sandbox: mock.sandbox })).rejects.toBeInstanceOf(ToolsetConfigError);
-    expect(mock.raw.computerUse.getStatus).not.toHaveBeenCalled();
+    expect(mock.raw.computerUse.status).not.toHaveBeenCalled();
   });
 
   it("passes disabled keyboard configs through without requiring confirmation", async () => {
@@ -72,14 +60,40 @@ describe("DaytonaComputer setup and members", () => {
     await toolset.close();
   });
 
-  it("starts a stopped sandbox and inactive desktop", async () => {
+  it("starts a stopped sandbox and its inactive desktop at the size the owner last chose", async () => {
     const mock = mockSandbox();
     mock.raw.state = "stopped";
-    mock.raw.computerUse.getStatus.mockResolvedValueOnce({ status: "inactive" }).mockResolvedValue({ status: "active" });
+    mock.raw.computerUse.status.mockResolvedValueOnce({ status: "inactive", desktop: "not_started" }).mockResolvedValue({ status: "active", desktop: "ready" });
     const toolset = await DaytonaComputer.create({ sandbox: mock.sandbox, confirm: approve, settleDelay: 0 });
     expect(mock.raw.start).toHaveBeenCalledOnce();
-    expect(mock.raw.computerUse.start).toHaveBeenCalledOnce();
+    expect(mock.raw.computerUse.start).toHaveBeenCalledWith({});
     await toolset.close();
+  });
+
+  it("resumes a paused sandbox and starts its desktop at the size the caller chose", async () => {
+    const mock = mockSandbox();
+    mock.raw.state = "paused";
+    mock.raw.computerUse.status.mockResolvedValueOnce({ status: "inactive", desktop: "not_started" }).mockResolvedValue({ status: "active", desktop: "ready" });
+    const toolset = await DaytonaComputer.create({ sandbox: mock.sandbox, resolution: [1920, 1080], confirm: approve, settleDelay: 0 });
+    expect(mock.raw.resume).toHaveBeenCalledOnce();
+    expect(mock.raw.start).not.toHaveBeenCalled();
+    expect(mock.raw.computerUse.start).toHaveBeenCalledWith({ resolution: { width: 1920, height: 1080 } });
+    await toolset.close();
+  });
+
+  it("waits for a sandbox that is still starting, and leaves a running desktop alone", async () => {
+    const mock = mockSandbox();
+    mock.raw.state = "creating";
+    const toolset = await DaytonaComputer.create({ sandbox: mock.sandbox, resolution: [1024, 768], confirm: approve, settleDelay: 0 });
+    expect(mock.raw.wait).toHaveBeenCalledWith({ until: "started" });
+    expect(mock.raw.computerUse.start).not.toHaveBeenCalled();
+    await toolset.close();
+  });
+
+  it.each([[1280, 800], [2560, 1440], [800, 600]] as const)("refuses the resolution %sx%s before touching a sandbox", async (width, height) => {
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    await expect(DaytonaComputer.create({ daytona, resolution: [width, height], confirm: approve })).rejects.toThrow("resolution must be one of 1024x768, 1280x720, 1920x1080");
+    expect(create).not.toHaveBeenCalled();
   });
 });
 
@@ -97,8 +111,8 @@ describe("DaytonaComputer coordinates and screenshots", () => {
     const { mock, toolset } = await computer(mockSandbox(2560, 1440));
     expect([toolset.width, toolset.height]).toEqual([1920, 1080]);
     await callMember(toolset, "mouse_move", { coordinate: [960, 540] });
-    expect(mock.raw.computerUse.mouse.move).toHaveBeenCalledWith(1280, 720);
-    mock.raw.computerUse.mouse.getPosition.mockResolvedValue({ x: 2559, y: 1439 });
+    expect(mock.raw.computerUse.mouse.move).toHaveBeenCalledWith({ x: 1280, y: 720 });
+    mock.raw.computerUse.mouse.position.mockResolvedValue({ x: 2559, y: 1439 });
     expect(resultText(await callMember(toolset, "cursor_position", {}))).toBe("X=1919,Y=1079");
     const image = decodePng(Buffer.from(imageData(await callMember(toolset, "screenshot", {})), "base64"), SCREENSHOT_BOUNDS);
     expect([image.width, image.height]).toEqual([1920, 1080]);
@@ -109,7 +123,7 @@ describe("DaytonaComputer coordinates and screenshots", () => {
   // the desktop may be resized under the driver — in either direction.
   it.each([[640, 480], [1920, 1080]])("always decodes screenshots and updates dimensions after a resize to %sx%s", async (width, height) => {
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.screenshot.takeFullScreen.mockResolvedValue({ screenshot: encodePng({ width, height, data: Buffer.alloc(width * height * 4, 255) }).toString("base64") });
+    mock.raw.computerUse.screen.screenshot.mockResolvedValue(screenshot(encodePng({ width, height, data: Buffer.alloc(width * height * 4, 255) }).toString("base64")));
     await callMember(toolset, "screenshot", {});
     expect([toolset.width, toolset.height]).toEqual([width, height]);
     await toolset.close();
@@ -118,8 +132,8 @@ describe("DaytonaComputer coordinates and screenshots", () => {
   it("crops zoom regions in display pixels and scales the crop up", async () => {
     const { mock, toolset } = await computer();
     const result = await callMember(toolset, "zoom", { region: [10, 20, 210, 120] });
-    expect(mock.raw.computerUse.screenshot.takeFullScreen).toHaveBeenCalledOnce();
-    expect(mock.raw.computerUse.screenshot.takeRegion).not.toHaveBeenCalled();
+    expect(mock.raw.computerUse.screen.screenshot).toHaveBeenCalledOnce();
+    expect(mock.raw.computerUse.screen.screenshot).toHaveBeenCalledWith();
     const image = decodePng(Buffer.from(imageData(result), "base64"), SCREENSHOT_BOUNDS);
     expect([image.width, image.height]).toEqual([1280, 640]);
 
@@ -161,7 +175,7 @@ describe("DaytonaComputer screenshot decoding bounds", () => {
   it.each(["screenshot", "zoom"])("refuses an oversized IHDR from the sandbox before inflating, during %s", async (member) => {
     // Given: a sandbox that answers with 33 header bytes claiming a 100000x100000 screen
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.screenshot.takeFullScreen.mockResolvedValue({ screenshot: pngHeader(100_000, 100_000) });
+    mock.raw.computerUse.screen.screenshot.mockResolvedValue(screenshot(pngHeader(100_000, 100_000)));
     const inflate = vi.spyOn(PNG.sync, "read");
 
     // When: the member that decodes a screenshot runs
@@ -181,7 +195,7 @@ describe("DaytonaComputer screenshot decoding bounds", () => {
   ])("refuses %s with the fixed phrase", async (_name, screenshot) => {
     // Given: a sandbox answering with undecodable bytes
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.screenshot.takeFullScreen.mockResolvedValue({ screenshot });
+    mock.raw.computerUse.screen.screenshot.mockResolvedValue({ screenshot, sizeBytes: 0 });
 
     // When: a screenshot is taken
     const result = await callMember(toolset, "screenshot", {});
@@ -194,7 +208,7 @@ describe("DaytonaComputer screenshot decoding bounds", () => {
   it("refuses an over-cap screenshot before decoding the base64 into a Buffer", async () => {
     // Given: a payload one character past ceil(64 MiB * 4 / 3), the longest base64 the cap admits
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.screenshot.takeFullScreen.mockResolvedValue({ screenshot: "A".repeat(Math.ceil((SCREENSHOT_BOUNDS.maxBytes * 4) / 3) + 1) });
+    mock.raw.computerUse.screen.screenshot.mockResolvedValue(screenshot("A".repeat(Math.ceil((SCREENSHOT_BOUNDS.maxBytes * 4) / 3) + 1)));
     const allocate = vi.spyOn(Buffer, "from");
 
     // When: a screenshot is taken
@@ -209,7 +223,7 @@ describe("DaytonaComputer screenshot decoding bounds", () => {
   it("tells the model the desktop changed size when the zoom region no longer fits the new frame", async () => {
     // Given: a 1280x800 screen, and a sandbox that answers the zoom's screenshot with 100x100
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.screenshot.takeFullScreen.mockResolvedValue({ screenshot: encodePng({ width: 100, height: 100, data: Buffer.alloc(100 * 100 * 4, 255) }).toString("base64") });
+    mock.raw.computerUse.screen.screenshot.mockResolvedValue(screenshot(encodePng({ width: 100, height: 100, data: Buffer.alloc(100 * 100 * 4, 255) }).toString("base64")));
 
     // When: a region valid for 1280x800 is zoomed
     const result = await callMember(toolset, "zoom", { region: [10, 20, 210, 120] });
@@ -230,7 +244,8 @@ describe("DaytonaComputer screenshot decoding bounds", () => {
     const { mock, toolset } = await computer();
     expect((await callMember(toolset, "zoom", { region: [0, 0, 200, 100] })).is_error).toBeFalsy();
     const shrunk = 4;
-    mock.raw.computerUse.screenshot.takeFullScreen.mockResolvedValue({
+    mock.raw.computerUse.screen.screenshot.mockResolvedValue({
+      sizeBytes: 0,
       screenshot: encodePng({
         width: 640, height: 400,
         // Each pixel carries its own source coordinate, so the crop's corners prove which
@@ -259,40 +274,64 @@ describe("DaytonaComputer screenshot decoding bounds", () => {
 
 describe("DaytonaComputer native and XTest routing", () => {
   it.each([
-    ["Return", "enter", []],
-    ["ctrl+s", "s", ["ctrl"]],
-    ["Page_Up", "pageup", []],
-    ["!", "1", ["shift"]],
-    ["ctrl+shift+Escape", "escape", ["ctrl", "shift"]],
-    ["super+e", "e", ["cmd"]],
-  ])("maps key %s to Daytona key %s", async (text, key, modifiers) => {
+    ["Return", { key: "enter" }],
+    ["ctrl+s", { key: "s", modifiers: ["ctrl"] }],
+    ["Page_Up", { key: "pageup" }],
+    ["F12", { key: "f12" }],
+    ["!", { key: "1", modifiers: ["shift"] }],
+    ["ctrl+shift+Escape", { key: "escape", modifiers: ["ctrl", "shift"] }],
+    ["super+e", { key: "e", modifiers: ["cmd"] }],
+  ])("maps key %s to the Computer Use key %j", async (text, request) => {
     const { mock, toolset } = await computer();
     await callMember(toolset, "key", { text });
-    expect(mock.raw.computerUse.keyboard.press).toHaveBeenCalledWith(key, modifiers);
+    expect(mock.raw.computerUse.keyboard.key).toHaveBeenCalledWith(request);
     await toolset.close();
   });
 
   it("runs key sequences in repeat order", async () => {
     const { mock, toolset } = await computer();
     await callMember(toolset, "key", { text: "ctrl+a BackSpace", repeat: 2 });
-    expect(mock.raw.computerUse.keyboard.press.mock.calls).toEqual([["a", ["ctrl"]], ["backspace", []], ["a", ["ctrl"]], ["backspace", []]]);
+    expect(mock.raw.computerUse.keyboard.key.mock.calls).toEqual([[{ key: "a", modifiers: ["ctrl"] }], [{ key: "backspace" }], [{ key: "a", modifiers: ["ctrl"] }], [{ key: "backspace" }]]);
     await toolset.close();
   });
 
-  it("gates verified numpad keys then uses native press", async () => {
-    const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.down.mockRejectedValueOnce(new DaytonaError("probe", 400));
-    await callMember(toolset, "key", { text: "KP_Decimal" });
-    expect(mock.raw.computerUse.mouse.down).toHaveBeenCalledWith(0);
-    expect(mock.raw.computerUse.keyboard.press).toHaveBeenCalledWith("num_decimal", []);
-    await toolset.close();
-  });
-
-  it.each(["KP_Enter", "KP_Add", "KP_Subtract", "KP_Multiply", "KP_Divide"])("routes %s through XTest", async (text) => {
+  it.each([["super", ["cmd"]], ["ctrl+alt", ["ctrl", "alt"]]])("presses the modifier-only chord %s through the API", async (text, held) => {
     const { mock, toolset } = await computer();
     await callMember(toolset, "key", { text });
-    expect(xtestActions(mock)).toEqual([["keydown", text], ["keyup", text]]);
-    expect(mock.raw.computerUse.keyboard.press).not.toHaveBeenCalled();
+    expect(mock.raw.computerUse.keyboard.down.mock.calls).toEqual(held.map((key) => [{ key }]));
+    expect(mock.raw.computerUse.keyboard.up.mock.calls).toEqual([...held].reverse().map((key) => [{ key }]));
+    expect(mock.raw.exec).not.toHaveBeenCalled();
+    await toolset.close();
+  });
+
+  it("types a character the API has no key name for", async () => {
+    const { mock, toolset } = await computer();
+    await callMember(toolset, "key", { text: "é" });
+    expect(mock.raw.computerUse.keyboard.type).toHaveBeenCalledWith({ text: "é" });
+    expect(mock.raw.computerUse.keyboard.key).not.toHaveBeenCalled();
+    await toolset.close();
+  });
+
+  it.each(["KP_Enter", "KP_Add", "KP_Subtract", "KP_Multiply", "KP_Divide", "KP_1", "KP_Decimal", "F13", "Caps_Lock", "Num_Lock", "Menu", "XF86AudioPlay"])("routes %s, which has no API name, through XTest", async (text) => {
+    const { mock, toolset } = await computer();
+    await callMember(toolset, "key", { text });
+    const [[, keysym]] = xtestActions(mock) as [[string, string]];
+    expect(xtestActions(mock)).toEqual([["keydown", keysym], ["keyup", keysym]]);
+    expect(mock.raw.computerUse.keyboard.key).not.toHaveBeenCalled();
+    await toolset.close();
+  });
+
+  it("uploads the XTest helper once to an absolute path and runs it with a deadline", async () => {
+    const { mock, toolset } = await computer();
+    await callMember(toolset, "key", { text: "KP_Add" });
+    await callMember(toolset, "key", { text: "KP_Enter" });
+    expect(mock.raw.fs.writeBytes).toHaveBeenCalledOnce();
+    const helper = mock.raw.fs.writeBytes.mock.calls[0]?.[0];
+    expect(helper).toMatch(/^\/tmp\/daytona-claude-toolsets-ts-xtest-[0-9a-f]{8}\.py$/u);
+    expect(mock.raw.exec.mock.calls.map((call) => [String(call[0]).split(" ").slice(0, 2), call[1]])).toEqual([
+      [["python3", helper], { executionTimeoutSeconds: 30, timeoutSeconds: 60 }],
+      [["python3", helper], { executionTimeoutSeconds: 30, timeoutSeconds: 60 }],
+    ]);
     await toolset.close();
   });
 
@@ -307,42 +346,54 @@ describe("DaytonaComputer native and XTest routing", () => {
     const { mock, toolset } = await computer();
     await callMember(toolset, "right_click", { coordinate: [1, 2] });
     await callMember(toolset, "double_click", {});
-    expect(mock.raw.computerUse.mouse.click.mock.calls).toEqual([[1, 2, "right", false, 1, []], [5, 6, "left", true, 2, []]]);
+    expect(mock.raw.computerUse.mouse.click.mock.calls).toEqual([[{ x: 1, y: 2, button: "right", clicks: 1 }], [{ x: 5, y: 6, button: "left", clicks: 2 }]]);
     expect(mock.raw.computerUse.mouse.down).not.toHaveBeenCalled();
     await toolset.close();
   });
 
   // `middle_click` is the one computer member the rest of the suite never dispatched through
-  // `toolResult()`. README: it is a plain click, so it takes the native mouse API and — unlike the
-  // migrated members — must NOT spend a capability probe, because it works on older daemons too.
-  it("dispatches a plain middle click natively without probing the platform", async () => {
+  // `toolResult()`. README: it is a plain click, so it takes the native mouse API.
+  it("dispatches a plain middle click natively", async () => {
     const { mock, toolset } = await computer();
 
     const result = await callMember(toolset, "middle_click", { coordinate: [7, 9] });
 
     expect(result.is_error).not.toBe(true);
-    expect(mock.raw.computerUse.mouse.click).toHaveBeenCalledWith(7, 9, "middle", false, 1, []);
+    expect(mock.raw.computerUse.mouse.click).toHaveBeenCalledWith({ x: 7, y: 9, button: "middle", clicks: 1 });
     expect(mock.raw.computerUse.mouse.down).not.toHaveBeenCalled();
     await toolset.close();
   });
 
-  it("probes the platform for a middle click holding a modifier", async () => {
+  it("sends a middle click's modifier with the click", async () => {
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.down.mockRejectedValueOnce(new DaytonaError("probe", 400));
 
     await callMember(toolset, "middle_click", { coordinate: [7, 9], text: "shift" });
 
-    expect(mock.raw.computerUse.mouse.down).toHaveBeenCalledWith(0);
-    expect(mock.raw.computerUse.mouse.click).toHaveBeenCalledWith(7, 9, "middle", false, 1, ["shift"]);
+    expect(mock.raw.computerUse.mouse.click).toHaveBeenCalledWith({ x: 7, y: 9, button: "middle", clicks: 1, modifiers: ["shift"] });
+    expect(mock.raw.computerUse.keyboard.down).not.toHaveBeenCalled();
     await toolset.close();
   });
 
-  it("orders a non-modifier middle-click chord through XTest on button 2", async () => {
+  it("holds a non-modifier middle-click chord through the API around the click", async () => {
     const { mock, toolset } = await computer();
+    const order: string[] = [];
+    mock.raw.computerUse.keyboard.down.mockImplementation(async ({ key }) => { order.push(`down ${key}`); });
+    mock.raw.computerUse.keyboard.up.mockImplementation(async ({ key }) => { order.push(`up ${key}`); });
+    mock.raw.computerUse.mouse.click.mockImplementation(async (request) => { order.push(`click ${JSON.stringify(request)}`); return { x: 7, y: 9 }; });
 
     await callMember(toolset, "middle_click", { coordinate: [7, 9], text: "ctrl+a" });
 
-    expect(xtestActions(mock)).toEqual([["move", 7, 9], ["keydown", "Control_L"], ["keydown", "a"], ["down", 2], ["up", 2], ["keyup", "a"], ["keyup", "Control_L"]]);
+    expect(order).toEqual(["down ctrl", "down a", 'click {"x":7,"y":9,"button":"middle","clicks":1}', "up a", "up ctrl"]);
+    expect(mock.raw.exec).not.toHaveBeenCalled();
+    await toolset.close();
+  });
+
+  it("orders a click chord whose key has no API name through XTest on its button", async () => {
+    const { mock, toolset } = await computer();
+
+    await callMember(toolset, "middle_click", { coordinate: [7, 9], text: "ctrl+KP_Add" });
+
+    expect(xtestActions(mock)).toEqual([["move", 7, 9], ["keydown", "Control_L"], ["keydown", "KP_Add"], ["down", 2], ["up", 2], ["keyup", "KP_Add"], ["keyup", "Control_L"]]);
     expect(mock.raw.computerUse.mouse.click).not.toHaveBeenCalled();
     await toolset.close();
   });
@@ -358,106 +409,67 @@ describe("DaytonaComputer native and XTest routing", () => {
     await toolset.close();
   });
 
-  it("uses native routing arguments for triple click, horizontal scroll and modifier drag", async () => {
+  it("uses native arguments for triple click, horizontal scroll and modifier drag and scroll", async () => {
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.down.mockRejectedValueOnce(new DaytonaError("probe", 400));
     await callMember(toolset, "triple_click", { coordinate: [3, 4] });
     await callMember(toolset, "scroll", { coordinate: [3, 4], scroll_direction: "left", scroll_amount: 2 });
+    await callMember(toolset, "scroll", { coordinate: [3, 4], scroll_direction: "down", scroll_amount: 1, text: "ctrl" });
     await callMember(toolset, "left_click_drag", { start_coordinate: [1, 2], coordinate: [3, 4], text: "shift" });
-    expect(mock.raw.computerUse.mouse.click).toHaveBeenCalledWith(3, 4, "left", false, 3, []);
-    expect(mock.raw.computerUse.mouse.scroll).toHaveBeenCalledWith(3, 4, "left", 2, []);
-    expect(mock.raw.computerUse.mouse.drag).toHaveBeenCalledWith(1, 2, 3, 4, "left", ["shift"]);
+    expect(mock.raw.computerUse.mouse.click).toHaveBeenCalledWith({ x: 3, y: 4, button: "left", clicks: 3 });
+    expect(mock.raw.computerUse.mouse.scroll.mock.calls).toEqual([
+      [{ x: 3, y: 4, direction: "left", amount: 2 }],
+      [{ x: 3, y: 4, direction: "down", amount: 1, modifiers: ["ctrl"] }],
+    ]);
+    expect(mock.raw.computerUse.mouse.drag).toHaveBeenCalledWith({ startX: 1, startY: 2, endX: 3, endY: 4, button: "left", modifiers: ["shift"] });
+    expect(mock.raw.exec).not.toHaveBeenCalled();
     await toolset.close();
   });
 
-  it("orders a non-modifier click chord through XTest", async () => {
+  it("holds a key through the API around a drag and a scroll", async () => {
     const { mock, toolset } = await computer();
-    await callMember(toolset, "left_click", { coordinate: [3, 4], text: "ctrl+a" });
-    expect(xtestActions(mock)).toEqual([["move", 3, 4], ["keydown", "Control_L"], ["keydown", "a"], ["down", 1], ["up", 1], ["keyup", "a"], ["keyup", "Control_L"]]);
+    await callMember(toolset, "left_click_drag", { start_coordinate: [1, 2], coordinate: [3, 4], text: "space" });
+    await callMember(toolset, "scroll", { coordinate: [3, 4], scroll_direction: "up", scroll_amount: 1, text: "shift+A" });
+    expect(mock.raw.computerUse.keyboard.down.mock.calls).toEqual([[{ key: "space" }], [{ key: "shift" }], [{ key: "a" }]]);
+    expect(mock.raw.computerUse.keyboard.up.mock.calls).toEqual([[{ key: "space" }], [{ key: "a" }], [{ key: "shift" }]]);
+    expect(mock.raw.computerUse.mouse.drag).toHaveBeenCalledWith({ startX: 1, startY: 2, endX: 3, endY: 4, button: "left" });
+    expect(mock.raw.computerUse.mouse.scroll).toHaveBeenCalledWith({ x: 3, y: 4, direction: "up", amount: 1 });
     await toolset.close();
   });
 
-  it("routes mouse down and up natively after one probe", async () => {
+  it("orders drag and scroll chords whose key has no API name through XTest", async () => {
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.down.mockRejectedValueOnce(new DaytonaError("probe", 400));
+    await callMember(toolset, "left_click_drag", { start_coordinate: [1, 2], coordinate: [3, 4], text: "XF86AudioPlay" });
+    expect(xtestActions(mock)).toEqual([["move", 1, 2], ["keydown", "XF86AudioPlay"], ["down", 1], ["move", 3, 4], ["up", 1], ["keyup", "XF86AudioPlay"]]);
+    await callMember(toolset, "scroll", { coordinate: [3, 4], scroll_direction: "right", scroll_amount: 2, text: "Menu" });
+    expect(xtestActions(mock)).toEqual([["move", 3, 4], ["keydown", "Menu"], ["down", 7], ["up", 7], ["down", 7], ["up", 7], ["keyup", "Menu"]]);
+    await toolset.close();
+  });
+
+  it("releases a key held around a click when the click fails", async () => {
+    const { mock, toolset } = await computer();
+    mock.raw.computerUse.mouse.click.mockRejectedValueOnce(new InternalServerError("click failed", { statusCode: 500 }));
+    const result = await callMember(toolset, "left_click", { coordinate: [3, 4], text: "a" });
+    expect(resultText(result)).toBe("The sandbox desktop could not click.");
+    expect(mock.raw.computerUse.keyboard.up).toHaveBeenCalledWith({ key: "a" });
+    await toolset.close();
+  });
+
+  it("routes mouse down and up natively", async () => {
+    const { mock, toolset } = await computer();
     await callMember(toolset, "left_mouse_down", {});
     await callMember(toolset, "left_mouse_up", {});
-    expect(mock.raw.computerUse.mouse.down.mock.calls).toEqual([[0], []]);
-    expect(mock.raw.computerUse.mouse.up).toHaveBeenCalledOnce();
-    await toolset.close();
-  });
-});
-
-describe("DaytonaComputer capability probe", () => {
-  it("releases an unexpectedly accepted probe before the native action", async () => {
-    const { mock, toolset } = await computer();
-    await callMember(toolset, "triple_click", { coordinate: [3, 4] });
-    expect(mock.raw.computerUse.mouse.down).toHaveBeenCalledOnce();
-    expect(mock.raw.computerUse.mouse.down).toHaveBeenCalledWith(0);
-    expect(mock.raw.computerUse.mouse.up).toHaveBeenCalledOnce();
-    expect(mock.raw.computerUse.mouse.click).toHaveBeenCalledOnce();
+    expect(mock.raw.computerUse.mouse.down.mock.calls).toEqual([[{ button: "left" }]]);
+    expect(mock.raw.computerUse.mouse.up.mock.calls).toEqual([[{ button: "left" }]]);
     await toolset.close();
   });
 
-  it("surfaces a failed release but keeps the successful capability determination cached", async () => {
+  it("converts a Daytona error from a second loaded copy of the SDK to the fixed desktop phrase", async () => {
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.up.mockRejectedValueOnce(new DaytonaError("release", 500));
-    const first = await callMember(toolset, "triple_click", { coordinate: [3, 4] });
-    expect(resultText(first)).toBe("The sandbox desktop could not release the mouse button.");
-    await callMember(toolset, "triple_click", { coordinate: [3, 4] });
-    expect(mock.raw.computerUse.mouse.down).toHaveBeenCalledOnce();
-    expect(mock.raw.computerUse.mouse.click).toHaveBeenCalledOnce();
-    await toolset.close();
-  });
-
-  it("caches a 404 and blocks every migrated route with the byte-identical floor phrase", async () => {
-    const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.down.mockRejectedValue(new DaytonaError("missing", 404));
-    for (const [name, input] of [
-      ["triple_click", { coordinate: [3, 4] }],
-      ["left_click", { coordinate: [3, 4], text: "ctrl" }],
-      ["left_mouse_down", {}],
-      ["left_click_drag", { start_coordinate: [1, 2], coordinate: [3, 4], text: "shift" }],
-      ["scroll", { scroll_direction: "left", scroll_amount: 2 }],
-      ["hold_key", { text: "ctrl", duration: 0 }],
-      ["type", { text: "a\tb" }],
-      ["key", { text: "KP_Decimal" }],
-    ] satisfies readonly (readonly [string, object])[]) {
-      expect(resultText(await callMember(toolset, name, input))).toBe(NATIVE_INPUT_FLOOR_ERROR);
-    }
-    expect(mock.raw.computerUse.mouse.down).toHaveBeenCalledOnce();
-    await toolset.close();
-  });
-
-  it("rethrows an unexpected probe status and does not cache it", async () => {
-    const { mock, toolset } = await computer();
-    const failure = new DaytonaError("probe failed", 500);
-    mock.raw.computerUse.mouse.down.mockRejectedValueOnce(failure).mockRejectedValueOnce(new DaytonaError("supported", 400));
-    const first = await callMember(toolset, "triple_click", { coordinate: [3, 4] });
-    expect(first.is_error).toBe(true);
-    expect(resultText(first)).toBe(`Error: ${failure.message}`);
-    const second = await callMember(toolset, "triple_click", { coordinate: [3, 4] });
-    expect(second.is_error).not.toBe(true);
-    expect(mock.raw.computerUse.mouse.down).toHaveBeenCalledTimes(2);
-    await toolset.close();
-  });
-
-  it("does not gate plain single or double clicks after unsupported is cached", async () => {
-    const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.down.mockRejectedValue(new DaytonaError("missing", 404));
-    await callMember(toolset, "triple_click", { coordinate: [1, 2] });
-    await callMember(toolset, "left_click", { coordinate: [3, 4] });
-    await callMember(toolset, "double_click", { coordinate: [5, 6] });
-    expect(mock.raw.computerUse.mouse.click.mock.calls).toEqual([[3, 4, "left", false, 1, []], [5, 6, "left", true, 2, []]]);
-    await toolset.close();
-  });
-
-  it("treats a 404 from a second loaded copy of the SDK as unsupported", async () => {
-    const { mock, toolset } = await computer();
-    const secondCopy = loadSecondSdkCopy();
-    expect(secondCopy.DaytonaError).not.toBe(DaytonaError);
-    mock.raw.computerUse.mouse.down.mockRejectedValue(new secondCopy.DaytonaError("missing", 404));
-    expect(resultText(await callMember(toolset, "triple_click", { coordinate: [3, 4] }))).toBe(NATIVE_INPUT_FLOOR_ERROR);
+    // The SDK's CommonJS build: a different class from the ESM build this package imports.
+    const secondCopy = createRequire(import.meta.url)("@daytona/sdk/v2") as typeof import("@daytona/sdk/v2");
+    expect(secondCopy.InternalServerError).not.toBe(InternalServerError);
+    mock.raw.computerUse.mouse.click.mockRejectedValueOnce(new secondCopy.InternalServerError("boom", { statusCode: 500 }));
+    expect(resultText(await callMember(toolset, "triple_click", { coordinate: [3, 4] }))).toBe("The sandbox desktop could not click.");
     await toolset.close();
   });
 });
@@ -478,22 +490,35 @@ describe("DaytonaComputer keyboard, bounds and errors", () => {
   it("holds native keys in order and releases them in reverse order", async () => {
     vi.useFakeTimers();
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.down.mockRejectedValueOnce(new DaytonaError("probe", 400));
     const result = callMember(toolset, "hold_key", { text: "ctrl+shift", duration: 2 });
     await vi.advanceTimersByTimeAsync(2000);
     await result;
-    expect(mock.raw.computerUse.keyboard.down.mock.calls).toEqual([["ctrl"], ["shift"]]);
-    expect(mock.raw.computerUse.keyboard.up.mock.calls).toEqual([["shift"], ["ctrl"]]);
+    expect(mock.raw.computerUse.keyboard.down.mock.calls).toEqual([[{ key: "ctrl" }], [{ key: "shift" }]]);
+    expect(mock.raw.computerUse.keyboard.up.mock.calls).toEqual([[{ key: "shift" }], [{ key: "ctrl" }]]);
+    await toolset.close();
+  });
+
+  it("holds a shifted character as shift and its key", async () => {
+    const { mock, toolset } = await computer();
+    await callMember(toolset, "hold_key", { text: "ctrl+A", duration: 0 });
+    expect(mock.raw.computerUse.keyboard.down.mock.calls).toEqual([[{ key: "ctrl" }], [{ key: "shift" }], [{ key: "a" }]]);
+    await toolset.close();
+  });
+
+  it("holds a key with no API name through XTest", async () => {
+    const { mock, toolset } = await computer();
+    await callMember(toolset, "hold_key", { text: "ctrl+KP_Add", duration: 0.5 });
+    expect(xtestActions(mock)).toEqual([["keydown", "Control_L"], ["keydown", "KP_Add"], ["sleep", 0.5], ["keyup", "KP_Add"], ["keyup", "Control_L"]]);
+    expect(mock.raw.computerUse.keyboard.down).not.toHaveBeenCalled();
     await toolset.close();
   });
 
   it("releases already-held keys after a native hold failure", async () => {
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.down.mockRejectedValueOnce(new DaytonaError("probe", 400));
-    mock.raw.computerUse.keyboard.down.mockResolvedValueOnce().mockRejectedValueOnce(new DaytonaError("down failed", 500));
+    mock.raw.computerUse.keyboard.down.mockResolvedValueOnce().mockRejectedValueOnce(new InternalServerError("down failed", { statusCode: 500 }));
     const result = await callMember(toolset, "hold_key", { text: "ctrl+a", duration: 1 });
     expect(resultText(result)).toBe("The sandbox desktop could not hold the key.");
-    expect(mock.raw.computerUse.keyboard.up).toHaveBeenCalledWith("ctrl");
+    expect(mock.raw.computerUse.keyboard.up).toHaveBeenCalledWith({ key: "ctrl" });
     await toolset.close();
   });
 
@@ -501,34 +526,31 @@ describe("DaytonaComputer keyboard, bounds and errors", () => {
     // A non-DaytonaError used to propagate out of the cleanup loop immediately, leaving the
     // rest of the chord held down on the desktop.
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.down.mockRejectedValueOnce(new DaytonaError("probe", 400));
     mock.raw.computerUse.keyboard.up.mockRejectedValueOnce(new TypeError("transport exploded"));
     const result = await callMember(toolset, "hold_key", { text: "ctrl+shift", duration: 0 });
     expect(result.is_error).toBe(true);
-    expect(mock.raw.computerUse.keyboard.up.mock.calls).toEqual([["shift"], ["ctrl"]]);
+    expect(mock.raw.computerUse.keyboard.up.mock.calls).toEqual([[{ key: "shift" }], [{ key: "ctrl" }]]);
     await toolset.close();
   });
 
-  it("types tabs and newlines in one native call without inventing a timeout argument", async () => {
+  it("types tabs and newlines in one native call without inventing a delay", async () => {
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.down.mockRejectedValueOnce(new DaytonaError("probe", 400));
     await callMember(toolset, "type", { text: "a\tb\n" });
-    expect(mock.raw.computerUse.keyboard.type).toHaveBeenCalledWith("a\tb\n");
+    expect(mock.raw.computerUse.keyboard.type).toHaveBeenCalledWith({ text: "a\tb\n" });
     await toolset.close();
   });
 
-  it("refuses control characters before probing or typing", async () => {
+  it("refuses control characters before typing", async () => {
     const { mock, toolset } = await computer();
     const result = await callMember(toolset, "type", { text: "\u001b[A" });
     expect(result.is_error).toBe(true);
-    expect(mock.raw.computerUse.mouse.down).not.toHaveBeenCalled();
     expect(mock.raw.computerUse.keyboard.type).not.toHaveBeenCalled();
     await toolset.close();
   });
 
   it("converts Daytona failures to the fixed desktop phrase", async () => {
     const { mock, toolset } = await computer();
-    mock.raw.computerUse.mouse.move.mockRejectedValue(new DaytonaError("boom https://secret.example/x", 500));
+    mock.raw.computerUse.mouse.move.mockRejectedValue(new InternalServerError("boom https://secret.example/x", { statusCode: 500 }));
     expect(resultText(await callMember(toolset, "mouse_move", { coordinate: [1, 1] }))).toBe("The sandbox desktop could not move the pointer.");
     await toolset.close();
   });
@@ -544,19 +566,41 @@ describe("DaytonaComputer lease lifecycle", () => {
     await expect(callMember(toolset, "screenshot", {})).rejects.toBeInstanceOf(ToolsetClosedError);
   });
 
-  it("deletes an owned sandbox once and applies resolution defaults", async () => {
-    const mock = mockSandbox(1024, 768);
-    const create = vi.fn<(params?: object, options?: object) => Promise<typeof mock.sandbox>>(async () => mock.sandbox);
-    const toolset = await DaytonaComputer.create({ daytona: { create }, confirm: approve, resolution: [1024, 768], settleDelay: 0 });
-    expect(create.mock.calls[0]?.[0]).toMatchObject({ envVars: { VNC_RESOLUTION: "1024x768" }, labels: { "created-by": "daytona-claude-toolsets" } });
+  it("creates an owned sandbox with the package label and lifecycle, starts its desktop at 1280x720, and deletes it once", async () => {
+    const mock = mockSandbox(1280, 720);
+    mock.raw.computerUse.status.mockResolvedValueOnce({ status: "inactive", desktop: "not_started" }).mockResolvedValue({ status: "active", desktop: "ready" });
+    const { daytona, create } = fakeDaytona(mock.sandbox);
+    const toolset = await DaytonaComputer.create({ daytona, confirm: approve, settleDelay: 0 });
+    expect(create).toHaveBeenCalledWith(undefined, {
+      labels: LABELS,
+      lifecyclePolicy: { timeoutSeconds: LIFETIME_SECONDS, onTimeout: "delete", idleExpirySeconds: IDLE_SECONDS, onIdleTimeout: "delete" },
+      waitSeconds: 120,
+    });
+    expect(mock.raw.computerUse.start).toHaveBeenCalledWith({ resolution: { width: 1280, height: 720 } });
     await toolset.close();
     await toolset.close();
     expect(mock.raw.delete).toHaveBeenCalledOnce();
   });
 
-  it("stops an owned sandbox when configured", async () => {
+  it("creates an owned sandbox from the caller's image and starts its desktop at the chosen size", async () => {
+    const mock = mockSandbox(1024, 768);
+    mock.raw.computerUse.status.mockResolvedValueOnce({ status: "inactive", desktop: "not_started" }).mockResolvedValue({ status: "active", desktop: "ready" });
+    const { daytona, create } = fakeDaytona(mock.sandbox);
+    const toolset = await DaytonaComputer.create({ daytona, createParams: { image: "my-desktop", env: { A: "1" } }, resolution: [1024, 768], createTimeout: 30, confirm: approve, settleDelay: 0 });
+    expect(create.mock.calls[0]?.[0]).toBe("my-desktop");
+    expect(create.mock.calls[0]?.[1]).toMatchObject({ env: { A: "1" }, labels: LABELS, waitSeconds: 30 });
+    expect(mock.raw.computerUse.start).toHaveBeenCalledWith({ resolution: { width: 1024, height: 768 } });
+    await toolset.close();
+  });
+
+  it("stops an owned persistent sandbox when configured", async () => {
     const mock = mockSandbox();
-    const toolset = await DaytonaComputer.create({ daytona: { create: vi.fn(async () => mock.sandbox) }, confirm: approve, onClose: "stop", settleDelay: 0 });
+    const { daytona, create } = fakeDaytona(mock.sandbox);
+    const toolset = await DaytonaComputer.create({ daytona, confirm: approve, onClose: "stop", settleDelay: 0 });
+    expect(create.mock.calls[0]?.[1]).toMatchObject({
+      persistent: true,
+      lifecyclePolicy: { onTimeout: "stop", onIdleTimeout: "stop" },
+    });
     await toolset.close();
     expect(mock.raw.stop).toHaveBeenCalledOnce();
     expect(mock.raw.delete).not.toHaveBeenCalled();
@@ -564,9 +608,9 @@ describe("DaytonaComputer lease lifecycle", () => {
 
   it("cleans up an owned sandbox after desktop startup fails", async () => {
     const mock = mockSandbox();
-    mock.raw.computerUse.getStatus.mockResolvedValue({ status: "inactive" });
+    mock.raw.computerUse.status.mockResolvedValue({ status: "inactive", desktop: "not_started" });
     mock.raw.computerUse.start.mockRejectedValue(new Error("desktop failed"));
-    await expect(DaytonaComputer.create({ daytona: { create: vi.fn(async () => mock.sandbox) }, confirm: approve })).rejects.toThrow("desktop failed");
+    await expect(DaytonaComputer.create({ daytona: fakeDaytona(mock.sandbox).daytona, confirm: approve })).rejects.toThrow("desktop failed");
     expect(mock.raw.delete).toHaveBeenCalledOnce();
   });
 

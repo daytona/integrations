@@ -1,5 +1,6 @@
 import type { BetaBrowserStateBlockParam, BetaToolResultBlockParam, BetaToolUseBlock } from "@anthropic-ai/sdk/resources/beta";
-import type { Sandbox } from "@daytona/sdk/v0";
+import { Daytona } from "@daytona/sdk";
+import type { CreateSandboxOptions, PreviewEndpoint, ProcessHandle, ProcessResult, Sandbox, WaitOptions } from "@daytona/sdk/v2";
 import { vi } from "vitest";
 
 import { encodePng } from "../src/png.js";
@@ -29,108 +30,103 @@ const png = (width: number, height: number): string => {
 export const daytonaMethod = <TArgs extends readonly unknown[], TResult>(result: TResult) =>
   vi.fn<(...args: TArgs) => Promise<TResult>>(async (..._args) => result);
 
-export type MockSandbox = {
-  readonly sandbox: Sandbox;
-  readonly raw: {
-    readonly id: string;
-    state: string;
-    /** Daytona's own `Sandbox.public`; writable here so a test can lease a public sandbox. */
-    public: boolean;
-    readonly start: ReturnType<typeof vi.fn<() => Promise<void>>>;
-    readonly stop: ReturnType<typeof vi.fn<() => Promise<void>>>;
-    readonly delete: ReturnType<typeof vi.fn<() => Promise<void>>>;
-    readonly refreshActivity: ReturnType<typeof vi.fn<() => Promise<void>>>;
-    readonly getSignedPreviewUrl: ReturnType<typeof vi.fn<(port: number, expires: number) => Promise<{ readonly sandboxId: string; readonly port: number; readonly token: string; readonly url: string }>>>;
-    readonly expireSignedPreviewUrl: ReturnType<typeof vi.fn<(port: number, token: string) => Promise<void>>>;
-    readonly fs: {
-      readonly uploadFile: ReturnType<typeof vi.fn<(data: Buffer, path: string) => Promise<void>>>;
-      readonly deleteFile: ReturnType<typeof vi.fn<(path: string) => Promise<void>>>;
-    };
-    readonly process: {
-      readonly executeCommand: ReturnType<typeof vi.fn<(command: string, cwd?: string, env?: Record<string, string>, timeout?: number) => Promise<{ readonly exitCode: number; readonly result: string }>>>;
-      readonly createSession: ReturnType<typeof vi.fn<(id: string) => Promise<void>>>;
-      readonly executeSessionCommand: ReturnType<typeof vi.fn<(id: string, request: object) => Promise<unknown>>>;
-      readonly deleteSession: ReturnType<typeof vi.fn<(id: string) => Promise<void>>>;
-    };
-    readonly computerUse: {
-      readonly getStatus: ReturnType<typeof vi.fn<() => Promise<{ readonly status: string }>>>;
-      readonly start: ReturnType<typeof vi.fn<() => Promise<{ readonly message: string }>>>;
-      readonly display: { readonly getInfo: ReturnType<typeof vi.fn<() => Promise<{ readonly displays: readonly { readonly width: number; readonly height: number; readonly isActive: boolean }[] }>>> };
-      readonly screenshot: {
-        readonly takeFullScreen: ReturnType<typeof vi.fn<() => Promise<{ readonly screenshot: string }>>>;
-        readonly takeRegion: ReturnType<typeof vi.fn<(region: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }) => Promise<{ readonly screenshot: string }>>>;
-      };
-      readonly mouse: {
-        readonly getPosition: ReturnType<typeof vi.fn<() => Promise<{ readonly x: number; readonly y: number }>>>;
-        readonly move: ReturnType<typeof vi.fn<(x: number, y: number) => Promise<{ readonly x: number; readonly y: number }>>>;
-        readonly click: ReturnType<typeof vi.fn<(x: number, y: number, button?: string, double?: boolean, clicks?: number, modifiers?: string[]) => Promise<{ readonly x: number; readonly y: number }>>>;
-        readonly down: ReturnType<typeof vi.fn<(x?: number, y?: number, button?: string) => Promise<{ readonly x: number; readonly y: number }>>>;
-        readonly up: ReturnType<typeof vi.fn<(x?: number, y?: number, button?: string) => Promise<{ readonly x: number; readonly y: number }>>>;
-        readonly drag: ReturnType<typeof vi.fn<(startX: number, startY: number, endX: number, endY: number, button?: string, modifiers?: string[]) => Promise<{ readonly x: number; readonly y: number }>>>;
-        readonly scroll: ReturnType<typeof vi.fn<(x: number, y: number, direction: "up" | "down" | "left" | "right", amount?: number, modifiers?: string[]) => Promise<boolean>>>;
-      };
-      readonly keyboard: {
-        readonly press: ReturnType<typeof vi.fn<(key: string, modifiers?: string[]) => Promise<void>>>;
-        readonly type: ReturnType<typeof vi.fn<(text: string, delay?: number) => Promise<void>>>;
-        readonly down: ReturnType<typeof vi.fn<(key: string) => Promise<void>>>;
-        readonly up: ReturnType<typeof vi.fn<(key: string) => Promise<void>>>;
-      };
-    };
-  };
-};
+type ComputerUse = Sandbox["computerUse"];
 
-export const mockSandbox = (width = 1280, height = 800): MockSandbox => {
+/** What `sandbox.exec()` answers, with the fields the SDK always fills. */
+export const processResult = (stdout = "", exitCode = 0): ProcessResult => ({
+  processId: "proc_test",
+  reason: "exited",
+  exitCode,
+  output: stdout,
+  stdout,
+  stderr: "",
+  logs: [],
+});
+
+/**
+ * An in-memory v2 sandbox. Every fake is a `vi.fn` typed with the real SDK member it stands in for,
+ * so a renamed member or a changed signature in `@daytona/sdk/v2` breaks the typecheck instead of
+ * leaving a stale fake behind.
+ */
+export const mockSandbox = (width = 1280, height = 800) => {
+  /** The sandbox's preview endpoints, as `ports.iterEndpoints()` lists them. */
+  const endpoints: PreviewEndpoint[] = [];
   const raw = {
     id: "sbx-test",
-    state: "started",
-    public: false,
-    start: daytonaMethod<[], void>(undefined),
-    stop: daytonaMethod<[], void>(undefined),
-    delete: daytonaMethod<[], void>(undefined),
-    refreshActivity: daytonaMethod<[], void>(undefined),
-    getSignedPreviewUrl: daytonaMethod<[number, number], { readonly sandboxId: string; readonly port: number; readonly token: string; readonly url: string }>({ sandboxId: "sbx-test", port: 9222, token: "signed-token", url: "https://signed.test/token" }),
-    expireSignedPreviewUrl: daytonaMethod<[number, string], void>(undefined),
+    state: "started" as string,
+    endpoints,
+    start: vi.fn<Sandbox["start"]>(async () => undefined),
+    stop: vi.fn<Sandbox["stop"]>(async () => undefined),
+    resume: vi.fn<Sandbox["resume"]>(async () => undefined),
+    delete: vi.fn<Sandbox["delete"]>(async () => undefined),
+    wait: vi.fn<(options?: WaitOptions) => Promise<unknown>>(async () => undefined),
+    resetIdleTimer: vi.fn<Sandbox["resetIdleTimer"]>(async () => ({ wakeOnRequest: false })),
+    exec: vi.fn<Sandbox["exec"]>(async () => processResult()),
     fs: {
-      uploadFile: daytonaMethod<[Buffer, string], void>(undefined),
-      deleteFile: daytonaMethod<[string], void>(undefined),
+      writeBytes: vi.fn<Sandbox["fs"]["writeBytes"]>(async () => undefined),
+      remove: vi.fn<Sandbox["fs"]["remove"]>(async () => undefined),
     },
     process: {
-      executeCommand: daytonaMethod<[string, string?, Record<string, string>?, number?], { readonly exitCode: number; readonly result: string }>({ exitCode: 0, result: "" }),
-      createSession: daytonaMethod<[string], void>(undefined),
-      executeSessionCommand: daytonaMethod<[string, object], unknown>(undefined),
-      deleteSession: daytonaMethod<[string], void>(undefined),
+      start: vi.fn<Sandbox["process"]["start"]>(async () => ({}) as ProcessHandle),
+      killAll: vi.fn<Sandbox["process"]["killAll"]>(async () => []),
+    },
+    ports: {
+      signedPreviewLink: vi.fn<Sandbox["ports"]["signedPreviewLink"]>(async () => ({
+        url: "https://signed.test/token",
+        token: "signed-token",
+        expiresAt: "2026-12-24T00:02:00Z",
+      })),
+      expireSignedPreviewLinks: vi.fn<Sandbox["ports"]["expireSignedPreviewLinks"]>(async () => undefined),
+      iterEndpoints: vi.fn<Sandbox["ports"]["iterEndpoints"]>(() => (async function* (): AsyncGenerator<PreviewEndpoint> {
+        yield* endpoints;
+      })()),
     },
     computerUse: {
-      getStatus: daytonaMethod<[], { readonly status: string }>({ status: "active" }),
-      start: daytonaMethod<[], { readonly message: string }>({ message: "started" }),
-      display: { getInfo: daytonaMethod<[], { readonly displays: readonly { readonly width: number; readonly height: number; readonly isActive: boolean }[] }>({ displays: [{ width, height, isActive: true }] }) },
-      screenshot: {
-        takeFullScreen: daytonaMethod<[], { readonly screenshot: string }>({ screenshot: png(width, height) }),
-        takeRegion: daytonaMethod<[{ readonly x: number; readonly y: number; readonly width: number; readonly height: number }], { readonly screenshot: string }>({ screenshot: png(200, 100) }),
+      status: vi.fn<ComputerUse["status"]>(async () => ({ status: "active", desktop: "ready" })),
+      start: vi.fn<ComputerUse["start"]>(async () => ({ message: "started", status: {} })),
+      display: {
+        info: vi.fn<ComputerUse["display"]["info"]>(async () => ({ displays: [{ id: 0, x: 0, y: 0, width, height, isActive: true }] })),
+      },
+      screen: {
+        screenshot: vi.fn<ComputerUse["screen"]["screenshot"]>(async () => ({ screenshot: png(width, height), sizeBytes: 0 })),
       },
       mouse: {
-        getPosition: daytonaMethod<[], { readonly x: number; readonly y: number }>({ x: 5, y: 6 }),
-        move: daytonaMethod<[number, number], { readonly x: number; readonly y: number }>({ x: 5, y: 6 }),
-        click: daytonaMethod<[number, number, string?, boolean?, number?, string[]?], { readonly x: number; readonly y: number }>({ x: 5, y: 6 }),
-        down: daytonaMethod<[number?, number?, string?], { readonly x: number; readonly y: number }>({ x: 5, y: 6 }),
-        up: daytonaMethod<[number?, number?, string?], { readonly x: number; readonly y: number }>({ x: 5, y: 6 }),
-        drag: daytonaMethod<[number, number, number, number, string?, string[]?], { readonly x: number; readonly y: number }>({ x: 5, y: 6 }),
-        scroll: daytonaMethod<[number, number, "up" | "down" | "left" | "right", number?, string[]?], boolean>(true),
+        position: vi.fn<ComputerUse["mouse"]["position"]>(async () => ({ x: 5, y: 6 })),
+        move: vi.fn<ComputerUse["mouse"]["move"]>(async () => ({ x: 5, y: 6 })),
+        click: vi.fn<ComputerUse["mouse"]["click"]>(async () => ({ x: 5, y: 6 })),
+        down: vi.fn<ComputerUse["mouse"]["down"]>(async () => ({ x: 5, y: 6 })),
+        up: vi.fn<ComputerUse["mouse"]["up"]>(async () => ({ x: 5, y: 6 })),
+        drag: vi.fn<ComputerUse["mouse"]["drag"]>(async () => ({ x: 5, y: 6 })),
+        scroll: vi.fn<ComputerUse["mouse"]["scroll"]>(async () => ({ success: true })),
       },
       keyboard: {
-        press: daytonaMethod<[string, string[]?], void>(undefined),
-        type: daytonaMethod<[string, number?], void>(undefined),
-        down: daytonaMethod<[string], void>(undefined),
-        up: daytonaMethod<[string], void>(undefined),
+        key: vi.fn<ComputerUse["keyboard"]["key"]>(async () => undefined),
+        type: vi.fn<ComputerUse["keyboard"]["type"]>(async () => undefined),
+        down: vi.fn<ComputerUse["keyboard"]["down"]>(async () => undefined),
+        up: vi.fn<ComputerUse["keyboard"]["up"]>(async () => undefined),
       },
     },
   };
   return { raw, sandbox: raw as unknown as Sandbox };
 };
 
+export type MockSandbox = ReturnType<typeof mockSandbox>;
+
+/**
+ * A real `Daytona` client whose `v2.create` hands back `sandbox` instead of calling the API, so the
+ * driver's create path runs against the SDK's own client and types.
+ */
+export const fakeDaytona = (sandbox: Sandbox) => {
+  const daytona = new Daytona({ apiKey: "dtn_test" });
+  const create = vi.fn<(image?: string, options?: CreateSandboxOptions) => Promise<Sandbox>>(async () => sandbox);
+  daytona.v2.create = create as unknown as Daytona["v2"]["create"];
+  return { daytona, create };
+};
+
+/** The actions of the last XTest helper run. */
 export const xtestActions = (sandbox: MockSandbox): readonly Action[] => {
-  const command = sandbox.raw.process.executeCommand.mock.calls.at(-1)?.[0];
-  if (command === undefined) throw new Error("XTest was not run");
+  const command = sandbox.raw.exec.mock.calls.map((call) => call[0]).filter((value) => typeof value === "string" && value.startsWith("python3 ")).at(-1);
+  if (typeof command !== "string") throw new Error("XTest was not run");
   const encoded = command.split(" ").at(-1);
   if (encoded === undefined) throw new Error("XTest command has no action payload");
   return JSON.parse(Buffer.from(encoded, "base64").toString("utf8")) as readonly Action[];

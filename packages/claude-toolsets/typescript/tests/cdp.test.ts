@@ -248,7 +248,7 @@ describe("CdpRelay", () => {
 describe("DaytonaBrowser connects only to the signed origin", () => {
   const create = async (sandboxPeer: Peer) => {
     const sandbox = mockSandbox();
-    sandbox.raw.getSignedPreviewUrl.mockResolvedValue({ sandboxId: "sbx-test", port: 9222, token: "signed-token", url: `http://127.0.0.1:${sandboxPeer.port}` });
+    sandbox.raw.ports.signedPreviewLink.mockResolvedValue({ token: "signed-token", expiresAt: "2026-12-24T00:02:00Z", url: `http://127.0.0.1:${sandboxPeer.port}` });
     return DaytonaBrowser.create({ sandbox: sandbox.sandbox, urlPolicy: null });
   };
 
