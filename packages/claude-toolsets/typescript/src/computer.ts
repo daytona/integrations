@@ -161,6 +161,7 @@ export class DaytonaComputer extends BetaAbstractComputerToolset20260801 {
       await computer.startDesktop(resolution ?? (computer.lease.owned ? DEFAULT_RESOLUTION : undefined));
       return computer;
     } catch (error: unknown) {
+      computer.lease?.discard();
       await computer.close();
       throw error;
     }

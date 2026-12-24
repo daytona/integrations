@@ -1,4 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createServer, connect, type AddressInfo, type Server, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   RELAY,
@@ -143,11 +149,32 @@ describe("Chromium launcher", () => {
     );
   });
 
-  it("gives the relay Chromium's own address as every request's Host", () => {
-    // The relay rewrites the Host header; without that Chromium refuses the proxy's requests.
-    expect(RELAY).toContain('HOST = b"Host: 127.0.0.1:%d\\r\\n" % TARGET');
-    expect(RELAY).toContain('asyncio.start_server(handle, "0.0.0.0", 0)');
-    expect(RELAY).toContain('asyncio.open_connection("127.0.0.1", TARGET)');
+  it("gives the relay a startup wait of its own after Chromium's", async () => {
+    // Given: a Chromium that comes up only after almost all of its 30-second wait.
+    vi.useFakeTimers();
+    const sandbox = fakeSandbox();
+    let chromiumReads = 0;
+    let relayReads = 0;
+    sandbox.exec.mockImplementation(async (command) => {
+      const text = String(command);
+      if (text.startsWith("head -n 1 --") && text.includes("DevToolsActivePort")) {
+        chromiumReads += 1;
+        return processResult(chromiumReads < 58 ? "" : "9222\n");
+      }
+      if (text.startsWith("head -n 1 --") && text.includes("cdp-relay-port")) {
+        relayReads += 1;
+        return processResult(relayReads < 7 ? "" : "41234\n");
+      }
+      return processResult();
+    });
+
+    // When: Chromium is launched.
+    const port = launch(sandbox, launchOptions);
+    await vi.runAllTimersAsync();
+
+    // Then: the relay, which needs three seconds more, is not failed by Chromium's spent wait.
+    await expect(port).resolves.toBe(41234);
+    vi.useRealTimers();
   });
 
   it.each([["X99\n", ":99"], ["X1\nX0\n", ":0"], ["", ":0"], ["X12 junk Xa\n", ":12"]])("reads the desktop display from the X sockets %j", async (sockets, display) => {
@@ -191,5 +218,96 @@ describe("Chromium launcher", () => {
     // Then: malformed content remains not ready and curl is not invoked.
     expect(port).toBeUndefined();
     expect(sandbox.exec).toHaveBeenCalledOnce();
+  });
+});
+
+const hasPython = spawnSync("python3", ["--version"]).status === 0;
+
+/**
+ * The relay script itself, run with the local `python3` between a client socket and a stand-in for
+ * Chromium that records the bytes it receives and answers each request head.
+ */
+describe.skipIf(!hasPython)("CDP relay", () => {
+  let relay: ChildProcess | undefined;
+  let upstream: Server | undefined;
+  let folder: string | undefined;
+  afterEach(() => {
+    relay?.kill();
+    upstream?.close();
+    if (folder !== undefined) rmSync(folder, { recursive: true, force: true });
+    relay = undefined; upstream = undefined; folder = undefined;
+  });
+
+  /** Starts the stand-in and the relay; resolves with the relay's port and what the stand-in got. */
+  const start = async (): Promise<{ readonly port: number; readonly target: number; readonly received: () => string }> => {
+    let received = "";
+    upstream = createServer((socket) => {
+      socket.on("data", (chunk) => {
+        received += chunk.toString("latin1");
+        if (chunk.includes("Upgrade: websocket")) socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+        else if (chunk.includes(" HTTP/1.1\r\n")) socket.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        else socket.write(chunk);
+      });
+    });
+    await new Promise<void>((resolve) => upstream?.listen(0, "127.0.0.1", resolve));
+    const target = (upstream.address() as AddressInfo).port;
+    folder = mkdtempSync(join(tmpdir(), "relay-"));
+    const portFile = join(folder, "port");
+    relay = spawn("python3", ["-c", RELAY, String(target), portFile], { stdio: "ignore" });
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      try {
+        const port = Number(readFileSync(portFile, "utf8").trim());
+        if (port > 0) return { port, target, received: () => received };
+      } catch {
+        // not written yet
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error("the relay did not write its port");
+  };
+
+  /** Sends each chunk once the answer so far satisfies the check that goes with it. */
+  const exchange = async (port: number, steps: readonly (readonly [string, (answer: string) => boolean])[]): Promise<string> => {
+    const socket: Socket = connect(port, "127.0.0.1");
+    let answer = "";
+    socket.on("data", (chunk) => { answer += chunk.toString("latin1"); });
+    await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+    for (const [chunk, until] of steps) {
+      socket.write(chunk);
+      for (let wait = 0; wait < 250 && !until(answer); wait += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    socket.destroy();
+    return answer;
+  };
+
+  it("gives every request head Chromium's own address as its Host and forwards bodies", async () => {
+    const { port, target, received } = await start();
+
+    const answer = await exchange(port, [
+      ["GET /json/version HTTP/1.1\r\nHost: abc-9222.proxy.example\r\nAccept: */*\r\n\r\n", (text) => text.split("OK").length > 1],
+      ["POST /json/new HTTP/1.1\r\nhost: other.example\r\nContent-Length: 5\r\n\r\nhello", (text) => text.split("OK").length > 2],
+    ]);
+
+    expect(answer.split("HTTP/1.1 200 OK")).toHaveLength(3);
+    expect(received()).toBe(
+      `GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:${target}\r\nAccept: */*\r\n\r\n` +
+      `POST /json/new HTTP/1.1\r\nHost: 127.0.0.1:${target}\r\nContent-Length: 5\r\n\r\nhello`,
+    );
+  });
+
+  it("only copies bytes after a WebSocket upgrade", async () => {
+    const { port, target, received } = await start();
+
+    const answer = await exchange(port, [
+      ["GET /devtools/browser/id HTTP/1.1\r\nHost: abc-9222.proxy.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n", (text) => text.includes("101")],
+      ["frame with Host: evil.example\r\n\r\n", (text) => text.includes("evil.example")],
+    ]);
+
+    expect(answer).toContain("HTTP/1.1 101 Switching Protocols");
+    expect(answer).toContain("frame with Host: evil.example\r\n\r\n");
+    expect(received()).toBe(
+      `GET /devtools/browser/id HTTP/1.1\r\nHost: 127.0.0.1:${target}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n` +
+      "frame with Host: evil.example\r\n\r\n",
+    );
   });
 });

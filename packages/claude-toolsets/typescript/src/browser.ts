@@ -218,6 +218,7 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
       await browser.start(options.chromium ?? "chromium", options.headless ?? true);
       return browser;
     } catch (error: unknown) {
+      browser.lease?.discard();
       await browser.close();
       throw error;
     }

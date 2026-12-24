@@ -228,6 +228,14 @@ describe("DaytonaBrowser construction and completeness", () => {
     expect(sandbox.raw.ports.expireSignedPreviewLinks).toHaveBeenCalledOnce();
     expect(sandbox.raw.delete).toHaveBeenCalledOnce();
   });
+  it("deletes an owned sandbox that should stop on close when Chromium cannot be reached", async () => {
+    const sandbox = mockSandbox();
+    mocks.connectOverCDP.mockRejectedValue(new Error("no browser"));
+    const { daytona } = fakeDaytona(sandbox.sandbox);
+    await expect(DaytonaBrowser.create({ daytona, createParams: { image: "my-chromium" }, onClose: "stop" })).rejects.toThrow("could not connect to Chromium");
+    expect(sandbox.raw.delete).toHaveBeenCalledOnce();
+    expect(sandbox.raw.stop).not.toHaveBeenCalled();
+  });
   it("creates an owned sandbox from the caller's image without building one", async () => {
     const sandbox = mockSandbox();
     harness();

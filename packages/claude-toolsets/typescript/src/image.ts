@@ -10,7 +10,17 @@
 import { createHash } from "node:crypto";
 
 import { DaytonaNotFoundError, type Daytona } from "@daytona/sdk";
-import { ImageBuildFailedError, ImageBuilder, ImageNameTakenError, type Image } from "@daytona/sdk/v2";
+import {
+  ClientTimeoutError,
+  ConnectionError,
+  ImageBuilder,
+  ImageNameTakenError,
+  InternalServerError,
+  RateLimitError,
+  RequestTimeoutError,
+  ServiceUnavailableError,
+  type Image,
+} from "@daytona/sdk/v2";
 
 import { debug, errorName } from "./logging.js";
 
@@ -32,22 +42,69 @@ export class ChromiumImageError extends Error {
 export const chromiumImage = (): ImageBuilder =>
   ImageBuilder.fromRegistry(BASE_IMAGE).user("root").runCommands(RECIPE);
 
+/** The region as the image is named and built in: trimmed, and `undefined` when blank. */
+export const normalizeRegion = (region: string | undefined): string | undefined => {
+  const trimmed = region?.trim();
+  return trimmed ? trimmed : undefined;
+};
+
 /** `daytona-claude-toolsets-chromium-<recipe hash>[-<region>]`: one name per recipe and region. */
 export const chromiumImageName = (region?: string): string => {
   const digest = createHash("sha256").update(chromiumImage().toDockerfile(), "utf8").digest("hex").slice(0, 12);
-  const suffix = region?.trim() ? `-${region.trim().replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "")}` : "";
+  const normal = normalizeRegion(region);
+  const suffix = normal === undefined ? "" : `-${normal.replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "")}`;
   return `${IMAGE_PREFIX}${digest}${suffix}`;
+};
+
+/** Attempts at each image lookup, build or delete when the API is busy or briefly unreachable. */
+export const IMAGE_CALL_ATTEMPTS = 4;
+/** The longest pause between those attempts, in seconds, whatever the server asks for. */
+export const MAX_RETRY_PAUSE = 10;
+
+const sleep = (seconds: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, seconds * 1000);
+  });
+
+/**
+ * How long to wait before trying an image call again, or `undefined` when its failure is not
+ * worth another try. A rate limit is retried after the pause the server asks for (an exhausted
+ * quota, `LIMIT_EXCEEDED`, is not); a lost connection or a server error after a growing back-off.
+ */
+const retryPause = (error: unknown, attempt: number): number | undefined => {
+  const backOff = Math.min(MAX_RETRY_PAUSE, 2 ** attempt);
+  if (error instanceof RateLimitError) {
+    if (error.code === "LIMIT_EXCEEDED") return undefined;
+    const asked = error.retryAfterMs !== undefined ? error.retryAfterMs / 1000 : error.retryAfterSeconds;
+    return Math.min(MAX_RETRY_PAUSE, asked ?? backOff);
+  }
+  if (error instanceof ConnectionError || error instanceof ClientTimeoutError || error instanceof ServiceUnavailableError) return backOff;
+  if (error instanceof InternalServerError && error.statusCode !== 501) return backOff;
+  return undefined;
+};
+
+const retried = async <T>(call: () => Promise<T>): Promise<T> => {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await call();
+    } catch (error: unknown) {
+      const pause = attempt + 1 < IMAGE_CALL_ATTEMPTS ? retryPause(error, attempt) : undefined;
+      if (pause === undefined) throw error;
+      debug(`a Daytona image call failed (${errorName(error)}); trying again in ${pause}s`);
+      await sleep(pause);
+    }
+  }
 };
 
 const getOrBuild = async (daytona: Daytona, name: string, region: string | undefined): Promise<Image> => {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      return await daytona.v2.images.get(name);
+      return await retried(() => daytona.v2.images.get(name));
     } catch (error: unknown) {
       if (!(error instanceof DaytonaNotFoundError)) throw error;
     }
     try {
-      return await daytona.v2.images.build(chromiumImage(), { name, ...(region?.trim() ? { region } : {}) });
+      return await retried(() => daytona.v2.images.build(chromiumImage(), { name, ...(region === undefined ? {} : { region }) }));
     } catch (error: unknown) {
       // Another process named it first: read theirs.
       if (!(error instanceof ImageNameTakenError)) throw error;
@@ -56,11 +113,18 @@ const getOrBuild = async (daytona: Daytona, name: string, region: string | undef
   throw new ChromiumImageError(`the Daytona image ${name} could neither be read nor built`);
 };
 
-const ready = async (daytona: Daytona, image: Image): Promise<Image | undefined> => {
+/**
+ * The image once it has settled: `ready`, or `failed`/`error` (the SDK returns a settled image
+ * rather than throwing for a failed build). Its own wait retries a busy or briefly unreachable API.
+ */
+const settle = async (daytona: Daytona, image: Image, name: string): Promise<Image> => {
+  if (image.status === "ready") return image;
   try {
     return await daytona.v2.images.get(image.id, { wait: "ready", timeoutSeconds: IMAGE_TIMEOUT });
   } catch (error: unknown) {
-    if (error instanceof ImageBuildFailedError) return undefined;
+    if (error instanceof RequestTimeoutError) {
+      throw new ChromiumImageError(`the Daytona image ${name} was not ready after ${IMAGE_TIMEOUT}s`, { cause: error });
+    }
     throw error;
   }
 };
@@ -69,15 +133,16 @@ const ensure = async (daytona: Daytona, region: string | undefined): Promise<str
   const name = chromiumImageName(region);
   for (const rebuild of [false, true]) {
     const image = await getOrBuild(daytona, name, region);
-    const settled = image.status === "ready" ? image : await ready(daytona, image);
-    if (settled !== undefined && settled.status === "ready") return settled.id;
+    const settled = await settle(daytona, image, name);
+    if (settled.status === "ready") return settled.id;
     if (rebuild) break;
     debug(`the Daytona image ${name} failed to build; deleting it and building it again`);
     try {
-      await daytona.v2.images.delete(image.id);
+      await retried(() => daytona.v2.images.delete(image.id));
     } catch (error: unknown) {
-      // Another process deleted it first, or it is gone already: the next read tells.
-      debug(`could not delete the failed image: ${errorName(error)}`);
+      // Another process deleted it first: the next read tells. Any other failure leaves the failed
+      // image in place under the name, so it is reported rather than built over.
+      if (!(error instanceof DaytonaNotFoundError)) throw error;
     }
   }
   throw new ChromiumImageError(`the Daytona image ${name} failed to build`);
@@ -88,6 +153,7 @@ const pending = new WeakMap<Daytona, Map<string, Promise<string>>>();
 
 /** The id of the ready Chromium image in `region`, built first if the project lacks it. */
 export const ensureChromiumImage = async (daytona: Daytona, region?: string): Promise<string> => {
+  region = normalizeRegion(region);
   const name = chromiumImageName(region);
   let builds = pending.get(daytona);
   if (builds === undefined) {

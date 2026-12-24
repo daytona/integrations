@@ -312,10 +312,14 @@ describe("DaytonaComputer native and XTest routing", () => {
     await toolset.close();
   });
 
-  it.each(["KP_Enter", "KP_Add", "KP_Subtract", "KP_Multiply", "KP_Divide", "KP_1", "KP_Decimal", "F13", "Caps_Lock", "Num_Lock", "Menu", "XF86AudioPlay"])("routes %s, which has no API name, through XTest", async (text) => {
+  it.each([
+    ["KP_Enter", "KP_Enter"], ["kp_enter", "KP_Enter"], ["KP_Add", "KP_Add"], ["KP_Subtract", "KP_Subtract"],
+    ["KP_Multiply", "KP_Multiply"], ["KP_Divide", "KP_Divide"], ["KP_1", "KP_1"], ["KP_Decimal", "KP_Decimal"],
+    ["F13", "F13"], ["f24", "F24"], ["Caps_Lock", "Caps_Lock"], ["capslock", "Caps_Lock"], ["Num_Lock", "Num_Lock"],
+    ["Menu", "Menu"], ["XF86AudioPlay", "XF86AudioPlay"],
+  ])("routes %s, which has no API name, through XTest as %s", async (text, keysym) => {
     const { mock, toolset } = await computer();
     await callMember(toolset, "key", { text });
-    const [[, keysym]] = xtestActions(mock) as [[string, string]];
     expect(xtestActions(mock)).toEqual([["keydown", keysym], ["keyup", keysym]]);
     expect(mock.raw.computerUse.keyboard.key).not.toHaveBeenCalled();
     await toolset.close();
@@ -574,6 +578,7 @@ describe("DaytonaComputer lease lifecycle", () => {
     expect(create).toHaveBeenCalledWith(undefined, {
       labels: LABELS,
       lifecyclePolicy: { timeoutSeconds: LIFETIME_SECONDS, onTimeout: "delete", idleExpirySeconds: IDLE_SECONDS, onIdleTimeout: "delete" },
+      idempotencyKey: expect.any(String),
       waitSeconds: 120,
     });
     expect(mock.raw.computerUse.start).toHaveBeenCalledWith({ resolution: { width: 1280, height: 720 } });
@@ -604,6 +609,15 @@ describe("DaytonaComputer lease lifecycle", () => {
     await toolset.close();
     expect(mock.raw.stop).toHaveBeenCalledOnce();
     expect(mock.raw.delete).not.toHaveBeenCalled();
+  });
+
+  it("deletes an owned sandbox that should stop on close when desktop startup fails", async () => {
+    const mock = mockSandbox();
+    mock.raw.computerUse.status.mockResolvedValue({ status: "inactive", desktop: "not_started" });
+    mock.raw.computerUse.start.mockRejectedValue(new Error("desktop failed"));
+    await expect(DaytonaComputer.create({ daytona: fakeDaytona(mock.sandbox).daytona, onClose: "stop", confirm: approve })).rejects.toThrow("desktop failed");
+    expect(mock.raw.delete).toHaveBeenCalledOnce();
+    expect(mock.raw.stop).not.toHaveBeenCalled();
   });
 
   it("cleans up an owned sandbox after desktop startup fails", async () => {
