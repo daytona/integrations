@@ -51,6 +51,23 @@ with DaytonaBrowser(url_policy=my_policy) as browser:
 
 With no `sandbox` argument, each driver creates a sandbox and deletes it when the `with` block exits. `DaytonaComputer` boots Daytona's default image and starts its desktop (XFCE, with a terminal and Firefox). Daytona's default image has no Chromium, so `DaytonaBrowser` boots an image with Chromium that it builds in your Daytona project the first time it needs one (`daytona-claude-toolsets-chromium-<hash>`: the default image plus Chromium and fonts; building it takes well under a minute) and reuses afterwards. Pass `create_params={"image": ...}` to use your own.
 
+### A desktop with Chromium
+
+The desktop of Daytona's default image has Firefox but no Chromium. `chromium_image()` returns the id of the browser's image, building it in your project the first time, so a `DaytonaComputer` can boot it too:
+
+```python
+from daytona import Daytona
+from daytona_claude_toolsets import DaytonaComputer, chromium_image
+
+daytona = Daytona()
+image = chromium_image(daytona)  # with a region, pass the same one in create_params too
+
+with DaytonaComputer(daytona=daytona, create_params={"image": image}, confirm=my_confirm) as computer:
+    ...
+```
+
+On that desktop Chromium is installed as `chromium`; start it with `--no-sandbox`: the image runs as root unless you pass `create_params["user"]`, and Chromium's own sandbox cannot start as root (as another user it needs user namespaces, which Daytona sandboxes don't allow). The image follows Daytona's default image: it is built on the default the platform reports at run time (`daytona.v2.images.list(platform="true")`, the entry marked `default`, in the requested region when you pass one) plus Chromium and fonts. Its name is a hash of that recipe, so a new Daytona default gets a new image on its next use, and an unchanged one reuses the image already built. If the platform reports no default image with a registry source, or cannot be asked, the recipe starts from Daytona's default image as pinned in this release (`docker.io/daytonaio/sandbox@sha256:e468231b…`). Building needs an API key that may create images, and the build fetches Chromium from Debian's package mirrors; a build that is not ready within 15 minutes raises `TimeoutError`, and a failed one is deleted and built once more.
+
 ## Sandbox lifecycle
 
 | | How | On `close()` |
@@ -79,7 +96,7 @@ Daytona v2 always ends a sandbox after its lifetime, and without a lifecycle pol
 
 A borrowed sandbox that is stopped is started, and a paused one is resumed with its memory; its desktop is started if it is not running, at `resolution` when you pass one, else at the size its owner last chose. A running desktop is left at its size.
 
-`close()` is idempotent and safe after a failed construction: a sandbox created before the failure is still deleted, even with `on_close="stop"`. Creates carry an idempotency key (`create_params["idempotency_key"]`, else a fresh one): a create whose answer was lost to a timeout or a dropped connection is sent again with the same key, so it neither leaks nor duplicates a sandbox, and a sandbox the create itself reports as failed is deleted and replaced once. One that fails while the driver waits for it to start is deleted and the error raised. `create_timeout` (seconds, default 120, a finite number above 0) bounds the create: every request and the pauses between them. When it runs out first the driver raises `TimeoutError` at once; Daytona does not stop a create it has admitted, so if that create later returns a sandbox, the driver deletes it. The wait for the sandbox to start then gets what is left of `create_timeout`, but always at least one second, so the whole can take up to a second longer. Sandboxes the drivers create always carry the label `created-by=daytona-claude-toolsets`, so a leftover one can be found and removed by it (`Daytona().v2.search_iter(labels={"created-by": "daytona-claude-toolsets"})`); `create_params["labels"]` adds your own labels but cannot change that one. Keyword arguments the drivers don't define (`confirm`, `configs`, `url_policy`, `file_policy`, `tool_configs`) go to the SDK unchanged.
+`close()` is idempotent and safe after a failed construction: a sandbox created before the failure is still deleted, even with `on_close="stop"`. Creates carry an idempotency key (`create_params["idempotency_key"]`, else a fresh one): a create whose answer was lost to a timeout or a dropped connection is sent again with the same key, so it neither leaks nor duplicates a sandbox, and a sandbox the create itself reports as failed is deleted and replaced once. One that fails while the driver waits for it to start is deleted and the error raised. `create_timeout` (seconds, default 120, a finite number above 0) bounds the create: every request and the pauses between them. When it runs out first the driver raises `TimeoutError` at once; Daytona does not stop a create it has admitted, so if that create later returns a sandbox, the driver deletes it. When a create's answer was lost and no time is left to send it again (or three requests all lost theirs), that error is raised instead (`SandboxCreateRequestTimeoutError` or `SandboxCreateConnectionError`, from `daytona.v2`), not `TimeoutError`; it carries the create's `idempotency_key`, and creating again with that key returns the sandbox, if one was made. The wait for the sandbox to start then gets what is left of `create_timeout`, but always at least one second, so the whole can take up to a second longer. Sandboxes the drivers create always carry the label `created-by=daytona-claude-toolsets`, so a leftover one can be found and removed by it (`Daytona().v2.search_iter(labels={"created-by": "daytona-claude-toolsets"})`); `create_params["labels"]` adds your own labels but cannot change that one. Keyword arguments the drivers don't define (`confirm`, `configs`, `url_policy`, `file_policy`, `tool_configs`) go to the SDK unchanged.
 
 Daytona's idle timeout counts requests through the SDK, and traffic through a preview URL only while data flows. `DaytonaBrowser` reaches Chromium through a preview URL, so a long model turn, or a member that waits on a page, sends nothing. It therefore resets the sandbox's idle timer (`reset_idle_timer()`) as a best effort **around each browser member call**, counting the waiting that member is about to do rather than only the gap since the last one, so a successful reset keeps any single call's quiet window within 45 seconds. A reset failure is logged at debug level and does not fail the browser call. The reset covers a busy tool-calling loop, not an idle one: the driver resets nothing between calls, so a pause in the model loop (or in your own code) longer than the idle timeout can still end the sandbox underneath you, and so can a single navigation if you raise `navigation_timeout` past it. It never changes the sandbox's lifecycle policy, so a borrowed sandbox keeps the one you configured. Neither the idle reset nor activity extends the one-day lifetime.
 
@@ -154,7 +171,7 @@ Upload paths are sandbox paths. The policy admits absolute paths under a root, w
 ## Limitations
 
 - **Computer:** the XTest fallback needs `python3` in the sandbox (Daytona's default image has it) and uses the desktop's own X libraries. A keysym XTest sends that is not on the desktop's keymap is mapped onto a spare key for that one call.
-- **Browser:** frames are not traversed by `read_page`/`find`/`get_page_text`. `find` is keyword-based. A dropped CDP connection is not re-established, so build a new `DaytonaBrowser`. Use it from one thread at a time. A borrowed sandbox needs Chromium and `python3` on `PATH`. Building the browser image needs an API key that may create images.
+- **Browser:** frames are not traversed by `read_page`/`find`/`get_page_text`. `find` is keyword-based. A dropped CDP connection is not re-established, so build a new `DaytonaBrowser`. Use it from one thread at a time. A borrowed sandbox needs Chromium and `python3` on `PATH`. Building the browser image (or `chromium_image()`) needs an API key that may create images.
 
 ## Examples
 
