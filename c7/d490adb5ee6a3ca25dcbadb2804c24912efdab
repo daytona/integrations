@@ -1,0 +1,30 @@
+packages/claude-toolsets/python/tests/unit_tests/test_image.py
+  s_718e8292c49cc2::t_fd96ca7a4aa471 1-203
+  s_718e8292c49cc2::t_385e51cdfcc5a8 204-210
+packages/claude-toolsets/python/README.md
+  s_718e8292c49cc2::t_25b56f5d7caa47 54-70,99,174
+packages/claude-toolsets/python/daytona_claude_toolsets/__init__.py
+  s_718e8292c49cc2::t_07ff98f8931ecc 7-8,15,32
+packages/claude-toolsets/python/daytona_claude_toolsets/_image.py
+  s_718e8292c49cc2::t_078423d0af34f5 1,3-10,25,45-46,71-73,78-81,83,92,94,99-158,162-163,169-170,176,223,229,232
+packages/claude-toolsets/python/tests/unit_tests/test_browser.py
+  s_718e8292c49cc2::t_46a7a3a92504c8 985,1019-1020,1440
+packages/claude-toolsets/python/tests/unit_tests/test_package.py
+  s_718e8292c49cc2::t_f9ad9991b15edd 47
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c7d490adb5ee6a3ca25dcbadb2804c24912efdab",
+  "prompts": {},
+  "sessions": {
+    "s_718e8292c49cc2": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d56cddfc6ffeV18jsRqtj1ZSMm",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
