@@ -1,0 +1,33 @@
+packages/claude-toolsets/typescript/README.md
+  s_1111b110f9f8c0::t_cc1e1bccb2d5a1 110-129
+packages/claude-toolsets/typescript/examples/exerciseBrowser.ts
+  s_1111b110f9f8c0::t_c611d0c13d463f 41,442
+packages/claude-toolsets/typescript/src/browser.ts
+  s_1111b110f9f8c0::t_a1f9d5ebdadb06 56,211
+packages/claude-toolsets/typescript/src/image.ts
+  s_1111b110f9f8c0::t_44c31b0866d5c6 2-4,7-10,14,27,29-32,47-49,57-59,105-158,166,191,193,212-231,239
+packages/claude-toolsets/typescript/src/index.ts
+  s_1111b110f9f8c0::t_8f74e860d994ab 7-8,10,15
+packages/claude-toolsets/typescript/tests/browser.test.ts
+  s_1111b110f9f8c0::t_318f82de0d0ecb 221-227,230-231,250,254
+packages/claude-toolsets/typescript/tests/image.test.ts
+  s_1111b110f9f8c0::t_d2e748858b40bb 24-25,30-44,52-53,74,79,91,101,114,122,136,148,157,171,177,192,204,216,225-227,234-356
+packages/claude-toolsets/typescript/tests/index.test.ts
+  s_1111b110f9f8c0::t_3b201d265bd998 9,13-14,16,44-53
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "29055a4757a572044d8c1edd515e1d2181dd63c6",
+  "prompts": {},
+  "sessions": {
+    "s_1111b110f9f8c0": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d56cdcf8effe1kwNi2PHYxvsV4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
