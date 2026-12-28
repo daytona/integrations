@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.0](https://github.com/daytona/integrations/compare/claude-toolsets-v3.0.0...claude-toolsets-v3.1.0) (2026-12-28)
+
+
+### Features
+
+* **claude-toolsets-typescript:** export a Chromium image helper that follows Daytona's default image ([#209](https://github.com/daytona/integrations/issues/209)) ([a26a7c7](https://github.com/daytona/integrations/commit/a26a7c7a93a214e06ed59c0c694e6028ede51d73))
+
 ## [3.0.0](https://github.com/daytona/integrations/compare/claude-toolsets-v2.0.3...claude-toolsets-v3.0.0) (2026-12-28)
 
 
