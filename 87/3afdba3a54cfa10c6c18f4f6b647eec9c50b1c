@@ -1,0 +1,25 @@
+.release-please-manifest.json
+  s_768f0ca9214a15::t_8d994e7a11406c 10
+packages/claude-toolsets/typescript/CHANGELOG.md
+  s_768f0ca9214a15::t_2392419679b24c 3-9
+packages/claude-toolsets/typescript/package-lock.json
+  s_768f0ca9214a15::t_a4ffe836d8b33a 3,9
+packages/claude-toolsets/typescript/package.json
+  s_768f0ca9214a15::t_4b518c55dc9f04 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "873afdba3a54cfa10c6c18f4f6b647eec9c50b1c",
+  "prompts": {},
+  "sessions": {
+    "s_768f0ca9214a15": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d85fde8a3ffeTkwCwqNMuCjnVI",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
