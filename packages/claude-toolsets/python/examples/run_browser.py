@@ -13,7 +13,7 @@ is an example, not a production policy.
 
 Needs `ANTHROPIC_API_KEY` and `DAYTONA_API_KEY`. `ALLOWED_DOMAINS` (default `example.com,iana.org`)
 and `MODEL` are read from the environment. Sandbox egress follows your Daytona organization's
-network tier; pass `create_params` with a `domain_allow_list` to narrow it further.
+network tier; pass `create_params={"network_policy": {"allow_domains": [...]}}` to narrow it.
 """
 
 from __future__ import annotations

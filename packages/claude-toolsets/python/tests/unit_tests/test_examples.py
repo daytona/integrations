@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 from anthropic.tools import ToolError
 from anthropic.tools.browser import BetaURLContext
-from daytona.v0 import DaytonaError, DaytonaNotFoundError
+from daytona.v2 import AuthenticationError, NotFoundError, ServiceUnavailableError
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 CONTEXT = BetaURLContext(member="navigate")
@@ -52,6 +52,17 @@ def test_an_entry_that_normalizes_to_nothing_cannot_disable_the_allowlist(
             policy(CONTEXT, url)
 
 
+# --- exercise_computer.labels -----------------------------------------------------------------
+
+
+def test_extra_labels_come_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = load("exercise_computer")
+    monkeypatch.setenv("EXERCISE_LABELS", " team=qa , run=42,,")
+    assert module.labels() == {"team": "qa", "run": "42"}
+    monkeypatch.delenv("EXERCISE_LABELS")
+    assert module.labels() == {}
+
+
 # --- exercise_computer._exists ---------------------------------------------------------------
 
 
@@ -64,17 +75,17 @@ def test_only_a_not_found_answer_counts_the_sandbox_as_gone(
     client = MagicMock()
     monkeypatch.setattr(module, "Daytona", lambda *args, **kwargs: client)
 
-    client.v0.get.return_value = object()
+    client.v2.get.return_value = object()
     assert module._exists("sbx-1") is True
 
-    client.v0.get.side_effect = DaytonaNotFoundError("sandbox not found", status_code=404)
+    client.v2.get.side_effect = NotFoundError("sandbox not found", status_code=404)
     assert module._exists("sbx-1") is False
 
     for error in (
-        DaytonaError("unauthorized", status_code=401),
-        DaytonaError("service unavailable", status_code=503),
+        AuthenticationError("unauthorized", status_code=401),
+        ServiceUnavailableError("service unavailable", status_code=503),
         RuntimeError("the network went away"),
     ):
-        client.v0.get.side_effect = error
+        client.v2.get.side_effect = error
         with pytest.raises(type(error)):
             module._exists("sbx-1")

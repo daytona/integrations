@@ -59,7 +59,8 @@ NAMED = {
     "slash": "/",
     "grave": "`",
 }
-"""Key names (lower case) → canonical names, which are the names Daytona's keyboard API takes."""
+"""Key names (lower case) → canonical names. The names in `API_KEYS` are the ones Daytona's keyboard
+API takes; the rest are X keysyms in `XKEYSYMS` and the browser's names in `PLAYWRIGHT`."""
 
 SHIFTED = dict(zip('!@#$%^&*()_+{}|:"<>?~', "1234567890-=[]\\;',./`"))
 """A US-layout symbol typed with shift → the key it is on."""
@@ -135,13 +136,17 @@ XKEYSYMS = {
     "shift": "Shift_L",
     "cmd": "Super_L",
 }
-"""Canonical names → X keysym names, for the input Daytona's API cannot send (held keys, chords
-held during a click)."""
+"""Canonical names → X keysym names, for the keys Daytona's API has no name for."""
 
-# Live production evidence (daemon 0.222.1, 2026-10-07): native press emits the wrong bytes for
-# these names (`num_enter` emits backtick; operators emit unrelated characters). Their KP_* X
-# keysyms emit the expected bytes. Digits, decimal, equal and lock remain correct natively.
-XTEST_NUMPAD = frozenset({"num_asterisk", "num_enter", "num_minus", "num_plus", "num_slash"})
+API_KEYS = frozenset(
+    {
+        "enter", "escape", "tab", "backspace", "delete", "space", "home", "end", "pageup",
+        "pagedown", "insert", "up", "down", "left", "right", *(f"f{n}" for n in range(1, 13)),
+    }
+)  # fmt: skip
+"""The canonical names the Computer Use API's keyboard takes (besides single characters and the
+modifiers). Checked live against the v2 desktop on 2026-12-24: it has no name for any numpad key,
+F13-F24, Caps Lock, Num Lock or Menu, so those are sent as X keysyms with XTest."""
 
 PLAYWRIGHT = {
     "enter": "Enter",
@@ -223,7 +228,7 @@ class DesktopKey:
     """One non-modifier key for the desktop."""
 
     daytona: Optional[str]
-    """The name Daytona's `keyboard.press` takes, or `None` when only an X keysym can send it."""
+    """The name Daytona's `keyboard.key` takes, or `None` when only an X keysym can send it."""
     keysym: str
     """The X keysym name, for input sent with XTest."""
     shift: bool = False
@@ -251,7 +256,7 @@ def desktop_key(token: str) -> DesktopKey:
         canonical = NAMED[lower]
         if len(canonical) == 1:
             return desktop_key(canonical)
-        if canonical in XTEST_NUMPAD:
+        if canonical not in API_KEYS:
             return DesktopKey(None, XKEYSYMS[canonical])
         return DesktopKey(canonical, XKEYSYMS[canonical])
     if lower in SHIFTED_NAMES:

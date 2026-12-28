@@ -38,7 +38,9 @@ dependencies = [
     # 1.12.0 is the first public release that ships `anthropic.tools.computer` and
     # `anthropic.tools.browser` (computer_toolset_20260801, browser_toolset_20260801).
     "anthropic>=1.12.0",
-    "daytona[v0-sdk]>=2,<3",
+    # 2.19.0 is the first release with held mouse buttons and keys, click counts, and modifiers
+    # and horizontal scrolling on the v2 Computer Use API.
+    "daytona>=2.19,<3",
     "pillow>=10",
 ]
 

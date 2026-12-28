@@ -3,21 +3,43 @@
 from __future__ import annotations
 
 import logging
-from typing import Literal, Optional, Union
+import math
+import threading
+import time
+import uuid
+from collections.abc import Callable, Mapping
+from typing import Any, Literal, Optional
 
-from daytona import Daytona
-from daytona.v0 import CreateSandboxFromImageParams, CreateSandboxFromSnapshotParams, Sandbox
+from daytona import Daytona, DaytonaError
+from daytona.v2 import (
+    Sandbox,
+    SandboxCreateConnectionError,
+    SandboxCreateRequestTimeoutError,
+    SandboxTerminalStateError,
+)
 
 log = logging.getLogger("daytona_claude_toolsets")
 
-CreateParams = Union[CreateSandboxFromSnapshotParams, CreateSandboxFromImageParams]
+CreateParams = Mapping[str, Any]
+"""Keyword arguments for `Daytona().v2.create()`, plus `image` (an image name or `img_…` id)."""
 OnClose = Literal["delete", "stop"]
 
 LABELS = {"created-by": "daytona-claude-toolsets"}
 """Labels put on every sandbox this package creates, so a leftover one can be found and removed.
 
-Reserved: a caller's `create_params.labels` cannot change them. Taking a sandbox off this list
+Reserved: a caller's `create_params["labels"]` cannot change them. Taking a sandbox off this list
 would hide it from the cleanup the README documents, which is the one thing the label is for."""
+
+LIFETIME_SECONDS = 86400
+"""The wall-clock lifetime of a sandbox the driver creates. v2 cannot turn it off, and without one a
+sandbox is deleted (or paused) 300 seconds after it starts."""
+IDLE_SECONDS = 900
+"""How long a sandbox the driver creates may go without activity before it is deleted (or stopped)."""
+
+DRIVER_OPTIONS = frozenset({"wait_seconds"})
+"""`create()` arguments the driver sets itself; `create_timeout` is the way to set the wait."""
+CREATE_ATTEMPTS = 3
+"""Requests one create may send with the same idempotency key while its outcome is unknown."""
 
 
 class SandboxLease:
@@ -28,6 +50,9 @@ class SandboxLease:
         self.sandbox = sandbox
         self.owned = owned
         self.on_close = on_close
+        self.discard = False
+        """Delete an owned sandbox on release whatever `on_close` says; set when the driver that
+        holds it failed to construct."""
         self._released = False
 
     @classmethod
@@ -37,31 +62,58 @@ class SandboxLease:
         *,
         daytona: Optional[Daytona],
         create_params: Optional[CreateParams],
-        default_env: dict[str, str],
+        default_env: Mapping[str, str],
         on_close: OnClose,
         create_timeout: float,
+        default_image: Optional[Callable[[Daytona, Optional[str]], str]] = None,
     ) -> SandboxLease:
+        """Lease `sandbox`, or create one from `create_params`.
+
+        `default_image` is called with the client and the region when `create_params` names no
+        image, and returns the image to create from; without it the platform default image boots.
+        """
         if on_close not in ("delete", "stop"):
             raise ValueError("on_close must be 'delete' or 'stop'")
+        create_timeout = check_create_timeout(create_timeout)
         if sandbox is not None:
             if create_params is not None:
                 raise ValueError("pass either sandbox or create_params, not both")
             return cls(sandbox, owned=False, on_close=on_close)
 
-        params = with_defaults(create_params, default_env)
+        image, options = create_options(create_params, default_env, on_close)
         client = daytona if daytona is not None else Daytona()
-        return cls(client.v0.create(params, timeout=create_timeout), owned=True, on_close=on_close)
+        if image is None and default_image is not None:
+            image = default_image(client, options.get("region"))
+        # One budget for the whole create: every request, the pauses between replays, and the
+        # wait for the sandbox to start. (Building the browser's image above has its own.)
+        deadline = time.monotonic() + create_timeout
+        created = _create_by(client, image, deadline, options, create_timeout)
+        lease = cls(created, owned=True, on_close=on_close)
+        try:
+            if created.state != "started":
+                # At least a second: a wait timeout of 0 means no deadline at all.
+                remaining = max(1.0, deadline - time.monotonic())
+                created.wait(until="started", timeout=remaining)
+        except BaseException:
+            lease.discard = True
+            lease.release()
+            raise
+        return lease
 
     def release(self) -> None:
         """Delete or stop an owned sandbox. Safe to call more than once; a failure is logged, not
-        raised, so it cannot mask the error that led to the close."""
+        raised, so it cannot mask the error that led to the close.
+
+        With `discard` set it is deleted whatever `on_close` says: a sandbox that never became a
+        working toolset is not worth keeping, and v2 never deletes a stopped sandbox by itself."""
         if self._released:
             return
         self._released = True
         if not self.owned:
             return
+        action = "delete" if self.discard else self.on_close
         try:
-            if self.on_close == "delete":
+            if action == "delete":
                 self.sandbox.delete()
             else:
                 self.sandbox.stop()
@@ -69,21 +121,255 @@ class SandboxLease:
             log.warning(
                 "could not %s sandbox %s (%s); remove it by its label "
                 "created-by=daytona-claude-toolsets",
-                self.on_close,
+                action,
                 self.sandbox.id,
                 type(exc).__name__,
             )
 
 
-def with_defaults(params: Optional[CreateParams], default_env: dict[str, str]) -> CreateParams:
-    """The caller's create params (or the default snapshot's) with this package's label and the
-    driver's default environment added. The caller's object is not modified.
+def _create_by(
+    client: Daytona,
+    image: Optional[str],
+    deadline: float,
+    options: dict[str, Any],
+    create_timeout: float,
+) -> Sandbox:
+    """`_create`, given up on at `deadline`.
+
+    `wait_seconds` bounds only the SDK's wait for the sandbox, not the create request itself, and
+    neither the SDK nor the server stops an admitted create when the caller stops waiting: only
+    deleting the sandbox does. So the create runs on a thread of its own, and when the deadline
+    comes first this raises `TimeoutError` at once and leaves the thread to clean up after it: a
+    sandbox the abandoned create returns is deleted (one it reports as failed already is, in
+    `_create`). A create whose answers were all lost leaves no id to delete by; that sandbox still
+    carries the cleanup label and its idle timeout.
+    """
+    lock = threading.Lock()
+    settled = threading.Event()
+    abandoned = False
+    outcome: list[Any] = []
+
+    def run() -> None:
+        try:
+            result: Any = _create(client, image, deadline, options)
+        except BaseException as exc:
+            result = exc
+        with lock:
+            if not abandoned:
+                outcome.append(result)
+                settled.set()
+                return
+        if isinstance(result, BaseException):
+            log.debug("an abandoned sandbox create failed: %s", type(result).__name__)
+        else:
+            log.warning("deleting sandbox %s: it was created after create_timeout", result.id)
+            _delete_quietly(client, result.id)
+
+    # Not a daemon: an abandoned create still finishes, and deletes what it made, before exit.
+    threading.Thread(target=run, name="daytona-claude-toolsets-create", daemon=False).start()
+    settled.wait(timeout=max(0.0, deadline - time.monotonic()))
+    with lock:
+        if not settled.is_set():
+            abandoned = True
+            raise TimeoutError(f"the sandbox was not created within {create_timeout:g} seconds")
+    result = outcome[0]
+    if isinstance(result, BaseException):
+        raise result
+    return result  # type: ignore[no-any-return]
+
+
+def _create(
+    client: Daytona, image: Optional[str], deadline: float, options: dict[str, Any]
+) -> Sandbox:
+    """`v2.create()` that neither leaks nor duplicates a sandbox when a request goes wrong.
+
+    Every create carries an idempotency key (the caller's `idempotency_key`, else a fresh one).
+    When the answer is lost — the request timed out or the connection failed after it was sent —
+    the sandbox may or may not exist, so the same request is sent again with the same key, which
+    returns the sandbox the first one made instead of a second one. When the create was answered
+    but the sandbox failed, it is deleted and the create is tried once more with a fresh key (the
+    old key would only return the failed sandbox). A sandbox orphaned by answers lost on every
+    attempt still carries the lifecycle policy, so its idle timeout deletes it.
+
+    All of it shares one `deadline` (`create_timeout`): each request waits only for what is left
+    of it (`wait_seconds`, in whole seconds rounded up), a replay is sent only while the time left
+    is longer than the pause before it, and a failed sandbox is replaced only while time is left.
+    """
+    options = dict(options)
+    key = options.pop("idempotency_key", None) or str(uuid.uuid4())
+    for fresh_try in (True, False):
+        try:
+            return _create_with_key(client, image, deadline, options, key)
+        except SandboxTerminalStateError as exc:
+            # Accepted, then failed: it exists, and nothing else deletes it before its lifetime.
+            _delete_quietly(client, exc.sandbox_id)
+            if not fresh_try or time.monotonic() >= deadline:
+                raise
+            log.warning("a new sandbox failed to start (%s); creating another", exc.state)
+            key = str(uuid.uuid4())
+    raise AssertionError("unreachable")
+
+
+def _create_with_key(
+    client: Daytona, image: Optional[str], deadline: float, options: dict[str, Any], key: str
+) -> Sandbox:
+    for attempt in range(CREATE_ATTEMPTS):
+        wait_seconds = max(0, math.ceil(deadline - time.monotonic()))
+        try:
+            return client.v2.create(
+                image, wait_seconds=wait_seconds, idempotency_key=key, **options
+            )
+        except (SandboxCreateRequestTimeoutError, SandboxCreateConnectionError):
+            pause = float(2**attempt)
+            if attempt + 1 == CREATE_ATTEMPTS or deadline - time.monotonic() <= pause:
+                raise
+            log.warning("a sandbox create got no answer; sending it again with the same key")
+            time.sleep(pause)
+            if time.monotonic() >= deadline:
+                raise  # the pause ran past the deadline: send nothing more
+    raise AssertionError("unreachable")
+
+
+def check_create_timeout(value: Any) -> float:
+    """`create_timeout` as seconds: a finite number greater than 0. NaN, infinity, 0, a negative
+    number or a non-number is refused before anything is created, rather than quietly read as
+    some other budget (a strict deadline has nothing to give a create of 0 seconds)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError("create_timeout must be a number of seconds")
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("create_timeout must be a finite number of seconds greater than 0")
+    return seconds
+
+
+def _delete_quietly(client: Daytona, sandbox_id: Optional[str]) -> None:
+    if not sandbox_id:
+        return
+    try:
+        client.v2.delete(sandbox_id)
+    except Exception as exc:
+        log.warning(
+            "could not delete the failed sandbox %s (%s); remove it by its label "
+            "created-by=daytona-claude-toolsets",
+            sandbox_id,
+            type(exc).__name__,
+        )
+
+
+def create_options(
+    params: Optional[CreateParams], default_env: Mapping[str, str], on_close: OnClose
+) -> tuple[Optional[str], dict[str, Any]]:
+    """The image and the `create()` keyword arguments for an owned sandbox: the caller's
+    `create_params` with this package's label, the driver's default environment and a lifecycle
+    policy added. The caller's mapping is not modified.
 
     The environment the driver sets is a default: the caller's value for the same name wins.
     `LABELS` is not — it is applied last, so a sandbox this package created always answers to
     the label the README says to clean up by. Every other label the caller sets is kept.
+
+    v2 cannot turn a sandbox's lifetime off, so the lifecycle policy is always explicit: a day's
+    lifetime and fifteen idle minutes, each ending in `on_close`'s action. A `lifecycle_policy` the
+    caller passes is laid over those defaults key by key. `on_close="stop"` needs a persistent
+    sandbox, so it asks for one.
     """
-    base: CreateParams = params if params is not None else CreateSandboxFromSnapshotParams()
-    env = {**default_env, **(base.env_vars or {})}
-    labels = {**(base.labels or {}), **LABELS}
-    return base.model_copy(update={"env_vars": env, "labels": labels})
+    options: dict[str, Any] = dict(params or {})
+    reserved = DRIVER_OPTIONS & options.keys()
+    if reserved:
+        raise ValueError(
+            f"create_params cannot set {', '.join(sorted(reserved))}; use create_timeout instead"
+        )
+    check_network_policy(options.get("network_policy"))
+    region = options.get("region")
+    if isinstance(region, str):
+        if region.strip():
+            options["region"] = region.strip()
+        else:
+            options.pop("region")
+    image = options.pop("image", None)
+    if image is not None and not isinstance(image, str):
+        raise TypeError("create_params['image'] is an image name or img_ id")
+    options["env"] = {**default_env, **(options.get("env") or {})}
+    options["labels"] = {**(options.get("labels") or {}), **LABELS}
+    if on_close == "stop":
+        if options.get("persistent") is False:
+            raise ValueError("on_close='stop' needs a persistent sandbox; drop persistent=False")
+        options["persistent"] = True
+    action = "stop" if on_close == "stop" else "delete"
+    options["lifecycle_policy"] = {
+        "timeout_seconds": LIFETIME_SECONDS,
+        "on_timeout": action,
+        "idle_expiry_seconds": IDLE_SECONDS,
+        "on_idle_timeout": action,
+        **(options.get("lifecycle_policy") or {}),
+    }
+    return image, options
+
+
+def check_network_policy(policy: Any) -> None:
+    """Refuse, before any image is built or sandbox created, a policy Daytona would refuse:
+
+    - `block_all` explicitly false with `allow_domains` present (an empty list too: Daytona reads
+      any domain list as one, `NETWORK_POLICY_DOMAINS_REQUIRE_BLOCK_ALL`) or with a non-empty
+      `allow_cidrs` (an allow list only means something on top of blocking everything else; an
+      empty `allow_cidrs` is no list, and Daytona accepts it);
+    - an `allow_cidrs` list with neither `block_all: True` nor `allow_domains`: Daytona leaves such
+      a policy open, and an open policy ignores `allow_cidrs`.
+
+    The SDK and the API refuse both too, but only once the create is sent. The policy is not
+    rewritten: it is a security setting, stated by the caller."""
+    if not isinstance(policy, Mapping):
+        return
+    if policy.get("block_all") is False and (
+        policy.get("allow_domains") is not None or policy.get("allow_cidrs")
+    ):
+        raise ValueError(
+            "network_policy block_all=False cannot go with allow_cidrs or allow_domains; an allow "
+            "list needs block_all true or omitted"
+        )
+    if not policy.get("allow_cidrs"):
+        return
+    if policy.get("block_all") is not True and policy.get("allow_domains") is None:
+        raise ValueError(
+            "network_policy allow_cidrs restricts egress only with block_all set to true or with "
+            "allow_domains: pass {'block_all': True, 'allow_cidrs': [...]}"
+        )
+
+
+def is_running(sandbox: Sandbox) -> bool:
+    return str(sandbox.state) == "started"
+
+
+def ensure_running(sandbox: Sandbox, timeout: float = 120) -> None:
+    """Bring a borrowed sandbox up: start a stopped one, resume a paused one (keeping its memory),
+    and wait for one that is on its way."""
+    if is_running(sandbox):
+        return
+    try:
+        sandbox.refresh_data()
+    except DaytonaError as exc:
+        log.debug("could not read the sandbox state: %s", type(exc).__name__)
+    state = str(sandbox.state)
+    if state == "started":
+        return
+    if state == "stopped":
+        sandbox.start(timeout=timeout)
+    elif state == "paused":
+        sandbox.resume(timeout=timeout)
+    else:
+        if state in ("stopping", "pausing"):
+            sandbox.wait(until=["stopped", "paused"], timeout=timeout)
+            ensure_running(sandbox, timeout)
+            return
+        sandbox.wait(until="started", timeout=timeout)
+
+
+def warn_if_public(sandbox: Sandbox, warning: str) -> None:
+    """Log `warning` when any preview port of the sandbox is public. v2 has no sandbox-wide public
+    flag: visibility is per exposed port. Best effort."""
+    try:
+        endpoints = sandbox.ports.list_endpoints().items
+    except Exception as exc:
+        log.debug("could not list the sandbox's preview endpoints: %s", type(exc).__name__)
+        return
+    if any(endpoint.public for endpoint in endpoints):
+        log.warning(warning)

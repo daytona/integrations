@@ -17,11 +17,13 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 import httpx
 import pytest
+from daytona.v2 import SignedPreviewLink
 from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 from daytona_claude_toolsets import DaytonaBrowser
@@ -412,10 +414,14 @@ def test_closing_the_relay_twice_is_safe(peers: Callable[..., Peer]) -> None:
 def create(monkeypatch: pytest.MonkeyPatch, sandbox_peer: Peer) -> DaytonaBrowser:
     monkeypatch.setattr(DaytonaBrowser, "_launch", lambda self, chromium, headless: 9222)
     sandbox = fake_sandbox()
-    sandbox.create_signed_preview_url.return_value = type(
-        "Signed", (), {"url": f"http://127.0.0.1:{sandbox_peer.port}", "token": "signed-token"}
-    )()
-    return DaytonaBrowser(sandbox, url_policy=None)
+    sandbox.ports.signed_preview_link.return_value = SignedPreviewLink(
+        url=f"http://127.0.0.1:{sandbox_peer.port}",
+        token="signed-token",
+        expires_at=datetime.now(timezone.utc),
+    )
+    browser = DaytonaBrowser(sandbox, url_policy=None)
+    sandbox.ports.signed_preview_link.assert_called_once_with(9222, expires_in_seconds=120)
+    return browser
 
 
 @pytest.mark.parametrize(
@@ -523,9 +529,11 @@ def test_the_version_fetch_and_the_relay_share_one_tls_trust(
     )
     monkeypatch.setattr(DaytonaBrowser, "_launch", lambda self, chromium, headless: 9222)
     signed = fake_sandbox()
-    signed.create_signed_preview_url.return_value = type(
-        "Signed", (), {"url": f"https://localhost:{sandbox.port}", "token": "signed-token"}
-    )()
+    signed.ports.signed_preview_link.return_value = SignedPreviewLink(
+        url=f"https://localhost:{sandbox.port}",
+        token="signed-token",
+        expires_at=datetime.now(timezone.utc),
+    )
     with pytest.raises(RuntimeError, match="HTTP 302, not 101"):
         DaytonaBrowser(signed, url_policy=None)
     assert sandbox.requests == ["/json/version", BROWSER_PATH]

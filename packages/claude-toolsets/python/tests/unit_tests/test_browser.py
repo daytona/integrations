@@ -14,7 +14,10 @@ from anthropic.tools import ToolError, ToolsetConfigError
 from anthropic.tools.browser import BetaDialogDismissed, BetaLocalFilePolicy, BetaNavigationRefused
 from anthropic.tools.browser import BetaURLContext
 
+from daytona.v2 import ListResult, PreviewEndpoint
+
 from daytona_claude_toolsets import DaytonaBrowser, DaytonaFilePolicy
+from daytona_claude_toolsets._image import chromium_image_name, ensure_chromium_image
 from daytona_claude_toolsets._files import is_under
 from daytona_claude_toolsets.browser import (
     KEEP_ALIVE,
@@ -25,7 +28,7 @@ from daytona_claude_toolsets.browser import (
     rank,
 )
 
-from .conftest import blocks_of, call, fake_sandbox, text_of
+from .conftest import blocks_of, call, fake_client, fake_sandbox, result, text_of
 
 REAL_LAUNCH = DaytonaBrowser._launch
 """Captured before any fixture replaces it, so the launch itself can be tested."""
@@ -280,13 +283,13 @@ def make_browser(monkeypatch: pytest.MonkeyPatch, **options: Any) -> DaytonaBrow
 
         cdp.send.side_effect = send
         self._browser_cdp = cdp
-        self._signed = (port, "signed-token")
+        self._signed = True
         self._on_page(context.new_page())
         self._changes.clear()
 
     monkeypatch.setattr(DaytonaBrowser, "_launch", launch)
     monkeypatch.setattr(DaytonaBrowser, "_connect", connect)
-    sandbox = options.pop("sandbox", None) or fake_sandbox()
+    sandbox = options.pop("sandbox") if "sandbox" in options else fake_sandbox()
     return DaytonaBrowser(sandbox, **options)
 
 
@@ -308,12 +311,13 @@ def test_constructor_refuses_a_local_file_policy() -> None:
 
 
 def test_constructor_checks_options_before_creating_a_sandbox() -> None:
-    client = MagicMock()
+    client = fake_client()
     with pytest.raises(ToolsetConfigError):  # javascript_exec needs confirm (the SDK's rule)
         DaytonaBrowser(daytona=client, configs={"javascript_exec": {"enabled": True}})
     with pytest.raises(ValueError):
         DaytonaBrowser(daytona=client, viewport=(2560, 1440))
-    client.v0.create.assert_not_called()
+    client.v2.create.assert_not_called()
+    client.v2.images.build.assert_not_called()
 
 
 def test_every_member_is_implemented(browser: DaytonaBrowser) -> None:
@@ -359,7 +363,7 @@ def test_the_sdk_gates_file_upload_and_javascript_exec_on_confirm(
     )
     assert asked == ["file_upload"]  # asked once, by the SDK, before the driver ran
     assert refused.get("is_error")
-    sandbox.process.exec.assert_not_called()  # nothing was resolved, let alone uploaded
+    sandbox.exec.assert_not_called()  # nothing was resolved, let alone uploaded
 
 
 def test_state_reports_one_active_tab_with_titles(browser: DaytonaBrowser) -> None:
@@ -661,18 +665,18 @@ def test_construction_warnings_are_precise(
         "None to refuse everything) to restrict it."
     )
     public_browser = (
-        "the sandbox is public, so its preview URLs need no authentication: anyone who knows the "
-        "sandbox id can reach Chromium's debugging port and control the browser. Use a private "
-        "sandbox."
+        "a preview port of the sandbox is public, so it needs no authentication: anyone who has "
+        "its URL reaches it. Keep Chromium's debugging port, and every port near it, private."
     )
     public = fake_sandbox()
-    public.public = True
+    public.ports.list_endpoints.return_value = ListResult(
+        items=(PreviewEndpoint(port=8080, public=True, url="https://8080-x.example"),)
+    )
     make_browser(monkeypatch, sandbox=public)
     assert [record.message for record in caplog.records] == [unchecked, public_browser]
 
     caplog.clear()
     private = fake_sandbox()
-    private.public = False
     make_browser(monkeypatch, sandbox=private, url_policy=None)
     make_browser(monkeypatch, sandbox=private, url_policy=lambda context, url: None)
     assert caplog.records == []
@@ -952,15 +956,98 @@ def test_close_is_idempotent_and_releases_a_borrowed_sandbox(
     browser = make_browser(monkeypatch, sandbox=sandbox)
     browser.close()
     browser.close()
-    sandbox.expire_signed_preview_url.assert_called_once_with(9222, "signed-token")
-    assert "pkill" in sandbox.process.exec.call_args_list[-1].args[0]
+    # v2 revokes every signed link of a sandbox at once: never done to someone else's sandbox.
+    sandbox.ports.expire_signed_preview_links.assert_not_called()
+    sandbox.process.kill_all.assert_called_once_with(tag=browser._tag)
+    assert "pkill" in sandbox.exec.call_args_list[-1].args[0]
+    assert browser._tag in sandbox.exec.call_args_list[-1].args[0]
     sandbox.delete.assert_not_called()
+
+
+def owned_browser(
+    monkeypatch: pytest.MonkeyPatch, **options: Any
+) -> tuple[DaytonaBrowser, Any, Any]:
+    sandbox = fake_sandbox()
+    client = fake_client(sandbox)
+    client.v2.images.get.return_value = image("ready")
+    browser = make_browser(monkeypatch, sandbox=None, daytona=client, **options)
+    return browser, client, sandbox
+
+
+def image(status: str, id: str = "img_chromium") -> Any:
+    return MagicMock(id=id, status=status, error=None)
+
+
+def test_an_owned_sandbox_boots_the_chromium_image_and_is_deleted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browser, client, sandbox = owned_browser(monkeypatch, url_policy=None)
+    client.v2.images.get.assert_called_once_with(chromium_image_name(None))
+    (source,), options = client.v2.create.call_args
+    assert source == "img_chromium"
+    assert options["labels"] == {"created-by": "daytona-claude-toolsets"}
+    assert options["lifecycle_policy"]["on_idle_timeout"] == "delete"
+    browser.close()
+    sandbox.ports.expire_signed_preview_links.assert_called_once_with()
+    sandbox.process.kill_all.assert_not_called()  # the whole sandbox goes
+    sandbox.delete.assert_called_once_with()
+
+
+def test_an_image_in_create_params_skips_the_chromium_image(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    browser, client, _ = owned_browser(
+        monkeypatch, url_policy=None, create_params={"image": "my-chromium", "region": "eu"}
+    )
+    browser.close()
+    client.v2.images.get.assert_not_called()
+    client.v2.images.build.assert_not_called()
+    assert client.v2.create.call_args.args == ("my-chromium",)
+
+
+def test_the_chromium_image_is_built_once_when_the_project_lacks_it() -> None:
+    from daytona.v2 import ImageNameTakenError, NotFoundError
+
+    client = fake_client()
+    client.v2.images.get.side_effect = [
+        NotFoundError("no such image", status_code=404),
+        image("ready"),
+    ]
+    client.v2.images.build.return_value = image("building")
+    assert ensure_chromium_image(client, "eu-1") == "img_chromium"
+    (builder,), options = client.v2.images.build.call_args
+    assert options == {"name": chromium_image_name("eu-1"), "region": "eu-1"}
+    assert chromium_image_name("eu-1").endswith("-eu-1")
+    dockerfile = builder.to_dockerfile()
+    assert "chromium" in dockerfile and dockerfile.startswith("FROM docker.io/daytonaio/sandbox@")
+    client.v2.images.get.assert_called_with(
+        "img_chromium", wait="ready", timeout=pytest.approx(900, abs=5)
+    )
+
+    # Another process named it first: its image is read rather than built twice.
+    client = fake_client()
+    client.v2.images.get.side_effect = [
+        NotFoundError("no such image", status_code=404),
+        image("ready", "img_theirs"),
+    ]
+    client.v2.images.build.side_effect = ImageNameTakenError("taken", status_code=409)
+    assert ensure_chromium_image(client, None) == "img_theirs"
+
+
+def test_a_failed_chromium_build_is_deleted_and_built_once_more() -> None:
+    client = fake_client()
+    client.v2.images.get.side_effect = [image("failed", "img_bad"), image("ready", "img_good")]
+    assert ensure_chromium_image(client, None) == "img_good"
+    client.v2.images.delete.assert_called_once_with("img_bad")
+    client.v2.images.get.side_effect = [image("failed", "img_bad"), image("failed", "img_bad")]
+    with pytest.raises(RuntimeError, match="failed to build"):
+        ensure_chromium_image(client, None)
 
 
 def test_owned_sandbox_is_deleted_even_if_launch_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     sandbox = fake_sandbox()
-    client = MagicMock()
-    client.v0.create.return_value = sandbox
+    client = fake_client(sandbox)
+    client.v2.images.get.return_value = image("ready")
 
     def launch(self: DaytonaBrowser, chromium: str, headless: bool) -> int:
         raise RuntimeError("Chromium did not start")
@@ -993,12 +1080,10 @@ def test_a_custom_policy_does_not_let_a_link_carry_an_upload_out(
     Without roots to re-check against, a path that moved is refused rather than read."""
     browser = make_browser(monkeypatch, file_policy=OwnPolicy())
     sandbox: Any = browser.sandbox
-    sandbox.process.exec.return_value = SimpleNamespace(exit_code=0, result="/etc/shadow\n")
+    sandbox.exec.return_value = result("/etc/shadow\n")
     with pytest.raises(ToolError, match="link to another path"):
         browser._resolve_in_sandbox(["/task/uploads/notes.txt"])
-    sandbox.process.exec.return_value = SimpleNamespace(
-        exit_code=0, result="/task/uploads/notes.txt\n"
-    )
+    sandbox.exec.return_value = result("/task/uploads/notes.txt\n")
     assert browser._resolve_in_sandbox(["/task/uploads/./notes.txt"]) == ["/task/uploads/notes.txt"]
 
 
@@ -1009,16 +1094,16 @@ def test_a_symlinked_upload_root_is_resolved_before_the_containment_check(
     directory still admits what is under it — and a path that leaves it is still refused."""
     browser = make_browser(monkeypatch, file_policy=DaytonaFilePolicy(upload_roots=["/link"]))
     sandbox: Any = browser.sandbox
-    sandbox.process.exec.side_effect = exec_script(
+    sandbox.exec.side_effect = exec_script(
         {"realpath -e": (0, "/srv/real/a.txt\n"), "realpath -m": (0, "/srv/real\n")}
     )
     assert browser._resolve_in_sandbox(["/link/a.txt"]) == ["/srv/real/a.txt"]
-    sandbox.process.exec.side_effect = exec_script(
+    sandbox.exec.side_effect = exec_script(
         {"realpath -e": (0, "/etc/shadow\n"), "realpath -m": (0, "/srv/real\n")}
     )
     with pytest.raises(ToolError, match="outside the upload directory"):
         browser._resolve_in_sandbox(["/link/a.txt"])
-    sandbox.process.exec.side_effect = exec_script(
+    sandbox.exec.side_effect = exec_script(
         {"realpath -e": (0, "/srv/real/a.txt\n"), "realpath -m": (1, "")}
     )
     with pytest.raises(ToolError, match="could not be checked"):
@@ -1033,13 +1118,13 @@ def test_an_upload_root_that_resolves_to_the_filesystem_root_admits_nothing(
     the whole filesystem, which is no check at all."""
     browser = make_browser(monkeypatch, file_policy=DaytonaFilePolicy(upload_roots=["/link"]))
     sandbox: Any = browser.sandbox
-    sandbox.process.exec.side_effect = exec_script(
+    sandbox.exec.side_effect = exec_script(
         {"realpath -e": (0, "/etc/shadow\n"), "realpath -m": (0, "/\n")}
     )
     with pytest.raises(ToolError, match="outside the upload directory"):
         browser._resolve_in_sandbox(["/link/../etc/shadow"])
     # Not even a path that really is under the link's target gets through it.
-    sandbox.process.exec.side_effect = exec_script(
+    sandbox.exec.side_effect = exec_script(
         {"realpath -e": (0, "/srv/real/a.txt\n"), "realpath -m": (0, "/\n")}
     )
     with pytest.raises(ToolError, match="outside the upload directory"):
@@ -1055,7 +1140,7 @@ def test_every_member_tells_the_sandbox_it_is_in_use_before_it_runs(
     browser._last_activity -= 61
     seen: list[bool] = []
     browser._tabs["tab_1"].page.wait_for_timeout = lambda ms: seen.append(  # type: ignore[method-assign]
-        bool(sandbox.refresh_activity.call_args_list)
+        bool(sandbox.reset_idle_timer.call_args_list)
     )
     call(browser, "wait", {"duration": 0})
     assert seen == [True]  # refreshed before the member, not only in the report after it
@@ -1073,32 +1158,32 @@ def test_a_member_that_could_outlast_the_quiet_budget_refreshes_first(
     # Too recent to refresh on its own, but not with a whole member still to come.
     browser._last_activity -= KEEP_ALIVE - bound + 1
     browser._keep_alive()
-    sandbox.refresh_activity.assert_not_called()
+    sandbox.reset_idle_timer.assert_not_called()
     browser._keep_alive(reserve=bound)
-    sandbox.refresh_activity.assert_called_once_with()
-    assert KEEP_ALIVE < 60  # a sandbox on Daytona's shortest auto-stop interval stays up
+    sandbox.reset_idle_timer.assert_called_once_with()
+    assert KEEP_ALIVE < 60  # a sandbox on Daytona's shortest idle timeout stays up
 
 
 def test_a_browsing_session_keeps_the_sandbox_from_auto_stopping(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """CDP traffic rides a preview URL, which Daytona does not count as activity, so the driver
-    says so itself — throttled, and without touching the sandbox's own auto-stop interval."""
+    """CDP traffic rides a preview URL, which Daytona counts only while data flows, so the driver
+    says so itself — throttled, and without touching the sandbox's own lifecycle policy."""
     browser = make_browser(monkeypatch)
     sandbox: Any = browser.sandbox
     state(browser)  # construction just talked to the sandbox; nothing to refresh yet
-    sandbox.refresh_activity.assert_not_called()
+    sandbox.reset_idle_timer.assert_not_called()
     browser._last_activity -= 61
     state(browser)
     state(browser)
-    sandbox.refresh_activity.assert_called_once_with()
-    sandbox.set_autostop_interval.assert_not_called()
+    sandbox.reset_idle_timer.assert_called_once_with()
+    sandbox.update_lifecycle_policy.assert_not_called()
 
 
 def test_a_failed_keep_alive_does_not_break_the_report(monkeypatch: pytest.MonkeyPatch) -> None:
     browser = make_browser(monkeypatch)
     sandbox: Any = browser.sandbox
-    sandbox.refresh_activity.side_effect = RuntimeError("gone")
+    sandbox.reset_idle_timer.side_effect = RuntimeError("gone")
     browser._last_activity -= 61
     assert state(browser)["tabs"][0]["tab_id"] == "tab_1"
 
@@ -1107,13 +1192,13 @@ def test_a_failed_keep_alive_does_not_break_the_report(monkeypatch: pytest.Monke
 
 
 def exec_script(answers: dict[str, tuple[int, str]]) -> Callable[[str], Any]:
-    """A `sandbox.process.exec` double answering by the first key the command contains."""
+    """A `sandbox.exec` double answering by the first key the command contains."""
 
-    def run(command: str, *args: Any, **kwargs: Any) -> SimpleNamespace:
+    def run(command: str, *args: Any, **kwargs: Any) -> Any:
         for fragment, (exit_code, out) in answers.items():
             if fragment in command:
-                return SimpleNamespace(exit_code=exit_code, result=out)
-        return SimpleNamespace(exit_code=0, result="")
+                return result(out, exit_code)
+        return result()
 
     return run
 
@@ -1121,12 +1206,22 @@ def exec_script(answers: dict[str, tuple[int, str]]) -> Callable[[str], Any]:
 def test_launch_takes_the_port_chromium_bound(monkeypatch: pytest.MonkeyPatch) -> None:
     browser = make_browser(monkeypatch)
     sandbox: Any = browser.sandbox
-    sandbox.process.exec.side_effect = exec_script(
-        {"head -n 1": (0, "45725\n/devtools/browser/abc\n"), "127.0.0.1:45725": (0, "")}
+    sandbox.exec.side_effect = exec_script(
+        {
+            "DevToolsActivePort": (0, "45725\n/devtools/browser/abc\n"),
+            "cdp-relay-port": (0, "45800\n"),
+            "127.0.0.1:45725": (0, ""),
+            "127.0.0.1:45800": (0, ""),
+        }
     )
-    assert REAL_LAUNCH(browser, "chromium", True) == 45725
-    commands = [c.args[0] for c in sandbox.process.exec.call_args_list]
-    started = sandbox.process.execute_session_command.call_args.args[1].command
+    # The relay's port: Chromium's own is on loopback, which the preview proxy cannot reach.
+    assert REAL_LAUNCH(browser, "chromium", True) == 45800
+    commands = [c.args[0] for c in sandbox.exec.call_args_list]
+    started, relay = (c.args[0] for c in sandbox.process.start.call_args_list)
+    # Tagged, so `close()` on a borrowed sandbox stops Chromium, the relay and all they started.
+    assert [c.kwargs for c in sandbox.process.start.call_args_list] == [{"tag": browser._tag}] * 2
+    assert relay.startswith("python3 -c ") and " 45725 " in relay and "cdp-relay-port" in relay
+    assert any("127.0.0.1:45800/json/version" in c for c in commands)
     # The kernel picks the port, so nothing can collide with a browser already in the sandbox.
     assert "--remote-debugging-port=0" in started
     # Chromium's own sandbox cannot start in a Daytona sandbox (no user namespaces for a regular
@@ -1134,6 +1229,29 @@ def test_launch_takes_the_port_chromium_bound(monkeypatch: pytest.MonkeyPatch) -
     assert "--no-sandbox" in started
     assert any("rm -f --" in c and "DevToolsActivePort" in c for c in commands)
     assert any("127.0.0.1:45725/json/version" in c for c in commands)
+    assert "DISPLAY" not in started  # headless needs no desktop
+
+
+def test_a_headful_launch_finds_the_desktops_display(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The v2 desktop is a platform add-on on its own display (`:99`, not `:0`), and `exec` does
+    not set `DISPLAY`, so the launch reads the display number from the X socket directory."""
+    browser = make_browser(monkeypatch)
+    sandbox: Any = browser.sandbox
+    sandbox.exec.side_effect = exec_script(
+        {"head -n 1": (0, "45725\n/devtools/browser/abc\n"), "127.0.0.1:45725": (0, "")}
+    )
+    assert REAL_LAUNCH(browser, "chromium", False) == 45725
+    started = sandbox.process.start.call_args_list[0].args[0]
+    assert "/tmp/.X11-unix" in started and "DISPLAY=:${d:-0}" in started
+    sandbox.computer_use.start.assert_not_called()  # the fake desktop already runs
+
+
+def test_the_relay_script_is_valid_python() -> None:
+    """The TypeScript package runs the same relay, byte for byte; this one must at least compile."""
+    from daytona_claude_toolsets._chromium import RELAY
+
+    compile(RELAY, "cdp-relay", "exec")
+    assert "0.0.0.0" in RELAY and b"Host: 127.0.0.1".decode() in RELAY
 
 
 def test_launch_waits_instead_of_probing_a_port_it_does_not_own(
@@ -1143,14 +1261,14 @@ def test_launch_waits_instead_of_probing_a_port_it_does_not_own(
     in its own profile the launch times out loudly rather than attaching to it."""
     browser = make_browser(monkeypatch)
     sandbox: Any = browser.sandbox
-    sandbox.process.exec.side_effect = exec_script({"head -n 1": (1, "")})
+    sandbox.exec.side_effect = exec_script({"head -n 1": (1, "")})
     monkeypatch.setattr("daytona_claude_toolsets._chromium.time.sleep", lambda seconds: None)
     clock = iter([0.0, 0.0, 1.0, 100.0, 100.0])
     monkeypatch.setattr("daytona_claude_toolsets._chromium.time.monotonic", lambda: next(clock))
     with pytest.raises(RuntimeError, match="Chromium did not start"):
         REAL_LAUNCH(browser, "chromium", True)
     assert not any(
-        "/json/version" in c.args[0] for c in sandbox.process.exec.call_args_list
+        "/json/version" in c.args[0] for c in sandbox.exec.call_args_list
     )  # never probed a port it had no proof of
 
 
@@ -1163,9 +1281,9 @@ def test_launch_does_not_need_curl_in_the_sandbox(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr("daytona_claude_toolsets._chromium.START_TIMEOUT", 0.5)
     monkeypatch.setattr("daytona_claude_toolsets._chromium.POLL", 0.01)
 
-    def run(command: str, *args: Any, **kwargs: Any) -> SimpleNamespace:
+    def run(command: str, *args: Any, **kwargs: Any) -> Any:
         if "head -n 1" in command:
-            return SimpleNamespace(exit_code=0, result="45725\n/devtools/browser/abc\n")
+            return result("45725\n/devtools/browser/abc\n")
         if "127.0.0.1:45725" in command:
             # The probe is a shell command; run this one for real, with nothing on PATH.
             done = subprocess.run(  # noqa: S603
@@ -1173,10 +1291,10 @@ def test_launch_does_not_need_curl_in_the_sandbox(monkeypatch: pytest.MonkeyPatc
                 env={"PATH": "/nonexistent"},
                 capture_output=True,
             )
-            return SimpleNamespace(exit_code=done.returncode, result=done.stdout.decode())
-        return SimpleNamespace(exit_code=0, result="")
+            return result(done.stdout.decode(), done.returncode)
+        return result()
 
-    sandbox.process.exec.side_effect = run
+    sandbox.exec.side_effect = run
     assert REAL_LAUNCH(browser, "chromium", True) == 45725
 
 
@@ -1196,3 +1314,203 @@ def test_format_remote() -> None:
     assert format_remote({"type": "string", "value": "hi"}) == "hi"
     assert format_remote({"type": "object", "value": {"a": [1]}}) == '{"a": [1]}'
     assert format_remote({"type": "number", "unserializableValue": "NaN"}) == "NaN"
+
+
+def test_playwright_runs_on_a_thread_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Playwright's sync API marks its thread as running an asyncio loop, and the Daytona v2 sync
+    client refuses such a thread. Members run on the driver's Playwright thread, the caller's
+    thread stays free for the sandbox, and a member's own sandbox call leaves the Playwright
+    thread."""
+    import threading
+
+    browser = make_browser(monkeypatch, file_policy=DaytonaFilePolicy(upload_roots=["/up"]))
+    sandbox: Any = browser.sandbox
+    caller = threading.get_ident()
+    seen: dict[str, int] = {}
+    page: Any = browser._tabs["tab_1"].page
+    page.wait_for_timeout = lambda ms: seen.setdefault("member", threading.get_ident())
+    call(browser, "wait", {"duration": 0})
+    assert seen["member"] != caller
+
+    def exec_(command: str, **kwargs: Any) -> Any:
+        seen["exec"] = threading.get_ident()
+        return result("/up/a.txt\n" if "-e" in command else "/up\n")
+
+    sandbox.exec.side_effect = exec_
+    resolved = browser._playwright_thread.run(lambda: browser._resolve_in_sandbox(["/up/a.txt"]))
+    assert resolved == ["/up/a.txt"]
+    assert seen["exec"] not in (seen["member"], caller)
+    browser.close()
+
+
+# --- the Chromium image: timeouts, throttling, transient failures ------------------------------
+
+
+def test_an_image_that_is_not_ready_in_time_is_a_named_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`images.get(wait="ready")` raises the SDK's `RequestTimeoutError` when its budget runs out;
+    the helper reports that as `TimeoutError` naming the image."""
+    from daytona.v2 import RequestTimeoutError
+
+    client = fake_client()
+    client.v2.images.get.side_effect = [
+        image("building"),
+        RequestTimeoutError("wait expired", status_code=408),
+    ]
+    with pytest.raises(TimeoutError, match=r"daytona-claude-toolsets-chromium-.* not ready"):
+        ensure_chromium_image(client, None, timeout=30)
+
+
+def test_image_calls_wait_out_throttling_within_ten_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daytona.v2 import NotFoundError, RateLimitError
+
+    sleeps: list[float] = []
+    monkeypatch.setattr("daytona_claude_toolsets._image.time.sleep", sleeps.append)
+    client = fake_client()
+    client.v2.images.get.side_effect = [
+        RateLimitError("slow down", status_code=429, retry_after_seconds=3),
+        RateLimitError("slow down", status_code=429, retry_after_seconds=60),
+        RateLimitError("slow down", status_code=429),
+        NotFoundError("no such image", status_code=404),
+        image("ready"),
+    ]
+    client.v2.images.build.return_value = image("building")
+    assert ensure_chromium_image(client, None) == "img_chromium"
+    assert sleeps == [3.0, 10.0, 4.0]  # the hint, capped at 10 s, then the backoff
+
+
+def test_an_exhausted_organization_limit_is_not_waited_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daytona.v2 import LimitExceededError
+
+    monkeypatch.setattr("daytona_claude_toolsets._image.time.sleep", lambda s: None)
+    client = fake_client()
+    client.v2.images.get.side_effect = LimitExceededError("too many images", status_code=429)
+    with pytest.raises(LimitExceededError):
+        ensure_chromium_image(client, None)
+    assert client.v2.images.get.call_count == 1
+
+
+def test_a_transient_failure_while_polling_a_build_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daytona.v2 import ConnectionError as DaytonaConnectionError, ServiceUnavailableError
+
+    monkeypatch.setattr("daytona_claude_toolsets._image.time.sleep", lambda s: None)
+    client = fake_client()
+    client.v2.images.get.side_effect = [
+        image("building"),
+        DaytonaConnectionError("reset"),
+        ServiceUnavailableError("busy", status_code=503),
+        image("ready"),
+    ]
+    assert ensure_chromium_image(client, None) == "img_chromium"
+
+
+def test_only_a_missing_image_is_ignored_when_deleting_a_failed_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from daytona.v2 import ForbiddenError, NotFoundError
+
+    monkeypatch.setattr("daytona_claude_toolsets._image.time.sleep", lambda s: None)
+    client = fake_client()
+    client.v2.images.get.side_effect = [image("failed", "img_bad"), image("ready", "img_good")]
+    client.v2.images.delete.side_effect = NotFoundError("gone", status_code=404)
+    assert ensure_chromium_image(client, None) == "img_good"
+
+    client = fake_client()
+    client.v2.images.get.side_effect = [image("failed", "img_bad")]
+    client.v2.images.delete.side_effect = ForbiddenError("no delete:images", status_code=403)
+    with pytest.raises(ForbiddenError):
+        ensure_chromium_image(client, None)
+
+
+def test_the_image_region_is_trimmed_for_the_name_and_the_build() -> None:
+    from daytona.v2 import NotFoundError
+
+    client = fake_client()
+    client.v2.images.get.side_effect = [NotFoundError("no", status_code=404), image("ready")]
+    client.v2.images.build.return_value = image("building")
+    ensure_chromium_image(client, " eu-1 ")
+    options = client.v2.images.build.call_args.kwargs
+    assert options == {"name": chromium_image_name("eu-1"), "region": "eu-1"}
+
+
+def test_the_relay_gets_a_startup_deadline_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Chromium may use nearly all of its 30 s; the relay must still get its own."""
+    browser = make_browser(monkeypatch)
+    sandbox: Any = browser.sandbox
+    clock = iter([0.0, 29.5, 29.5, 45.0, 45.0])
+    monkeypatch.setattr("daytona_claude_toolsets._chromium.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("daytona_claude_toolsets._chromium.time.sleep", lambda s: None)
+    answers = iter([(1, ""), (0, "45725\n"), (1, ""), (0, "45800\n")])
+
+    def run(command: str, *args: Any, **kwargs: Any) -> Any:
+        if "head -n 1" in command:
+            code, out = next(answers)
+            return result(out, code)
+        return result()
+
+    sandbox.exec.side_effect = run
+    assert REAL_LAUNCH(browser, "chromium", True) == 45800
+
+
+def test_a_browser_can_be_built_and_used_inside_a_running_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The v2 sync client refuses a thread that runs an asyncio loop: every Daytona call the driver
+    makes — create, launch, preview link, keep-alive, close — goes to its sandbox thread."""
+    import asyncio
+
+    sandbox = fake_sandbox()
+    client = fake_client(sandbox)
+    client.v2.images.get.return_value = image("ready")
+
+    on_loop: list[str] = []
+
+    def refuse_in_loop(name: str) -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        on_loop.append(name)  # the real client raises BridgeError here
+
+    for mock in (
+        client.v2.create,
+        client.v2.images.get,
+        sandbox.exec,
+        sandbox.ports.signed_preview_link,
+        sandbox.reset_idle_timer,
+        sandbox.delete,
+        sandbox.ports.expire_signed_preview_links,
+    ):
+        returns = mock.return_value
+        mock.side_effect = lambda *a, _r=returns, _m=mock, **k: refuse_in_loop(str(_m)) or _r
+
+    context = FakeContext()
+
+    def connect(self: Any, port: int) -> None:
+        self._sandbox_thread.run(lambda: self.sandbox.ports.signed_preview_link(port))
+        self._context = context
+        self._browser_cdp = MagicMock()
+        self._browser_cdp.send.return_value = {"targetInfos": []}
+        self._signed = True
+        self._playwright_thread.run(lambda: self._on_page(context.new_page()))
+
+    monkeypatch.setattr(DaytonaBrowser, "_launch", lambda self, chromium, headless: 9222)
+    monkeypatch.setattr(DaytonaBrowser, "_connect", connect)
+
+    async def main() -> None:
+        browser = DaytonaBrowser(daytona=client, url_policy=None)
+        browser._last_activity -= 61
+        call(browser, "wait", {"duration": 0})
+        browser.close()
+
+    asyncio.run(main())
+    assert on_loop == []
+    sandbox.reset_idle_timer.assert_called()
+    sandbox.delete.assert_called_once_with()
