@@ -1,0 +1,25 @@
+packages/claude-toolsets/python/README.md
+  s_718e8292c49cc2::t_1a4391a95e45ea 82
+packages/claude-toolsets/python/daytona_claude_toolsets/_sandbox.py
+  s_718e8292c49cc2::t_3f742063b45bb0 7,77,89-90,130-180,231-242,309-312,321
+packages/claude-toolsets/python/daytona_claude_toolsets/computer.py
+  s_718e8292c49cc2::t_82d3d3f451f60a 123-125
+packages/claude-toolsets/python/tests/unit_tests/test_sandbox.py
+  s_718e8292c49cc2::t_0c4b1c0002cc88 291-293,308-314,319-413
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "31640327b1f38a4526a20e829c7e10da597b9537",
+  "prompts": {},
+  "sessions": {
+    "s_718e8292c49cc2": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d56cddfc6ffeV18jsRqtj1ZSMm",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
