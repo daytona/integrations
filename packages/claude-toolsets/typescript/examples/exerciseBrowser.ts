@@ -38,8 +38,7 @@ import type {
 } from "@anthropic-ai/sdk/resources/beta";
 import type { Sandbox } from "@daytona/sdk/v2";
 
-import { DaytonaBrowser, DaytonaFilePolicy, type CreateParams } from "../src/index.js";
-import { ensureChromiumImage } from "../src/image.js";
+import { DaytonaBrowser, DaytonaFilePolicy, chromiumImage, type CreateParams } from "../src/index.js";
 import { SCREENSHOT_BOUNDS, decodePng } from "../src/png.js";
 import {
   assertStillRunning,
@@ -440,7 +439,7 @@ const withCreateParams = (): { readonly createParams?: CreateParams } => {
 /** A sandbox the caller passes in survives `close()`; the driver's Chromium does not. */
 const exerciseBorrowedSandbox = async (): Promise<void> => {
   // The default image has no Chromium, so the caller's sandbox boots the driver's own image.
-  const borrowed = await throwawaySandbox(await ensureChromiumImage(daytona()));
+  const borrowed = await throwawaySandbox(await chromiumImage(daytona()));
   console.log(`\npassed-in sandbox ${borrowed.id}`);
   try {
     const browser = await DaytonaBrowser.create({ sandbox: borrowed, urlPolicy: policy });

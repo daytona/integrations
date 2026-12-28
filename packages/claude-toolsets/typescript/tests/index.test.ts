@@ -6,10 +6,14 @@ import { describe, expect, it } from "vitest";
 import {
   BROWSER_MEMBERS,
   COMPUTER_MEMBERS,
+  ChromiumImageError,
   DaytonaBrowser,
   DaytonaComputer,
   DaytonaFilePolicy,
+  SandboxCreateTimeoutError,
+  chromiumImage,
 } from "../src/index.js";
+import { chromiumImage as internalChromiumImage } from "../src/image.js";
 
 const README = readFileSync(fileURLToPath(new URL("../README.md", import.meta.url)), "utf8");
 
@@ -34,6 +38,16 @@ describe("package entry point", () => {
     expect(typeof DaytonaFilePolicy).toBe("function");
     expect(typeof DaytonaComputer.create).toBe("function");
     expect(typeof DaytonaBrowser.create).toBe("function");
+  });
+});
+
+describe("Chromium image helper export", () => {
+  it("exports chromiumImage and its error from the package index", () => {
+    expect(chromiumImage).toBe(internalChromiumImage);
+    expect(chromiumImage.length).toBe(1);
+    expect(new ChromiumImageError("x")).toBeInstanceOf(Error);
+    expect(new ChromiumImageError("x").name).toBe("ChromiumImageError");
+    expect(new SandboxCreateTimeoutError("x")).toBeInstanceOf(Error);
   });
 });
 

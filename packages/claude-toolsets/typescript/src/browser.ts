@@ -53,7 +53,7 @@ import {
 import { CdpRefusedError, CdpRelay, debuggerPath, readVersion, signedOrigin } from "./cdp.js";
 import { createChromiumPaths, launch, shellQuote, type ChromiumPaths } from "./chromium.js";
 import { DaytonaFilePolicy, isUnder } from "./files.js";
-import { ensureChromiumImage } from "./image.js";
+import { chromiumImage } from "./image.js";
 import { PLAYWRIGHT, parseChord, playwrightChord, splitSequence } from "./keys.js";
 import { debug, errorName, warn } from "./logging.js";
 import { PAGE_JS } from "./pageJs.js";
@@ -208,7 +208,7 @@ export class DaytonaBrowser extends BetaAbstractBrowserToolset20260801 {
         ...(options.daytona === undefined ? {} : { daytona: options.daytona }),
         ...(options.createParams === undefined ? {} : { createParams: options.createParams }),
         onClose: options.onClose ?? "delete", createTimeout: options.createTimeout ?? 120,
-        defaultImage: ensureChromiumImage,
+        defaultImage: (daytona, region) => chromiumImage(daytona, region === undefined ? {} : { region }),
       });
       // Checked on the leased sandbox rather than on the options, so it covers a borrowed sandbox
       // as well as an owned one. A public preview port needs no token, and Chromium's debugging port

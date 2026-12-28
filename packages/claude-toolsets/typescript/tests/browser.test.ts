@@ -218,10 +218,17 @@ describe("DaytonaBrowser construction and completeness", () => {
     const sandbox = mockSandbox();
     harness();
     const { daytona, create } = fakeDaytona(sandbox.sandbox);
-    const images = { get: vi.fn(async () => ({ id: "img_chromium", status: "ready" })), build: vi.fn() };
+    const base = "docker.io/daytonaio/sandbox@sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    const images = {
+      get: vi.fn(async () => ({ id: "img_chromium", status: "ready" })),
+      build: vi.fn(),
+      // Daytona's current default image in that region: the recipe's base.
+      iter: vi.fn(() => (async function* () { yield { default: true, region: "us", availableIn: ["us"], createdAt: "2026-12-01T00:00:00Z", source: { type: "registry", ref: base } }; })()),
+    };
     Object.defineProperty(daytona.v2, "images", { value: images });
     const browser = await DaytonaBrowser.create({ daytona, createParams: { region: "us" } });
-    expect(images.get).toHaveBeenCalledWith(chromiumImageName("us"));
+    expect(images.iter).toHaveBeenCalledWith({ platform: "true" });
+    expect(images.get).toHaveBeenCalledWith(chromiumImageName("us", base));
     expect(images.build).not.toHaveBeenCalled();
     expect(create.mock.calls[0]?.[0]).toBe("img_chromium");
     await browser.close();
@@ -240,10 +247,11 @@ describe("DaytonaBrowser construction and completeness", () => {
     const sandbox = mockSandbox();
     harness();
     const { daytona, create } = fakeDaytona(sandbox.sandbox);
-    const images = { get: vi.fn(), build: vi.fn() };
+    const images = { get: vi.fn(), build: vi.fn(), iter: vi.fn() };
     Object.defineProperty(daytona.v2, "images", { value: images });
     const browser = await DaytonaBrowser.create({ daytona, createParams: { image: "my-chromium" } });
     expect(images.get).not.toHaveBeenCalled();
+    expect(images.iter).not.toHaveBeenCalled();
     expect(create.mock.calls[0]?.[0]).toBe("my-chromium");
     await browser.close();
   });
