@@ -288,6 +288,9 @@ def test_the_wait_for_start_gets_what_is_left_of_the_budget(clock: Any) -> None:
         {"block_all": False, "allow_cidrs": ["10.0.0.0/8"]},
         {"block_all": False, "allow_domains": ["example.com"]},
         {"block_all": False, "allow_cidrs": ["10.0.0.0/8"], "allow_domains": ["example.com"]},
+        # Any domain list counts, an empty one too (NETWORK_POLICY_DOMAINS_REQUIRE_BLOCK_ALL).
+        {"block_all": False, "allow_domains": []},
+        {"block_all": False, "allow_cidrs": [], "allow_domains": []},
     ],
 )
 def test_an_allow_list_with_block_all_false_is_refused_before_any_create(
@@ -302,8 +305,109 @@ def test_an_allow_list_with_block_all_false_is_refused_before_any_create(
 
 
 @pytest.mark.parametrize(
-    "policy", [{"block_all": False}, {"block_all": False, "allow_cidrs": [], "allow_domains": []}]
+    "policy",
+    [
+        {"block_all": False},
+        # Checked live: Daytona accepts an empty CIDR list with block_all=False.
+        {"block_all": False, "allow_cidrs": []},
+        {"block_all": False, "allow_domains": None},
+    ],
 )
 def test_block_all_false_without_an_allow_list_is_passed_on(policy: dict[str, Any]) -> None:
     _, options = create_options({"network_policy": policy}, {}, "delete")
     assert options["network_policy"] == policy
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), -1, -0.5, 0, 0.0])
+def test_an_invalid_create_timeout_is_refused_before_anything_is_created(value: float) -> None:
+    client = fake_client(fake_sandbox())
+    with pytest.raises(
+        ValueError, match="create_timeout must be a finite number of seconds greater"
+    ):
+        lease(client, timeout=value)
+    client.v2.create.assert_not_called()
+
+
+@pytest.mark.parametrize("value", ["60", None, True])
+def test_a_create_timeout_that_is_not_a_number_is_refused(value: Any) -> None:
+    client = fake_client(fake_sandbox())
+    with pytest.raises(TypeError, match="create_timeout must be a number"):
+        lease(client, timeout=value)
+    client.v2.create.assert_not_called()
+
+
+def test_a_create_that_outlasts_create_timeout_is_given_up_and_cleaned_up_after(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """`wait_seconds` does not bound the create request, and nothing stops an admitted create:
+    the driver stops waiting at the deadline, and deletes the sandbox when the abandoned create
+    returns it."""
+    import threading
+
+    sandbox = fake_sandbox()
+    client = fake_client()
+    release = threading.Event()
+
+    def slow_create(*args: Any, **kwargs: Any) -> Any:
+        release.wait(5)
+        return sandbox
+
+    client.v2.create.side_effect = slow_create
+    caplog.set_level(logging.WARNING, logger="daytona_claude_toolsets")
+    with pytest.raises(TimeoutError, match="not created within 0.2 seconds"):
+        lease(client, timeout=0.2)
+    client.v2.delete.assert_not_called()  # still being created
+    release.set()
+    for thread in threading.enumerate():
+        if thread.name == "daytona-claude-toolsets-create":
+            thread.join(5)
+    client.v2.delete.assert_called_once_with("sbx-test")
+    assert "created after create_timeout" in caplog.text
+
+
+def test_an_abandoned_create_that_fails_leaves_nothing_more_to_do() -> None:
+    import threading
+
+    client = fake_client()
+    release = threading.Event()
+
+    def slow_failure(*args: Any, **kwargs: Any) -> Any:
+        release.wait(5)
+        raise BadRequestError("refused", status_code=400)
+
+    client.v2.create.side_effect = slow_failure
+    with pytest.raises(TimeoutError):
+        lease(client, timeout=0.2)
+    release.set()
+    for thread in threading.enumerate():
+        if thread.name == "daytona-claude-toolsets-create":
+            thread.join(5)
+    client.v2.delete.assert_not_called()
+
+
+def test_a_create_in_time_returns_its_sandbox_from_the_create_thread() -> None:
+    import threading
+
+    seen: list[str] = []
+    sandbox = fake_sandbox()
+    client = fake_client()
+
+    def create(*args: Any, **kwargs: Any) -> Any:
+        seen.append(threading.current_thread().name)
+        return sandbox
+
+    client.v2.create.side_effect = create
+    assert lease(client).sandbox is sandbox
+    assert seen == ["daytona-claude-toolsets-create"]
+    sandbox.delete.assert_not_called()
+
+
+def test_an_invalid_create_timeout_builds_no_browser_image() -> None:
+    from daytona_claude_toolsets import DaytonaBrowser
+
+    client = fake_client(fake_sandbox())
+    with pytest.raises(ValueError, match="create_timeout"):
+        DaytonaBrowser(daytona=client, url_policy=None, create_timeout=float("nan"))
+    client.v2.images.get.assert_not_called()
+    client.v2.images.build.assert_not_called()
+    client.v2.create.assert_not_called()

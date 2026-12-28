@@ -120,7 +120,9 @@ class DaytonaComputer(BetaAbstractComputerToolset20260801):
         max_screenshot_size: Screenshots larger than this are scaled down to fit, and the model's
             coordinates are scaled back up.
         settle_delay: Seconds a screenshot waits after the last input, so it shows its effect.
-        create_timeout: Seconds to wait for a new sandbox to start.
+        create_timeout: Seconds the create of a new sandbox may take, replays and the wait for
+            it to start included (a finite number, 0 or more). The start wait gets at least one
+            second, so the whole can run up to a second longer.
     """
 
     def __init__(

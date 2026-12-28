@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -73,6 +74,7 @@ class SandboxLease:
         """
         if on_close not in ("delete", "stop"):
             raise ValueError("on_close must be 'delete' or 'stop'")
+        create_timeout = check_create_timeout(create_timeout)
         if sandbox is not None:
             if create_params is not None:
                 raise ValueError("pass either sandbox or create_params, not both")
@@ -84,8 +86,8 @@ class SandboxLease:
             image = default_image(client, options.get("region"))
         # One budget for the whole create: every request, the pauses between replays, and the
         # wait for the sandbox to start. (Building the browser's image above has its own.)
-        deadline = time.monotonic() + max(0.0, float(create_timeout))
-        created = _create(client, image, deadline, options)
+        deadline = time.monotonic() + create_timeout
+        created = _create_by(client, image, deadline, options, create_timeout)
         lease = cls(created, owned=True, on_close=on_close)
         try:
             if created.state != "started":
@@ -123,6 +125,57 @@ class SandboxLease:
                 self.sandbox.id,
                 type(exc).__name__,
             )
+
+
+def _create_by(
+    client: Daytona,
+    image: Optional[str],
+    deadline: float,
+    options: dict[str, Any],
+    create_timeout: float,
+) -> Sandbox:
+    """`_create`, given up on at `deadline`.
+
+    `wait_seconds` bounds only the SDK's wait for the sandbox, not the create request itself, and
+    neither the SDK nor the server stops an admitted create when the caller stops waiting: only
+    deleting the sandbox does. So the create runs on a thread of its own, and when the deadline
+    comes first this raises `TimeoutError` at once and leaves the thread to clean up after it: a
+    sandbox the abandoned create returns is deleted (one it reports as failed already is, in
+    `_create`). A create whose answers were all lost leaves no id to delete by; that sandbox still
+    carries the cleanup label and its idle timeout.
+    """
+    lock = threading.Lock()
+    settled = threading.Event()
+    abandoned = False
+    outcome: list[Any] = []
+
+    def run() -> None:
+        try:
+            result: Any = _create(client, image, deadline, options)
+        except BaseException as exc:
+            result = exc
+        with lock:
+            if not abandoned:
+                outcome.append(result)
+                settled.set()
+                return
+        if isinstance(result, BaseException):
+            log.debug("an abandoned sandbox create failed: %s", type(result).__name__)
+        else:
+            log.warning("deleting sandbox %s: it was created after create_timeout", result.id)
+            _delete_quietly(client, result.id)
+
+    # Not a daemon: an abandoned create still finishes, and deletes what it made, before exit.
+    threading.Thread(target=run, name="daytona-claude-toolsets-create").start()
+    settled.wait(timeout=max(0.0, deadline - time.monotonic()))
+    with lock:
+        if not settled.is_set():
+            abandoned = True
+            raise TimeoutError(f"the sandbox was not created within {create_timeout:g} seconds")
+    result = outcome[0]
+    if isinstance(result, BaseException):
+        raise result
+    return result  # type: ignore[no-any-return]
 
 
 def _create(
@@ -173,6 +226,18 @@ def _create_with_key(
             log.warning("a sandbox create got no answer; sending it again with the same key")
             time.sleep(pause)
     raise AssertionError("unreachable")
+
+
+def check_create_timeout(value: Any) -> float:
+    """`create_timeout` as seconds: a finite number greater than 0. NaN, infinity, 0, a negative
+    number or a non-number is refused before anything is created, rather than quietly read as
+    some other budget (a strict deadline has nothing to give a create of 0 seconds)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError("create_timeout must be a number of seconds")
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("create_timeout must be a finite number of seconds greater than 0")
+    return seconds
 
 
 def _delete_quietly(client: Daytona, sandbox_id: Optional[str]) -> None:
@@ -241,8 +306,10 @@ def create_options(
 def check_network_policy(policy: Any) -> None:
     """Refuse, before any image is built or sandbox created, a policy Daytona would refuse:
 
-    - an allow list (`allow_cidrs` or `allow_domains`) with `block_all` explicitly false: an allow
-      list only means something on top of blocking everything else;
+    - `block_all` explicitly false with `allow_domains` present (an empty list too: Daytona reads
+      any domain list as one, `NETWORK_POLICY_DOMAINS_REQUIRE_BLOCK_ALL`) or with a non-empty
+      `allow_cidrs` (an allow list only means something on top of blocking everything else; an
+      empty `allow_cidrs` is no list, and Daytona accepts it);
     - an `allow_cidrs` list with neither `block_all: True` nor `allow_domains`: Daytona leaves such
       a policy open, and an open policy ignores `allow_cidrs`.
 
@@ -251,7 +318,7 @@ def check_network_policy(policy: Any) -> None:
     if not isinstance(policy, Mapping):
         return
     if policy.get("block_all") is False and (
-        policy.get("allow_cidrs") or policy.get("allow_domains")
+        policy.get("allow_domains") is not None or policy.get("allow_cidrs")
     ):
         raise ValueError(
             "network_policy block_all=False cannot go with allow_cidrs or allow_domains; an allow "
