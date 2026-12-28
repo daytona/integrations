@@ -7,6 +7,6 @@
   "packages/pydantic-ai-daytona": "2.0.0",
   "packages/agentenv-daytona": "2.0.0",
   "packages/convex": "3.0.0",
-  "packages/claude-toolsets/typescript": "3.0.0",
+  "packages/claude-toolsets/typescript": "3.1.0",
   "packages/claude-toolsets/python": "2.1.0"
 }
