@@ -92,7 +92,8 @@ export const createOptions = (
   if (
     policy &&
     policy.blockAll === false &&
-    ((policy.allowCidrs?.length ?? 0) > 0 || (policy.allowDomains?.length ?? 0) > 0)
+    // Any allowDomains, an empty list included, is refused by the SDK; an empty allowCidrs is accepted.
+    ((policy.allowCidrs?.length ?? 0) > 0 || (policy.allowDomains !== undefined && policy.allowDomains !== null))
   ) {
     throw new SandboxLeaseConfigError(
       "networkPolicy blockAll: false cannot go with allowCidrs or allowDomains; an allow list needs blockAll true or omitted",
@@ -170,13 +171,18 @@ const closeQuietly = async (daytona: Daytona | undefined): Promise<void> => {
  * terminal state is deleted, and the create is tried once more with a new key.
  *
  * All of it shares one deadline: each attempt gets only the time left as its `waitSeconds`, and no
- * further attempt is made once a pause would reach the deadline.
+ * further attempt is made once a pause would reach the deadline. `waitSeconds` does not bound the
+ * accepted request itself, and the SDK cannot cancel it, so each attempt is also raced against the
+ * deadline: past it, the create is given up with {@link SandboxCreateTimeoutError}, and the
+ * sandbox it may still make is deleted once it answers (see {@link abandon}).
  */
 const createSandbox = async (
   client: Daytona,
   image: string | undefined,
   options: CreateSandboxOptions,
   deadline: number,
+  timeout: number,
+  cleanups: Promise<void>[],
 ): Promise<Sandbox> => {
   let key = options.idempotencyKey ?? randomUUID();
   let sent = 0;
@@ -184,7 +190,13 @@ const createSandbox = async (
   for (;;) {
     try {
       sent += 1;
-      return await client.v2.create(image, { ...options, idempotencyKey: key, waitSeconds: secondsLeft(deadline) });
+      const attempt = client.v2.create(image, { ...options, idempotencyKey: key, waitSeconds: secondsLeft(deadline) });
+      const answer = await beforeDeadline(attempt, deadline);
+      if (answer === undefined) {
+        cleanups.push(abandon(client, attempt));
+        throw new SandboxCreateTimeoutError(`the sandbox was not created within ${timeout} seconds`);
+      }
+      return answer;
     } catch (error: unknown) {
       if (
         (error instanceof SandboxCreateRequestTimeoutError || error instanceof SandboxCreateConnectionError) &&
@@ -209,6 +221,43 @@ const createSandbox = async (
         }
       }
       throw error;
+    }
+  }
+};
+
+/** A create that did not answer within `createTimeout`. */
+export class SandboxCreateTimeoutError extends Error {
+  readonly name = "SandboxCreateTimeoutError";
+}
+
+/** `promise`'s value, or `undefined` once `deadline` (a `performance.now()` time) comes first. */
+const beforeDeadline = async <T>(promise: Promise<T>, deadline: number): Promise<T | undefined> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), Math.max(0, deadline - performance.now()));
+  });
+  try {
+    return await Promise.race([promise, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/**
+ * Clean up after a create the driver gave up on. The server goes on with it (only deleting the
+ * sandbox stops it), so the sandbox it answers with, or the one its terminal-state error names, is
+ * deleted. A create whose answer is lost leaves no id to delete; that sandbox carries the
+ * `created-by` label and the idle timeout.
+ */
+const abandon = async (client: Daytona, attempt: Promise<Sandbox>): Promise<void> => {
+  try {
+    const late = await attempt;
+    await deleteQuietly(client, late.id);
+  } catch (error: unknown) {
+    if (error instanceof SandboxTerminalStateError && typeof error.sandboxId === "string" && error.sandboxId !== "") {
+      await deleteQuietly(client, error.sandboxId);
+    } else {
+      debug(`a create given up on at its deadline failed: ${errorName(error)}`);
     }
   }
 };
@@ -241,20 +290,27 @@ export class SandboxLease {
       return new SandboxLease(sandbox, false, onClose);
     }
 
-    const { image, options: create } = createOptions(options.createParams, onClose);
     const timeout = options.createTimeout ?? 120;
+    if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0) {
+      throw new SandboxLeaseConfigError("createTimeout must be a finite number of seconds greater than 0");
+    }
+    const { image, options: create } = createOptions(options.createParams, onClose);
     const client = options.daytona ?? new Daytona();
     const own = options.daytona === undefined ? client : undefined;
     let created: Sandbox;
     let deadline = 0;
+    const cleanups: Promise<void>[] = [];
     try {
       const chosen = image ?? (await options.defaultImage?.(client, create.region));
       // The image is resolved first and on its own clock; the create, every replay and the wait
       // for `started` below share `createTimeout`.
-      deadline = performance.now() + Math.max(0, timeout) * 1000;
-      created = await createSandbox(client, chosen, create, deadline);
+      deadline = performance.now() + timeout * 1000;
+      created = await createSandbox(client, chosen, create, deadline, timeout, cleanups);
     } catch (error: unknown) {
-      await closeQuietly(own);
+      // A create given up on still needs the client to delete what it makes, so the lease's own
+      // client is closed only after that; the caller gets the error now.
+      if (cleanups.length === 0) await closeQuietly(own);
+      else void Promise.all(cleanups).then(() => closeQuietly(own));
       throw error;
     }
     const lease = new SandboxLease(created, true, onClose, own);

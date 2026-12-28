@@ -9,4 +9,4 @@ export { DaytonaComputer, type DaytonaComputerOptions } from "./computer.js";
 export { DaytonaBrowser, type DaytonaBrowserOptions } from "./browser.js";
 export { DaytonaFilePolicy, type DaytonaFilePolicyOptions } from "./files.js";
 export { BROWSER_MEMBERS, COMPUTER_MEMBERS } from "./members.js";
-export type { CreateParams, OnClose } from "./sandbox.js";
+export { SandboxCreateTimeoutError, type CreateParams, type OnClose } from "./sandbox.js";

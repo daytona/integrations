@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CREATE_ATTEMPTS,
+  SandboxCreateTimeoutError,
   IDLE_SECONDS,
   LABELS,
   LIFETIME_SECONDS,
@@ -93,9 +94,14 @@ describe("create options", () => {
     expect(() => createOptions({ networkPolicy }, "delete")).toThrow("networkPolicy blockAll: false cannot go with allowCidrs or allowDomains");
   });
 
-  it("accepts blockAll: false on its own and with empty allow lists", () => {
+  it("accepts blockAll: false on its own and with an empty allowCidrs, as Daytona does", () => {
     expect(createOptions({ networkPolicy: { blockAll: false } }, "delete").options.networkPolicy).toEqual({ blockAll: false });
-    expect(createOptions({ networkPolicy: { blockAll: false, allowCidrs: [], allowDomains: [] } }, "delete").options.networkPolicy).toBeDefined();
+    expect(createOptions({ networkPolicy: { blockAll: false, allowCidrs: [] } }, "delete").options.networkPolicy).toEqual({ blockAll: false, allowCidrs: [] });
+    expect(createOptions({ networkPolicy: { blockAll: false, allowDomains: null } }, "delete").options.networkPolicy).toEqual({ blockAll: false, allowDomains: null });
+  });
+
+  it.each([[{ blockAll: false, allowDomains: [] }], [{ blockAll: false, allowCidrs: [], allowDomains: [] }]])("refuses blockAll: false with an empty allowDomains, as the SDK does, %j", (networkPolicy) => {
+    expect(() => createOptions({ networkPolicy }, "delete")).toThrow("networkPolicy blockAll: false cannot go with allowCidrs or allowDomains");
   });
 
   it("refuses an invalid network policy before building an image or creating a sandbox", async () => {
@@ -233,6 +239,80 @@ describe("sandbox lease", () => {
     expect(firstWait).toBe(120);
     expect(secondWait).toBe(119);
     expect(createParams).toEqual(before);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, 0, "30" as unknown as number])("refuses the createTimeout %s before anything is created", async (createTimeout) => {
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    const defaultImage = vi.fn(async () => "img_default");
+    await expect(SandboxLease.acquire(undefined, { daytona, createTimeout, defaultImage })).rejects.toThrow("createTimeout must be a finite number of seconds greater than 0");
+    expect(defaultImage).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("gives up on a create that has not answered by the deadline, and deletes the sandbox it answers with later", async () => {
+    vi.useFakeTimers();
+    const mock = mockSandbox();
+    const { daytona, create } = fakeDaytona(mock.sandbox);
+    let answer: (sandbox: Sandbox) => void = () => undefined;
+    create.mockImplementationOnce(() => new Promise<Sandbox>((resolve) => { answer = resolve; }));
+    const remove = vi.fn(async () => undefined);
+    daytona.v2.delete = remove as unknown as Daytona["v2"]["delete"];
+
+    const lease = SandboxLease.acquire(undefined, { daytona, createTimeout: 30 });
+    const outcome = expect(lease).rejects.toThrow(new SandboxCreateTimeoutError("the sandbox was not created within 30 seconds"));
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(remove).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await outcome;
+    expect(create).toHaveBeenCalledOnce();
+
+    // The server went on with the create: the late sandbox is deleted when it arrives.
+    answer(mock.sandbox);
+    await vi.runAllTimersAsync();
+    expect(remove).toHaveBeenCalledWith(mock.sandbox.id);
+  });
+
+  it("deletes the sandbox a create given up on reports as failed, when it reports it", async () => {
+    vi.useFakeTimers();
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    let fail: (error: unknown) => void = () => undefined;
+    create.mockImplementationOnce(() => new Promise<Sandbox>((_resolve, reject) => { fail = reject; }));
+    const remove = vi.fn(async () => undefined);
+    daytona.v2.delete = remove as unknown as Daytona["v2"]["delete"];
+
+    const lease = SandboxLease.acquire(undefined, { daytona, createTimeout: 10 });
+    const outcome = expect(lease).rejects.toBeInstanceOf(SandboxCreateTimeoutError);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await outcome;
+
+    fail(new SandboxTerminalStateError("sbx_late", "error", { operation: "create" }));
+    await vi.runAllTimersAsync();
+    expect(remove).toHaveBeenCalledWith("sbx_late");
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("closes its own client only after the late sandbox is deleted", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("DAYTONA_API_KEY", "dtn_test");
+    const mock = mockSandbox();
+    let answer: (sandbox: Sandbox) => void = () => undefined;
+    const order: string[] = [];
+    const v2 = {
+      create: vi.fn(() => new Promise<Sandbox>((resolve) => { answer = resolve; })),
+      delete: vi.fn(async (id: string) => { order.push(`delete ${id}`); }),
+    };
+    vi.spyOn(Daytona.prototype, "v2", "get").mockReturnValue(v2 as unknown as Daytona["v2"]);
+    vi.spyOn(Daytona.prototype, "close").mockImplementation(async () => { order.push("close"); });
+
+    const lease = SandboxLease.acquire(undefined, { createTimeout: 5 });
+    const outcome = expect(lease).rejects.toBeInstanceOf(SandboxCreateTimeoutError);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await outcome;
+    expect(order).toEqual([]);
+
+    answer(mock.sandbox);
+    await vi.runAllTimersAsync();
+    expect(order).toEqual([`delete ${mock.sandbox.id}`, "close"]);
   });
 
   it("makes no replay that the create deadline leaves no time for", async () => {
