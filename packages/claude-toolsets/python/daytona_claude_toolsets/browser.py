@@ -201,8 +201,10 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
     `BetaFilePolicy` for sandbox paths: `BetaLocalFilePolicy` is refused.
 
     Use it from one thread at a time. Playwright and the Daytona SDK each run on a thread of the
-    driver's own, so the thread you use it from stays free for the Daytona SDK (`browser.sandbox`),
-    and may run an asyncio event loop (each call blocks it).
+    driver's own, so the driver itself may be built and used inside a running asyncio event loop
+    (each call blocks it). `browser.sandbox` is the SDK's synchronous handle, though, and the
+    synchronous client refuses to run on a thread with a running event loop: from async code,
+    call it through `asyncio.to_thread`.
 
     It is one large class on purpose. The SDK dispatches every member of `browser_toolset_20260801`
     to a method it looks up on this class (`anthropic.lib.tools._toolsets._base.overridden`: a
@@ -337,7 +339,9 @@ class DaytonaBrowser(BetaAbstractBrowserToolset20260801):
 
     @property
     def sandbox(self) -> Sandbox:
-        """The sandbox Chromium runs in."""
+        """The sandbox Chromium runs in: the Daytona SDK's synchronous handle. Inside a running
+        asyncio event loop, call its methods through `asyncio.to_thread`; the synchronous client
+        refuses to run on the loop's thread."""
         if self._lease is None:
             raise RuntimeError("this DaytonaBrowser is closed")
         return self._lease.sandbox

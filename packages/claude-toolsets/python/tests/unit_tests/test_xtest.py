@@ -148,6 +148,35 @@ def test_running_out_of_spare_keycodes_restores_the_ones_borrowed(
 def test_a_failure_mid_run_releases_what_is_held_and_restores_the_keymap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Keys and a button go down, then a later key event fails: everything still down comes up
+    again, last pressed first, before the keymap is restored and the display closed."""
+    calls, code, _ = run(
+        monkeypatch,
+        [["keydown", "Control_L"], ["keydown", "F13"], ["down", 1], ["keydown", "a"]],
+        fail_on="key",
+    )
+    assert code == -1
+    events = [
+        (name, args[1:3])
+        for name, args in calls
+        if name in ("XTestFakeKeyEvent", "XTestFakeButtonEvent")
+    ]
+    assert events == [
+        ("XTestFakeKeyEvent", (12, True)),  # Control_L
+        ("XTestFakeKeyEvent", (10, True)),  # F13, on a borrowed keycode
+        ("XTestFakeButtonEvent", (1, True)),
+        ("XTestFakeKeyEvent", (8, True)),  # `a`: this one fails, so it never went down
+        ("XTestFakeButtonEvent", (1, 0)),
+        ("XTestFakeKeyEvent", (10, 0)),
+        ("XTestFakeKeyEvent", (12, 0)),
+    ]
+    assert remaps(calls)[-1] == (10, [0, 0])
+    assert names(calls)[-1] == "XCloseDisplay"
+
+
+def test_a_failed_button_event_still_releases_the_keys_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     calls, code, _ = run(
         monkeypatch,
         [["keydown", "Control_L"], ["keydown", "F13"], ["down", 1], ["up", 1]],
@@ -155,7 +184,6 @@ def test_a_failure_mid_run_releases_what_is_held_and_restores_the_keymap(
     )
     assert code == -1
     keys = [args[1:3] for name, args in calls if name == "XTestFakeKeyEvent"]
-    # Control_L (12) and the borrowed F13 (10) went down, and both come up again, last first.
     assert keys == [(12, True), (10, True), (10, 0), (12, 0)]
     assert remaps(calls)[-1] == (10, [0, 0])
     assert names(calls)[-1] == "XCloseDisplay"

@@ -120,6 +120,28 @@ def text_of(result: BetaToolResultBlockParam) -> str:
     return "\n".join(str(dict(block).get("text", "")) for block in content)
 
 
+class Clock:
+    """`time` for `_sandbox`: frozen until something sleeps, so create budgets are exact."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    monkeypatch.setattr("daytona_claude_toolsets._sandbox.time", clock)
+    return clock
+
+
 @pytest.fixture
 def sandbox() -> Any:
     return fake_sandbox()

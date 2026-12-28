@@ -117,10 +117,7 @@ def test_a_failed_wait_after_create_deletes_the_sandbox() -> None:
     sandbox.stop.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "policy",
-    [{"allow_cidrs": ["10.0.0.0/8"]}, {"allow_cidrs": ["10.0.0.0/8"], "block_all": False}],
-)
+@pytest.mark.parametrize("policy", [{"allow_cidrs": ["10.0.0.0/8"]}])
 def test_an_allow_cidrs_list_that_restricts_nothing_is_refused_before_any_create(
     policy: dict[str, Any],
 ) -> None:
@@ -152,8 +149,11 @@ def test_the_region_is_trimmed_once_for_every_use() -> None:
 
 
 def test_replays_do_not_touch_the_callers_params() -> None:
+    """The replay path pops the key from its own copy; the caller's dict stays as it was, and the
+    replay sends exactly what the first request sent."""
     params = {"idempotency_key": "k", "labels": {"a": "b"}}
-    client = fake_client(fake_sandbox())
+    client = fake_client()
+    client.v2.create.side_effect = [SandboxCreateRequestTimeoutError("k"), fake_sandbox()]
     SandboxLease.acquire(
         None,
         daytona=client,
@@ -163,16 +163,147 @@ def test_replays_do_not_touch_the_callers_params() -> None:
         create_timeout=60,
     )
     assert params == {"idempotency_key": "k", "labels": {"a": "b"}}
-    assert client.v2.create.call_args == mock_call(
-        None,
-        wait_seconds=60,
-        idempotency_key="k",
-        labels={"a": "b", "created-by": "daytona-claude-toolsets"},
-        env={},
-        lifecycle_policy={
+    expected = {
+        "idempotency_key": "k",
+        "labels": {"a": "b", "created-by": "daytona-claude-toolsets"},
+        "env": {},
+        "lifecycle_policy": {
             "timeout_seconds": 86400,
             "on_timeout": "delete",
             "idle_expiry_seconds": 900,
             "on_idle_timeout": "delete",
         },
+    }
+    first, replay = client.v2.create.call_args_list
+    assert first == mock_call(None, wait_seconds=60, **expected)
+    assert replay == mock_call(None, wait_seconds=59, **expected)  # 1 s spent on the pause
+
+
+# --- one budget for the whole create -----------------------------------------------------------
+
+
+def lease(client: Any, timeout: float = 60) -> SandboxLease:
+    return SandboxLease.acquire(
+        None,
+        daytona=client,
+        create_params=None,
+        default_env={},
+        on_close="delete",
+        create_timeout=timeout,
     )
+
+
+def taking(clock: Any, seconds: float, outcome: Any) -> Any:
+    """A create that takes `seconds` of the clock, then raises or returns `outcome`."""
+
+    def create(*args: Any, **kwargs: Any) -> Any:
+        clock.now += seconds
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    return create
+
+
+def test_replays_wait_only_for_what_is_left_of_create_timeout(clock: Any) -> None:
+    """`create_timeout` bounds the whole create: a replay waits for the remaining time, not for
+    a fresh `create_timeout` of its own."""
+    sandbox = fake_sandbox()
+    client = fake_client()
+    steps = iter(
+        [
+            taking(clock, 30, SandboxCreateRequestTimeoutError("k")),
+            taking(clock, 20, SandboxCreateConnectionError("k", "reset")),
+            taking(clock, 1, sandbox),
+        ]
+    )
+    client.v2.create.side_effect = lambda *a, **k: next(steps)(*a, **k)
+    assert lease(client).sandbox is sandbox
+    waits = [c.kwargs["wait_seconds"] for c in client.v2.create.call_args_list]
+    assert waits == [60, 29, 7]  # 60; 60-30-1 (pause); 60-30-1-20-2 (pause)
+    assert clock.sleeps == [1.0, 2.0]
+
+
+def test_nothing_is_sent_again_once_the_budget_is_spent(clock: Any) -> None:
+    client = fake_client()
+    client.v2.create.side_effect = taking(clock, 60, SandboxCreateRequestTimeoutError("k"))
+    with pytest.raises(SandboxCreateRequestTimeoutError):
+        lease(client)
+    assert client.v2.create.call_count == 1
+    assert clock.sleeps == []
+
+
+def test_no_replay_when_the_pause_before_it_does_not_fit(clock: Any) -> None:
+    client = fake_client()
+    client.v2.create.side_effect = taking(clock, 59.5, SandboxCreateRequestTimeoutError("k"))
+    with pytest.raises(SandboxCreateRequestTimeoutError):
+        lease(client)
+    assert client.v2.create.call_count == 1 and clock.sleeps == []
+
+
+def test_a_fraction_of_a_second_left_is_waited_as_a_whole_one(clock: Any) -> None:
+    """`wait_seconds` is whole seconds, rounded up: 0 would make the SDK skip its wait and its
+    retries altogether."""
+    sandbox = fake_sandbox()
+    client = fake_client()
+    steps = iter(
+        [taking(clock, 57.5, SandboxCreateRequestTimeoutError("k")), taking(clock, 0, sandbox)]
+    )
+    client.v2.create.side_effect = lambda *a, **k: next(steps)(*a, **k)
+    lease(client)
+    assert [c.kwargs["wait_seconds"] for c in client.v2.create.call_args_list] == [60, 2]
+
+
+def test_a_failed_sandbox_is_not_replaced_once_the_budget_is_spent(clock: Any) -> None:
+    client = fake_client()
+    client.v2.create.side_effect = taking(
+        clock, 60, SandboxTerminalStateError(sandbox_id="sbx-failed", state="error")
+    )
+    with pytest.raises(SandboxTerminalStateError):
+        lease(client)
+    assert client.v2.create.call_count == 1
+    client.v2.delete.assert_called_once_with("sbx-failed")
+
+
+def test_the_wait_for_start_gets_what_is_left_of_the_budget(clock: Any) -> None:
+    sandbox = fake_sandbox()
+    sandbox.state = "starting"
+    client = fake_client()
+    client.v2.create.side_effect = taking(clock, 45, sandbox)
+    lease(client)
+    sandbox.wait.assert_called_once_with(until="started", timeout=15.0)
+
+    # Never 0, which the SDK reads as "no deadline".
+    sandbox = fake_sandbox()
+    sandbox.state = "starting"
+    client = fake_client()
+    client.v2.create.side_effect = taking(clock, 60, sandbox)
+    lease(client)
+    sandbox.wait.assert_called_once_with(until="started", timeout=1.0)
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"block_all": False, "allow_cidrs": ["10.0.0.0/8"]},
+        {"block_all": False, "allow_domains": ["example.com"]},
+        {"block_all": False, "allow_cidrs": ["10.0.0.0/8"], "allow_domains": ["example.com"]},
+    ],
+)
+def test_an_allow_list_with_block_all_false_is_refused_before_any_create(
+    policy: dict[str, Any],
+) -> None:
+    client = fake_client(fake_sandbox())
+    with pytest.raises(
+        ValueError, match="block_all=False cannot go with allow_cidrs or allow_domains"
+    ):
+        acquire(client, network_policy=policy)
+    client.v2.create.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "policy", [{"block_all": False}, {"block_all": False, "allow_cidrs": [], "allow_domains": []}]
+)
+def test_block_all_false_without_an_allow_list_is_passed_on(policy: dict[str, Any]) -> None:
+    _, options = create_options({"network_policy": policy}, {}, "delete")
+    assert options["network_policy"] == policy

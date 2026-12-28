@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -81,11 +82,16 @@ class SandboxLease:
         client = daytona if daytona is not None else Daytona()
         if image is None and default_image is not None:
             image = default_image(client, options.get("region"))
-        created = _create(client, image, max(0, int(create_timeout)), options)
+        # One budget for the whole create: every request, the pauses between replays, and the
+        # wait for the sandbox to start. (Building the browser's image above has its own.)
+        deadline = time.monotonic() + max(0.0, float(create_timeout))
+        created = _create(client, image, deadline, options)
         lease = cls(created, owned=True, on_close=on_close)
         try:
             if created.state != "started":
-                created.wait(until="started", timeout=max(1.0, float(create_timeout)))
+                # At least a second: a wait timeout of 0 means no deadline at all.
+                remaining = max(1.0, deadline - time.monotonic())
+                created.wait(until="started", timeout=remaining)
         except BaseException:
             lease.discard = True
             lease.release()
@@ -120,7 +126,7 @@ class SandboxLease:
 
 
 def _create(
-    client: Daytona, image: Optional[str], wait_seconds: int, options: dict[str, Any]
+    client: Daytona, image: Optional[str], deadline: float, options: dict[str, Any]
 ) -> Sandbox:
     """`v2.create()` that neither leaks nor duplicates a sandbox when a request goes wrong.
 
@@ -131,16 +137,20 @@ def _create(
     but the sandbox failed, it is deleted and the create is tried once more with a fresh key (the
     old key would only return the failed sandbox). A sandbox orphaned by answers lost on every
     attempt still carries the lifecycle policy, so its idle timeout deletes it.
+
+    All of it shares one `deadline` (`create_timeout`): each request waits only for what is left
+    of it (`wait_seconds`, in whole seconds rounded up), a replay is sent only while the time left
+    is longer than the pause before it, and a failed sandbox is replaced only while time is left.
     """
     options = dict(options)
     key = options.pop("idempotency_key", None) or str(uuid.uuid4())
     for fresh_try in (True, False):
         try:
-            return _create_with_key(client, image, wait_seconds, options, key)
+            return _create_with_key(client, image, deadline, options, key)
         except SandboxTerminalStateError as exc:
             # Accepted, then failed: it exists, and nothing else deletes it before its lifetime.
             _delete_quietly(client, exc.sandbox_id)
-            if not fresh_try:
+            if not fresh_try or time.monotonic() >= deadline:
                 raise
             log.warning("a new sandbox failed to start (%s); creating another", exc.state)
             key = str(uuid.uuid4())
@@ -148,18 +158,20 @@ def _create(
 
 
 def _create_with_key(
-    client: Daytona, image: Optional[str], wait_seconds: int, options: dict[str, Any], key: str
+    client: Daytona, image: Optional[str], deadline: float, options: dict[str, Any], key: str
 ) -> Sandbox:
     for attempt in range(CREATE_ATTEMPTS):
+        wait_seconds = max(0, math.ceil(deadline - time.monotonic()))
         try:
             return client.v2.create(
                 image, wait_seconds=wait_seconds, idempotency_key=key, **options
             )
         except (SandboxCreateRequestTimeoutError, SandboxCreateConnectionError):
-            if attempt + 1 == CREATE_ATTEMPTS:
+            pause = float(2**attempt)
+            if attempt + 1 == CREATE_ATTEMPTS or deadline - time.monotonic() <= pause:
                 raise
             log.warning("a sandbox create got no answer; sending it again with the same key")
-            time.sleep(2**attempt)
+            time.sleep(pause)
     raise AssertionError("unreachable")
 
 
@@ -227,11 +239,25 @@ def create_options(
 
 
 def check_network_policy(policy: Any) -> None:
-    """Refuse an `allow_cidrs` list that would not restrict anything, before any image is built
-    or sandbox created. Daytona leaves a policy open unless `block_all` is true or `allow_domains`
-    is set, and an open policy ignores `allow_cidrs`; the SDK refuses that too, but only once the
-    create is sent. The policy is not rewritten: it is a security setting, stated by the caller."""
-    if not isinstance(policy, Mapping) or not policy.get("allow_cidrs"):
+    """Refuse, before any image is built or sandbox created, a policy Daytona would refuse:
+
+    - an allow list (`allow_cidrs` or `allow_domains`) with `block_all` explicitly false: an allow
+      list only means something on top of blocking everything else;
+    - an `allow_cidrs` list with neither `block_all: True` nor `allow_domains`: Daytona leaves such
+      a policy open, and an open policy ignores `allow_cidrs`.
+
+    The SDK and the API refuse both too, but only once the create is sent. The policy is not
+    rewritten: it is a security setting, stated by the caller."""
+    if not isinstance(policy, Mapping):
+        return
+    if policy.get("block_all") is False and (
+        policy.get("allow_cidrs") or policy.get("allow_domains")
+    ):
+        raise ValueError(
+            "network_policy block_all=False cannot go with allow_cidrs or allow_domains; an allow "
+            "list needs block_all true or omitted"
+        )
+    if not policy.get("allow_cidrs"):
         return
     if policy.get("block_all") is not True and policy.get("allow_domains") is None:
         raise ValueError(
