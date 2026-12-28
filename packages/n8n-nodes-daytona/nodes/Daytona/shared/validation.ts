@@ -52,7 +52,7 @@ export function requireWholeNumber(
 	const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
 	if (
 		typeof number !== 'number' ||
-		!Number.isInteger(number) ||
+		!Number.isSafeInteger(number) ||
 		number < min ||
 		(max !== undefined && number > max)
 	) {
