@@ -111,7 +111,7 @@ Toolbox calls, which is how `DaytonaComputer` drives the desktop, count as activ
 
 ### The Chromium image
 
-`chromiumImage(daytona, { region })` returns the id of a ready image with Chromium in your project: Daytona's current default image plus Debian's `chromium`, fonts, `curl` and `procps`. `DaytonaBrowser` uses it by default, and you can boot a `DaytonaComputer` desktop from it when the model needs Chromium there too. On such a desktop Chromium is installed as `chromium`; start it with `--no-sandbox`, because everything in the sandbox runs as root and Chromium's own sandbox cannot start as root:
+`chromiumImage(daytona, { region })` returns the id of a ready image with Chromium in your project: Daytona's current default image plus Debian's `chromium`, fonts, `curl` and `procps`. `DaytonaBrowser` uses it by default, and you can boot a `DaytonaComputer` desktop from it when the model needs Chromium there too. On such a desktop Chromium is installed as `chromium`; start it with `--no-sandbox`: the image runs as root unless you pass `createParams.user`, and Chromium's own sandbox cannot start as root (as another user it needs user namespaces, which Daytona sandboxes don't allow):
 
 ```ts
 import { Daytona } from "@daytona/sdk";
