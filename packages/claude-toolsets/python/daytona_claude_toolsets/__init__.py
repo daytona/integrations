@@ -4,12 +4,15 @@
   (Daytona Computer Use API).
 - `DaytonaBrowser`: `browser_toolset_20260801` on Chromium inside a sandbox, over CDP
   (needs the `browser` extra: `pip install 'daytona-claude-toolsets[browser]'`).
+- `chromium_image`: the id of an image with Chromium (Daytona's default image plus Chromium),
+  built once in your project, for a sandbox that needs a browser.
 """
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ._image import chromium_image
 from .async_computer import AsyncDaytonaComputer
 from .computer import DaytonaComputer
 
@@ -26,7 +29,7 @@ if TYPE_CHECKING:
 # an ImportError instead of the names it can use. It stays available by name — `from
 # daytona_claude_toolsets import DaytonaBrowser` — through `__getattr__` below, which is also what
 # reports the missing extra.
-__all__ = ["DaytonaComputer", "AsyncDaytonaComputer", "DaytonaFilePolicy"]
+__all__ = ["DaytonaComputer", "AsyncDaytonaComputer", "DaytonaFilePolicy", "chromium_image"]
 
 
 def __getattr__(name: str) -> Any:

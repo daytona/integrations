@@ -44,6 +44,7 @@ def test_import_star_does_not_need_the_browser_extra() -> None:
             "DaytonaComputer",
             "AsyncDaytonaComputer",
             "DaytonaFilePolicy",
+            "chromium_image",
         }, sorted(exported)
         print("OK")
         """)

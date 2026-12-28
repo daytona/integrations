@@ -982,7 +982,7 @@ def test_an_owned_sandbox_boots_the_chromium_image_and_is_deleted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     browser, client, sandbox = owned_browser(monkeypatch, url_policy=None)
-    client.v2.images.get.assert_called_once_with(chromium_image_name(None))
+    client.v2.images.get.assert_called_once_with(chromium_image_name())
     (source,), options = client.v2.create.call_args
     assert source == "img_chromium"
     assert options["labels"] == {"created-by": "daytona-claude-toolsets"}
@@ -1016,8 +1016,8 @@ def test_the_chromium_image_is_built_once_when_the_project_lacks_it() -> None:
     client.v2.images.build.return_value = image("building")
     assert ensure_chromium_image(client, "eu-1") == "img_chromium"
     (builder,), options = client.v2.images.build.call_args
-    assert options == {"name": chromium_image_name("eu-1"), "region": "eu-1"}
-    assert chromium_image_name("eu-1").endswith("-eu-1")
+    assert options == {"name": chromium_image_name(region="eu-1"), "region": "eu-1"}
+    assert chromium_image_name(region="eu-1").endswith("-eu-1")
     dockerfile = builder.to_dockerfile()
     assert "chromium" in dockerfile and dockerfile.startswith("FROM docker.io/daytonaio/sandbox@")
     client.v2.images.get.assert_called_with(
@@ -1437,7 +1437,7 @@ def test_the_image_region_is_trimmed_for_the_name_and_the_build() -> None:
     client.v2.images.build.return_value = image("building")
     ensure_chromium_image(client, " eu-1 ")
     options = client.v2.images.build.call_args.kwargs
-    assert options == {"name": chromium_image_name("eu-1"), "region": "eu-1"}
+    assert options == {"name": chromium_image_name(region="eu-1"), "region": "eu-1"}
 
 
 def test_the_relay_gets_a_startup_deadline_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
