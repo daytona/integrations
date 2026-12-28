@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/daytona/integrations/compare/daytona-claude-toolsets-v1.0.2...daytona-claude-toolsets-v2.0.0) (2026-12-28)
+
+
+### ⚠ BREAKING CHANGES
+
+* **claude-toolsets-python:** migrate to the Daytona v2 API ([#202](https://github.com/daytona/integrations/issues/202))
+
+### Features
+
+* **claude-toolsets-python:** migrate to the Daytona v2 API ([#202](https://github.com/daytona/integrations/issues/202)) ([dba9192](https://github.com/daytona/integrations/commit/dba9192b1112f885637ffb4c22dcc22c30c53efb))
+
 ## [1.0.2](https://github.com/daytona/integrations/compare/daytona-claude-toolsets-v1.0.1...daytona-claude-toolsets-v1.0.2) (2026-12-21)
 
 
