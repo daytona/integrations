@@ -50,6 +50,11 @@ const launchOptions = {
 };
 
 describe("Chromium launcher", () => {
+  // A failed fake-timer test must not leave fake timers on for the relay tests below.
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("allocates fresh profile and download paths in the TS namespace", () => {
     // Given: two independent Chromium launches.
     const first = createChromiumPaths();
@@ -174,7 +179,6 @@ describe("Chromium launcher", () => {
 
     // Then: the relay, which needs three seconds more, is not failed by Chromium's spent wait.
     await expect(port).resolves.toBe(41234);
-    vi.useRealTimers();
   });
 
   it.each([["X99\n", ":99"], ["X1\nX0\n", ":0"], ["", ":0"], ["X12 junk Xa\n", ":12"]])("reads the desktop display from the X sockets %j", async (sockets, display) => {

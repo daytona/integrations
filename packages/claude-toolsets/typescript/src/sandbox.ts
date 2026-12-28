@@ -40,6 +40,9 @@ export const CREATE_ATTEMPTS = 3;
 /** Seconds between those attempts. */
 export const REPLAY_PAUSES = [1, 2] as const;
 
+/** Seconds left before `deadline` (a `performance.now()` time in milliseconds), rounded up, never below 0. */
+const secondsLeft = (deadline: number): number => Math.max(0, Math.ceil((deadline - performance.now()) / 1000));
+
 const sleep = (seconds: number): Promise<void> =>
   new Promise((resolve) => {
     setTimeout(resolve, seconds * 1000);
@@ -83,8 +86,18 @@ export const createOptions = (
   if (image !== undefined && typeof image !== "string") {
     throw new SandboxLeaseConfigError("createParams.image is an image name or img_ id");
   }
-  // The SDK refuses this policy too, but only at create, after the browser may have built its image.
+  // The SDK or the API refuses these policies too, but only at create, after the browser may have
+  // built its image.
   const policy = rest.networkPolicy;
+  if (
+    policy &&
+    policy.blockAll === false &&
+    ((policy.allowCidrs?.length ?? 0) > 0 || (policy.allowDomains?.length ?? 0) > 0)
+  ) {
+    throw new SandboxLeaseConfigError(
+      "networkPolicy blockAll: false cannot go with allowCidrs or allowDomains; an allow list needs blockAll true or omitted",
+    );
+  }
   if (
     policy &&
     (policy.allowCidrs?.length ?? 0) > 0 &&
@@ -153,14 +166,17 @@ const closeQuietly = async (daytona: Daytona | undefined): Promise<void> => {
  * Every create carries an idempotency key (the caller's `createParams.idempotencyKey`, or a fresh
  * one). A create whose answer was lost (a request timeout or a broken connection before the server
  * answered) is sent again with the same key, so the server hands back the sandbox it may already
- * have made instead of making another. A sandbox that ends in a terminal state while being created
- * is deleted, and the create is tried once more with a new key.
+ * have made instead of making another. A create that the server reports as having ended in a
+ * terminal state is deleted, and the create is tried once more with a new key.
+ *
+ * All of it shares one deadline: each attempt gets only the time left as its `waitSeconds`, and no
+ * further attempt is made once a pause would reach the deadline.
  */
 const createSandbox = async (
   client: Daytona,
   image: string | undefined,
   options: CreateSandboxOptions,
-  waitSeconds: number,
+  deadline: number,
 ): Promise<Sandbox> => {
   let key = options.idempotencyKey ?? randomUUID();
   let sent = 0;
@@ -168,21 +184,24 @@ const createSandbox = async (
   for (;;) {
     try {
       sent += 1;
-      return await client.v2.create(image, { ...options, idempotencyKey: key, waitSeconds });
+      return await client.v2.create(image, { ...options, idempotencyKey: key, waitSeconds: secondsLeft(deadline) });
     } catch (error: unknown) {
       if (
         (error instanceof SandboxCreateRequestTimeoutError || error instanceof SandboxCreateConnectionError) &&
         sent < CREATE_ATTEMPTS
       ) {
-        key = error.idempotencyKey || key;
-        await sleep(REPLAY_PAUSES[sent - 1] ?? 2);
-        continue;
+        const pause = REPLAY_PAUSES[sent - 1] ?? 2;
+        if (secondsLeft(deadline) > pause) {
+          key = error.idempotencyKey || key;
+          await sleep(pause);
+          continue;
+        }
       }
       if (error instanceof SandboxTerminalStateError) {
         // The create was accepted and the sandbox failed: it exists, and nothing else deletes it
         // before its lifetime runs out.
         if (typeof error.sandboxId === "string" && error.sandboxId !== "") await deleteQuietly(client, error.sandboxId);
-        if (!retriedTerminal) {
+        if (!retriedTerminal && secondsLeft(deadline) > 0) {
           retriedTerminal = true;
           key = randomUUID();
           sent = 0;
@@ -227,16 +246,20 @@ export class SandboxLease {
     const client = options.daytona ?? new Daytona();
     const own = options.daytona === undefined ? client : undefined;
     let created: Sandbox;
+    let deadline = 0;
     try {
       const chosen = image ?? (await options.defaultImage?.(client, create.region));
-      created = await createSandbox(client, chosen, create, Math.max(0, Math.trunc(timeout)));
+      // The image is resolved first and on its own clock; the create, every replay and the wait
+      // for `started` below share `createTimeout`.
+      deadline = performance.now() + Math.max(0, timeout) * 1000;
+      created = await createSandbox(client, chosen, create, deadline);
     } catch (error: unknown) {
       await closeQuietly(own);
       throw error;
     }
     const lease = new SandboxLease(created, true, onClose, own);
     try {
-      if (created.state !== "started") await created.wait({ until: "started", timeoutSeconds: Math.max(1, timeout) });
+      if (created.state !== "started") await created.wait({ until: "started", timeoutSeconds: Math.max(1, secondsLeft(deadline)) });
     } catch (error: unknown) {
       lease.discard();
       await lease.release();

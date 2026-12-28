@@ -85,9 +85,30 @@ describe("create options", () => {
     expect(() => createOptions({ persistent: false }, "stop")).toThrow("onClose 'stop' needs a persistent sandbox");
   });
 
+  it.each([
+    [{ blockAll: false, allowCidrs: ["10.0.0.0/8"] }],
+    [{ blockAll: false, allowDomains: ["example.com"] }],
+    [{ blockAll: false, allowCidrs: ["10.0.0.0/8"], allowDomains: ["example.com"] }],
+  ])("refuses blockAll: false next to an allow list, %j", (networkPolicy) => {
+    expect(() => createOptions({ networkPolicy }, "delete")).toThrow("networkPolicy blockAll: false cannot go with allowCidrs or allowDomains");
+  });
+
+  it("accepts blockAll: false on its own and with empty allow lists", () => {
+    expect(createOptions({ networkPolicy: { blockAll: false } }, "delete").options.networkPolicy).toEqual({ blockAll: false });
+    expect(createOptions({ networkPolicy: { blockAll: false, allowCidrs: [], allowDomains: [] } }, "delete").options.networkPolicy).toBeDefined();
+  });
+
+  it("refuses an invalid network policy before building an image or creating a sandbox", async () => {
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    const defaultImage = vi.fn(async () => "img_default");
+    await expect(SandboxLease.acquire(undefined, { daytona, createParams: { networkPolicy: { blockAll: false, allowDomains: ["example.com"] } }, defaultImage })).rejects.toThrow("blockAll: false");
+    expect(defaultImage).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("refuses a CIDR allow list that would leave egress open, before anything is created", () => {
     expect(() => createOptions({ networkPolicy: { allowCidrs: ["10.0.0.0/8"] } }, "delete")).toThrow("allowCidrs restricts egress only with blockAll set to true or with allowDomains");
-    expect(() => createOptions({ networkPolicy: { blockAll: false, allowCidrs: ["10.0.0.0/8"] } }, "delete")).toThrow("blockAll");
+    expect(() => createOptions({ networkPolicy: { allowCidrs: ["10.0.0.0/8"], allowDomains: null } }, "delete")).toThrow("allowCidrs restricts egress");
     expect(createOptions({ networkPolicy: { blockAll: true, allowCidrs: ["10.0.0.0/8"] } }, "delete").options.networkPolicy).toEqual({ blockAll: true, allowCidrs: ["10.0.0.0/8"] });
     expect(createOptions({ networkPolicy: { allowCidrs: ["10.0.0.0/8"], allowDomains: ["example.com"] } }, "delete").options.networkPolicy).toBeDefined();
     expect(createOptions({ networkPolicy: { allowCidrs: [] } }, "delete").options.networkPolicy).toEqual({ allowCidrs: [] });
@@ -185,6 +206,83 @@ describe("sandbox lease", () => {
     expect(create).toHaveBeenCalledTimes(2);
     expect(second).toBe(first);
     expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("replays a lost create with the caller's key and identical options, and leaves the caller's params alone", async () => {
+    vi.useFakeTimers();
+    const mock = mockSandbox();
+    const { daytona, create } = fakeDaytona(mock.sandbox);
+    create.mockImplementationOnce(async (_image, options) => { throw new SandboxCreateRequestTimeoutError(options?.idempotencyKey ?? ""); });
+    const createParams = { image: "img_1", idempotencyKey: "mine", labels: { team: "a" }, env: { A: "1" }, lifecyclePolicy: { idleExpirySeconds: 60 } };
+    const before = structuredClone(createParams);
+
+    const lease = SandboxLease.acquire(undefined, { daytona, createParams, createTimeout: 120 });
+    await vi.runAllTimersAsync();
+    await lease;
+
+    // The first create really was lost and sent again.
+    expect(create).toHaveBeenCalledTimes(2);
+    const [first, second] = create.mock.calls;
+    expect(first?.[0]).toBe("img_1");
+    expect(second?.[0]).toBe("img_1");
+    const { waitSeconds: firstWait, ...firstOptions } = first?.[1] ?? {};
+    const { waitSeconds: secondWait, ...secondOptions } = second?.[1] ?? {};
+    expect(secondOptions).toEqual(firstOptions);
+    expect(firstOptions.idempotencyKey).toBe("mine");
+    // One deadline: the replay gets the time that is left, not the whole budget again.
+    expect(firstWait).toBe(120);
+    expect(secondWait).toBe(119);
+    expect(createParams).toEqual(before);
+  });
+
+  it("makes no replay that the create deadline leaves no time for", async () => {
+    vi.useFakeTimers();
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    const lost = new SandboxCreateConnectionError("key", "socket hang up");
+    create.mockImplementation(async () => {
+      // the lost create itself takes up most of the budget
+      vi.advanceTimersByTime(4_500);
+      throw lost;
+    });
+
+    const lease = SandboxLease.acquire(undefined, { daytona, createTimeout: 5 });
+    const outcome = expect(lease).rejects.toBe(lost);
+    await vi.runAllTimersAsync();
+    await outcome;
+
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("does not create again after a terminal failure once the deadline has passed, but still deletes the failed sandbox", async () => {
+    vi.useFakeTimers();
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    const failed = new SandboxTerminalStateError("sbx_failed", "error", { operation: "create" });
+    create.mockImplementation(async () => {
+      vi.advanceTimersByTime(6_000);
+      throw failed;
+    });
+    const remove = vi.fn(async () => undefined);
+    daytona.v2.delete = remove as unknown as Daytona["v2"]["delete"];
+
+    await expect(SandboxLease.acquire(undefined, { daytona, createTimeout: 5 })).rejects.toBe(failed);
+
+    expect(create).toHaveBeenCalledOnce();
+    expect(remove).toHaveBeenCalledWith("sbx_failed");
+  });
+
+  it("waits for started only for the time the create left", async () => {
+    vi.useFakeTimers();
+    const mock = mockSandbox();
+    mock.raw.state = "creating";
+    const { daytona, create } = fakeDaytona(mock.sandbox);
+    create.mockImplementation(async () => {
+      vi.advanceTimersByTime(40_000);
+      return mock.sandbox;
+    });
+
+    await SandboxLease.acquire(undefined, { daytona, createTimeout: 100 });
+
+    expect(mock.raw.wait).toHaveBeenCalledWith({ until: "started", timeoutSeconds: 60 });
   });
 
   it("gives up on lost creates after the last attempt and rethrows the last error", async () => {
@@ -364,7 +462,7 @@ describe("ensureRunning", () => {
     expect(made).toEqual(calls);
   });
 
-  it.each(["destroyed", "error"])("refuses a %s sandbox with the SDK's terminal-state error", async (state) => {
+  it.each(["destroying", "destroyed", "error"])("refuses a %s sandbox with the SDK's terminal-state error", async (state) => {
     const mock = mockSandbox();
     mock.raw.state = state;
     await expect(ensureRunning(mock.sandbox as Sandbox)).rejects.toBeInstanceOf(SandboxTerminalStateError);
