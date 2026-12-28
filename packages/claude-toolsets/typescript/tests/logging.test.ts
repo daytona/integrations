@@ -1,5 +1,5 @@
 import { ToolError, URLRefusedError, type BetaFilePolicy } from "@anthropic-ai/sdk/helpers/beta/toolsets";
-import { DaytonaError } from "@daytona/sdk/v0";
+import { DaytonaError } from "@daytona/sdk/v2";
 import type { BrowserContext, Page, Route, WebSocketRoute } from "playwright-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,7 +7,7 @@ import { DaytonaBrowser } from "../src/browser.js";
 import { DaytonaComputer } from "../src/computer.js";
 import { debug, errorName, warn } from "../src/logging.js";
 import { XTest } from "../src/xtest.js";
-import { callMember, mockSandbox } from "./helpers.js";
+import { callMember, fakeDaytona, mockSandbox } from "./helpers.js";
 
 const PREFIX = "[daytona-claude-toolsets] ";
 
@@ -18,8 +18,9 @@ const PREFIX = "[daytona-claude-toolsets] ";
  * rewrite of it. These are a security review's agreed wording, so the literal is the test.
  */
 const UNCHECKED_URL_POLICY = "no urlPolicy was given, so navigate and page requests are not checked; anything the sandbox network can reach is reachable, including local services. Pass urlPolicy (or null to refuse everything) to restrict it.";
-const PUBLIC_BROWSER_SANDBOX = "the sandbox is public, so its preview URLs need no authentication: anyone who knows the sandbox id can reach Chromium's debugging port and control the browser. Use a private sandbox.";
-const PUBLIC_COMPUTER_SANDBOX = "the sandbox is public, so its preview URLs need no authentication: the desktop's noVNC port is reachable by anyone who knows the sandbox id. Use a private sandbox.";
+const PUBLIC_BROWSER_SANDBOX = "the sandbox has a public preview port, which needs no authentication: anyone who has its URL reaches that port, and if it is Chromium's debugging port, controls the browser. Make the port private.";
+const PUBLIC_COMPUTER_SANDBOX = "the sandbox has a public preview port, which needs no authentication: anyone who has its URL reaches that port, and if it is the desktop's VNC port, the desktop itself. Make the port private.";
+const PUBLIC_ENDPOINT = { port: 5900, public: true, url: "https://5900-public.example" } as const;
 
 const mocks = vi.hoisted(() => ({
   connectOverCDP: vi.fn(),
@@ -198,9 +199,11 @@ describe("browser teardown logging", () => {
   });
 
   it("logs a preview URL that could not be revoked", async () => {
-    // Given: revoking the signed preview credential fails.
-    const { browser, sandbox } = await makeBrowser();
-    sandbox.raw.expireSignedPreviewUrl.mockRejectedValueOnce(new DaytonaError("expired"));
+    // Given: a browser on a sandbox of its own, whose signed preview links cannot be expired.
+    const sandbox = mockSandbox();
+    harness();
+    const browser = await DaytonaBrowser.create({ daytona: fakeDaytona(sandbox.sandbox).daytona, createParams: { image: "img_chromium" } });
+    sandbox.raw.ports.expireSignedPreviewLinks.mockRejectedValueOnce(new DaytonaError("expired"));
 
     // When: the driver is closed.
     await browser.close();
@@ -212,12 +215,14 @@ describe("browser teardown logging", () => {
   it("logs Chromium that could not be stopped in a borrowed sandbox", async () => {
     // Given: the borrowed sandbox refuses the cleanup command.
     const { browser, sandbox } = await makeBrowser();
-    sandbox.raw.process.executeCommand.mockRejectedValueOnce(new DaytonaError("exec failed"));
+    sandbox.raw.process.killAll.mockRejectedValueOnce(new DaytonaError("kill failed"));
+    sandbox.raw.exec.mockRejectedValueOnce(new DaytonaError("exec failed"));
 
     // When: the driver is closed.
     await browser.close();
 
     // Then: the Chromium left running in someone else's sandbox is reported.
+    expect(debugSpy).toHaveBeenCalledWith(`${PREFIX}could not stop Chromium by its tag: DaytonaError`);
     expect(debugSpy).toHaveBeenCalledWith(`${PREFIX}could not stop Chromium in the sandbox: DaytonaError`);
   });
 });
@@ -336,10 +341,10 @@ describe("browser url policy warning", () => {
 });
 
 describe("public sandbox warning", () => {
-  it("warns that a public sandbox serves the browser's debugging port to anyone", async () => {
-    // Given: a leased sandbox whose preview URLs need no authentication.
+  it("warns that a public preview port under the browser serves it to anyone", async () => {
+    // Given: a leased sandbox with a preview port that needs no authentication.
     const sandbox = mockSandbox();
-    sandbox.raw.public = true;
+    sandbox.raw.endpoints.push(PUBLIC_ENDPOINT);
 
     // When: a browser is built on it.
     const { browser } = await makeBrowser({}, sandbox);
@@ -362,17 +367,31 @@ describe("public sandbox warning", () => {
     await browser.close();
   });
 
-  it("warns that a public sandbox serves the desktop's noVNC port to anyone", async () => {
-    // Given: a leased sandbox whose preview URLs need no authentication.
+  it("warns that a public preview port under the computer serves it to anyone", async () => {
+    // Given: a leased sandbox with a preview port that needs no authentication.
     const sandbox = mockSandbox();
-    sandbox.raw.public = true;
+    sandbox.raw.endpoints.push(PUBLIC_ENDPOINT);
 
     // When: a computer is built on it.
     const computer = await DaytonaComputer.create({ sandbox: sandbox.sandbox, confirm: () => true, settleDelay: 0 });
 
-    // Then: the desktop's own wording is written, and it does not name the sandbox.
+    // Then: the desktop's own wording is written, and it names neither the sandbox nor the URL.
     expect(warnings()).toEqual([`${PREFIX}${PUBLIC_COMPUTER_SANDBOX}`]);
-    expect(warnings().some((line) => line.includes(sandbox.raw.id))).toBe(false);
+    expect(warnings().some((line) => line.includes(sandbox.raw.id) || line.includes(PUBLIC_ENDPOINT.url))).toBe(false);
+    await computer.close();
+  });
+
+  it("says nothing, and logs the failure, when the preview ports cannot be read", async () => {
+    // Given: a sandbox whose endpoint list fails.
+    const sandbox = mockSandbox();
+    sandbox.raw.ports.iterEndpoints.mockImplementationOnce(() => (async function* () { throw new DaytonaError("ports failed"); })());
+
+    // When: a computer is built on it.
+    const computer = await DaytonaComputer.create({ sandbox: sandbox.sandbox, confirm: () => true, settleDelay: 0 });
+
+    // Then: construction goes on without a warning, and the failure is at debug level.
+    expect(warnings()).toEqual([]);
+    expect(debugSpy).toHaveBeenCalledWith(`${PREFIX}could not read the preview ports: DaytonaError`);
     await computer.close();
   });
 
@@ -391,7 +410,7 @@ describe("browser sandbox logging", () => {
   it("logs a keep-alive refresh the sandbox refused", async () => {
     // Given: a member bound long enough to force a refresh, and a sandbox that will not accept it.
     const { browser, sandbox } = await makeBrowser({ navigationTimeout: 60 });
-    sandbox.raw.refreshActivity.mockRejectedValueOnce(new DaytonaError("no such sandbox"));
+    sandbox.raw.resetIdleTimer.mockRejectedValueOnce(new DaytonaError("no such sandbox"));
 
     // When: a member runs.
     await callMember(browser, "screenshot", {});
@@ -434,7 +453,7 @@ describe("computer and helper logging", () => {
   it("logs an XTest helper that could not be removed", async () => {
     // Given: an uploaded helper the sandbox will not delete.
     const mock = mockSandbox();
-    mock.raw.fs.deleteFile.mockRejectedValueOnce(new DaytonaError("read-only filesystem"));
+    mock.raw.fs.remove.mockRejectedValueOnce(new DaytonaError("read-only filesystem"));
     const runner = new XTest(mock.sandbox);
     await runner.run([["keydown", "a"]]);
 

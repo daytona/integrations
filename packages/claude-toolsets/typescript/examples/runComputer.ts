@@ -11,7 +11,8 @@
  * Before each action other than a screenshot it shows you the call and runs it only if you answer y,
  * through the toolset's `confirm` option.
  *
- * Needs `ANTHROPIC_API_KEY` and `DAYTONA_API_KEY`. `MODEL` picks the model.
+ * Needs `ANTHROPIC_API_KEY` and `DAYTONA_API_KEY`. `MODEL` picks the model, and `CTTS_LABELS`
+ * (`key=value,...`) adds labels to the sandbox it creates.
  */
 import { createInterface } from "node:readline/promises";
 
@@ -19,6 +20,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaComputerConfirmContext } from "@anthropic-ai/sdk/helpers/beta/toolsets";
 
 import { DaytonaComputer } from "../src/index.js";
+import { exampleCreateParams } from "./support.js";
 
 const TASK = "Open a terminal, run `date`, and tell me exactly what it printed.";
 
@@ -36,7 +38,8 @@ const main = async (): Promise<void> => {
   };
 
   const client = new Anthropic();
-  const computer = await DaytonaComputer.create({ confirm });
+  const createParams = exampleCreateParams();
+  const computer = await DaytonaComputer.create({ confirm, ...(createParams === undefined ? {} : { createParams }) });
   try {
     console.log(`sandbox ${computer.sandbox.id}, screen ${computer.width}x${computer.height}`);
     const runner = client.beta.messages.toolRunner({

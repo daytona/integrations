@@ -8,7 +8,8 @@ import { DaytonaFilePolicy } from "../src/files.js";
 import { BROWSER_MEMBERS, COMPUTER_MEMBERS } from "../src/members.js";
 import { PAGE_JS } from "../src/pageJs.js";
 import { MAX_TEXT } from "../src/text.js";
-import { browserState, callMember, imageData, mockSandbox, resultText, type MockSandbox } from "./helpers.js";
+import { chromiumImageName } from "../src/image.js";
+import { browserState, callMember, fakeDaytona, imageData, mockSandbox, processResult, resultText, type MockSandbox } from "./helpers.js";
 
 const mocks = vi.hoisted(() => ({
   connectOverCDP: vi.fn(),
@@ -200,7 +201,52 @@ describe("DaytonaBrowser construction and completeness", () => {
     await expect(makeBrowser()).rejects.toThrow("Chromium's version endpoint answered HTTP 302");
     expect(mocks.connectOverCDP).not.toHaveBeenCalled();
   });
-  it("requests a 120-second signed preview", async () => { const { browser, sandbox } = await makeBrowser(); expect(sandbox.raw.getSignedPreviewUrl).toHaveBeenCalledWith(9222, 120); await browser.close(); });
+  it("requests a 120-second signed preview of the port the launcher hands back", async () => { const { browser, sandbox } = await makeBrowser(); expect(sandbox.raw.ports.signedPreviewLink).toHaveBeenCalledWith(9222, { expiresInSeconds: 120 }); await browser.close(); });
+  it("starts the desktop for a headed browser and leaves it alone for a headless one", async () => {
+    const headless = await makeBrowser();
+    expect(headless.sandbox.raw.computerUse.status).not.toHaveBeenCalled();
+    await headless.browser.close();
+    const sandbox = mockSandbox();
+    sandbox.raw.computerUse.status.mockResolvedValueOnce({ status: "inactive", desktop: "not_started" }).mockResolvedValue({ status: "active", desktop: "ready" });
+    harness();
+    const headed = await DaytonaBrowser.create({ sandbox: sandbox.sandbox, headless: false });
+    expect(sandbox.raw.computerUse.start).toHaveBeenCalledOnce();
+    expect(mocks.launch).toHaveBeenLastCalledWith(sandbox.sandbox, expect.objectContaining({ headless: false }));
+    await headed.close();
+  });
+  it("creates an owned sandbox from the Chromium image and expires its signed links on close", async () => {
+    const sandbox = mockSandbox();
+    harness();
+    const { daytona, create } = fakeDaytona(sandbox.sandbox);
+    const images = { get: vi.fn(async () => ({ id: "img_chromium", status: "ready" })), build: vi.fn() };
+    Object.defineProperty(daytona.v2, "images", { value: images });
+    const browser = await DaytonaBrowser.create({ daytona, createParams: { region: "us" } });
+    expect(images.get).toHaveBeenCalledWith(chromiumImageName("us"));
+    expect(images.build).not.toHaveBeenCalled();
+    expect(create.mock.calls[0]?.[0]).toBe("img_chromium");
+    await browser.close();
+    expect(sandbox.raw.ports.expireSignedPreviewLinks).toHaveBeenCalledOnce();
+    expect(sandbox.raw.delete).toHaveBeenCalledOnce();
+  });
+  it("deletes an owned sandbox that should stop on close when Chromium cannot be reached", async () => {
+    const sandbox = mockSandbox();
+    mocks.connectOverCDP.mockRejectedValue(new Error("no browser"));
+    const { daytona } = fakeDaytona(sandbox.sandbox);
+    await expect(DaytonaBrowser.create({ daytona, createParams: { image: "my-chromium" }, onClose: "stop" })).rejects.toThrow("could not connect to Chromium");
+    expect(sandbox.raw.delete).toHaveBeenCalledOnce();
+    expect(sandbox.raw.stop).not.toHaveBeenCalled();
+  });
+  it("creates an owned sandbox from the caller's image without building one", async () => {
+    const sandbox = mockSandbox();
+    harness();
+    const { daytona, create } = fakeDaytona(sandbox.sandbox);
+    const images = { get: vi.fn(), build: vi.fn() };
+    Object.defineProperty(daytona.v2, "images", { value: images });
+    const browser = await DaytonaBrowser.create({ daytona, createParams: { image: "my-chromium" } });
+    expect(images.get).not.toHaveBeenCalled();
+    expect(create.mock.calls[0]?.[0]).toBe("my-chromium");
+    await browser.close();
+  });
   it("allocates a sandbox-local download directory", async () => { const { browser } = await makeBrowser(); expect(browser.downloadDir).toMatch(/^\/tmp\/daytona-claude-toolsets-ts-/u); await browser.close(); });
   it("blocks service workers and accepts downloads", async () => { const { browser, browserRaw } = await makeBrowser(); expect(browserRaw.newContext).toHaveBeenCalledWith(expect.objectContaining({ serviceWorkers: "block", acceptDownloads: true })); await browser.close(); });
   it("uses allowAndName CDP download behavior", async () => { const { browser, browserCdp } = await makeBrowser(); expect(browserCdp.send).toHaveBeenCalledWith("Browser.setDownloadBehavior", expect.objectContaining({ behavior: "allowAndName", eventsEnabled: true })); await browser.close(); });
@@ -411,13 +457,13 @@ describe("members and bounds", () => {
 });
 
 describe("lifecycle and activity", () => {
-  it("close is idempotent", async () => { const { browser, sandbox } = await makeBrowser(); await browser.close(); await browser.close(); expect(sandbox.raw.expireSignedPreviewUrl).toHaveBeenCalledOnce(); });
-  it("revokes the signed preview token", async () => { const { browser, sandbox } = await makeBrowser(); await browser.close(); expect(sandbox.raw.expireSignedPreviewUrl).toHaveBeenCalledWith(9222, "signed-token"); });
-  it("cleans borrowed Chromium with a self-excluding pgrep", async () => { const { browser, sandbox } = await makeBrowser(); await browser.close(); expect(sandbox.raw.process.executeCommand.mock.calls.some(([command]) => command.includes("pgrep -f") && command.includes("[d]aytona"))).toBe(true); });
+  it("close is idempotent", async () => { const { browser, sandbox } = await makeBrowser(); await browser.close(); await browser.close(); expect(sandbox.raw.process.killAll).toHaveBeenCalledOnce(); });
+  it("leaves a borrowed sandbox's signed links alone, since v2 can only expire them all at once", async () => { const { browser, sandbox } = await makeBrowser(); await browser.close(); expect(sandbox.raw.ports.expireSignedPreviewLinks).not.toHaveBeenCalled(); });
+  it("cleans borrowed Chromium by its process tag and with a self-excluding pgrep", async () => { const { browser, sandbox } = await makeBrowser(); await browser.close(); expect(sandbox.raw.process.killAll).toHaveBeenCalledWith({ tag: expect.stringMatching(/^daytona-claude-toolsets-ts-[0-9a-f]{8}$/u) }); expect(sandbox.raw.exec.mock.calls.some(([command]) => String(command).includes("pgrep -f") && String(command).includes("[d]aytona"))).toBe(true); });
   it("does not delete a borrowed sandbox", async () => { const { browser, sandbox } = await makeBrowser(); await browser.close(); expect(sandbox.raw.delete).not.toHaveBeenCalled(); });
   it("keeps the activity interval below one minute", () => { expect(KEEP_ALIVE).toBeLessThan(60); });
-  it("refreshes activity before a member after a quiet period", async () => { const { browser, sandbox } = await makeBrowser(); browser["lastActivity"] -= 61; await callMember(browser, "wait", { duration: 0 }); expect(sandbox.raw.refreshActivity).toHaveBeenCalled(); await browser.close(); });
-  it("survives a failed keep-alive", async () => { const { browser, sandbox } = await makeBrowser(); sandbox.raw.refreshActivity.mockRejectedValueOnce(new Error("gone")); browser["lastActivity"] -= 61; const result = await callMember(browser, "wait", { duration: 0 }); expect(result.is_error).not.toBe(true); await browser.close(); });
+  it("refreshes activity before a member after a quiet period", async () => { const { browser, sandbox } = await makeBrowser(); browser["lastActivity"] -= 61; await callMember(browser, "wait", { duration: 0 }); expect(sandbox.raw.resetIdleTimer).toHaveBeenCalled(); await browser.close(); });
+  it("survives a failed keep-alive", async () => { const { browser, sandbox } = await makeBrowser(); sandbox.raw.resetIdleTimer.mockRejectedValueOnce(new Error("gone")); browser["lastActivity"] -= 61; const result = await callMember(browser, "wait", { duration: 0 }); expect(result.is_error).not.toBe(true); await browser.close(); });
   it("redacts signed credentials from connection errors", async () => { const sandbox: MockSandbox = mockSandbox(); mocks.connectOverCDP.mockRejectedValue(new Error("https://signed.test/token")); await expect(DaytonaBrowser.create({ sandbox: sandbox.sandbox })).rejects.not.toThrow("signed.test"); });
 });
 
@@ -918,8 +964,8 @@ describe("dispatching the default-off members", () => {
     const { browser, pages, sandbox } = await enabled("file_upload", { filePolicy: new DaytonaFilePolicy({ uploadRoots: ["/up"] }) });
     const page = firstPage(pages);
     // `/up/link.txt` is a symlink the sandbox resolves to `/up/real.txt`, still inside the root.
-    sandbox.raw.process.executeCommand.mockImplementation(async (command: string) =>
-      command.startsWith("realpath -e") ? { exitCode: 0, result: "/up/real.txt\n" } : { exitCode: 0, result: "/up\n" });
+    sandbox.raw.exec.mockImplementation(async (command) =>
+      String(command).startsWith("realpath -e") ? processResult("/up/real.txt\n") : processResult("/up\n"));
     page.world.set("fileInput", { type: "object", subtype: "node", objectId: "node-9" });
 
     const result = await callMember(browser, "file_upload", { target: { type: "ref", ref: "ref_1" }, paths: ["/up/link.txt"] });
@@ -929,7 +975,7 @@ describe("dispatching the default-off members", () => {
     // The RESOLVED path is uploaded, not the one the model wrote: the driver resolves symlinks in
     // the sandbox and re-checks the result against the roots, so the path CDP gets is the real one.
     expect(page.cdpSend).toHaveBeenCalledWith("DOM.setFileInputFiles", { files: ["/up/real.txt"], objectId: "node-9" });
-    expect(sandbox.raw.process.executeCommand).toHaveBeenCalledWith("realpath -e -- '/up/link.txt'");
+    expect(sandbox.raw.exec).toHaveBeenCalledWith("realpath -e -- '/up/link.txt'");
     await browser.close();
   });
 
@@ -937,8 +983,8 @@ describe("dispatching the default-off members", () => {
     // README: "a link planted in an upload directory cannot carry the upload out of it."
     const { browser, pages, sandbox } = await enabled("file_upload", { filePolicy: new DaytonaFilePolicy({ uploadRoots: ["/up"] }) });
     const page = firstPage(pages);
-    sandbox.raw.process.executeCommand.mockImplementation(async (command: string) =>
-      command.startsWith("realpath -e") ? { exitCode: 0, result: "/etc/shadow\n" } : { exitCode: 0, result: "/up\n" });
+    sandbox.raw.exec.mockImplementation(async (command) =>
+      String(command).startsWith("realpath -e") ? processResult("/etc/shadow\n") : processResult("/up\n"));
     page.world.set("fileInput", { type: "object", subtype: "node", objectId: "node-9" });
 
     const result = await callMember(browser, "file_upload", { target: { type: "ref", ref: "ref_1" }, paths: ["/up/link"] });
@@ -952,8 +998,8 @@ describe("dispatching the default-off members", () => {
   it("refuses an upload aimed at something that is not a file input", async () => {
     const { browser, pages, sandbox } = await enabled("file_upload", { filePolicy: new DaytonaFilePolicy({ uploadRoots: ["/up"] }) });
     const page = firstPage(pages);
-    sandbox.raw.process.executeCommand.mockImplementation(async (command: string) =>
-      command.startsWith("realpath -e") ? { exitCode: 0, result: "/up/a.txt\n" } : { exitCode: 0, result: "/up\n" });
+    sandbox.raw.exec.mockImplementation(async (command) =>
+      String(command).startsWith("realpath -e") ? processResult("/up/a.txt\n") : processResult("/up\n"));
     page.world.set("fileInput", { type: "object", value: { error: "not-file" } });
 
     const result = await callMember(browser, "file_upload", { target: { type: "ref", ref: "ref_1" }, paths: ["/up/a.txt"] });

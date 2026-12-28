@@ -5,7 +5,7 @@
  * Usage:
  *
  *     npm run example:exercise-computer
- *     CTTS_SANDBOX_ID=sbx-… npm run example:exercise-computer   # borrow a sandbox you already have
+ *     CTTS_SANDBOX_ID=sbx_… npm run example:exercise-computer   # borrow a sandbox you already have
  *
  * It creates a sandbox (deleted at the end), opens a terminal on its desktop, and sends every
  * member the driver implements through `toolset.toolResult(...)`, the entry point the tool runner
@@ -30,9 +30,12 @@ import type {
   BetaToolResultBlockParam,
 } from "@anthropic-ai/sdk/resources/beta";
 
-import { COMPUTER_MEMBERS, DaytonaComputer } from "../src/index.js";
+import { COMPUTER_MEMBERS, DaytonaComputer, type CreateParams } from "../src/index.js";
 import {
+  assertStillRunning,
   borrowedSandbox,
+  closeClient,
+  exampleCreateParams,
   invokedDirectly,
   pngOf,
   pngSize,
@@ -44,7 +47,18 @@ import {
   throwawaySandbox,
 } from "./support.js";
 
-const TERMINAL_SESSION = "exercise-terminal";
+const TERMINAL_TAG = "exercise-terminal";
+/**
+ * Opens a bash terminal on the desktop. `exec` runs outside the desktop session, so the terminal
+ * takes the display and session bus from the desktop's own session process; `--disable-server`
+ * keeps it from handing the window to a terminal server that is not there. The desktop add-on
+ * brings `xfce4-terminal` outside the PATH.
+ */
+const TERMINAL =
+  "session=$(pgrep -o -f xfce4-session); " +
+  "eval \"$(tr '\\0' '\\n' < /proc/$session/environ | grep -E '^(DISPLAY|DBUS_SESSION_BUS_ADDRESS)=' | sed 's/^/export /')\"; " +
+  "terminal=$(command -v xfce4-terminal || ls /opt/rlp/addons/*/bin/xfce4-terminal | head -n 1); " +
+  "exec \"$terminal\" --disable-server --geometry=100x30+40+40 --command=bash >/dev/null 2>&1";
 
 type ComputerMember = (typeof COMPUTER_MEMBERS)[number];
 
@@ -87,8 +101,8 @@ class ComputerCalls {
 const readFile = async (computer: DaytonaComputer, path: string, timeout = 10): Promise<string> => {
   const deadline = Date.now() + timeout * 1000;
   for (;;) {
-    const result = await computer.sandbox.process.executeCommand(`cat ${path} 2>/dev/null`);
-    const text = result.result.trim();
+    const result = await computer.sandbox.exec(`cat ${path} 2>/dev/null`);
+    const text = result.stdout.trim();
     if (text !== "" || Date.now() > deadline) return text;
     await sleep(0.5);
   }
@@ -138,12 +152,8 @@ export const exercise = async (computer: DaytonaComputer): Promise<void> => {
   // A bash terminal (the sandbox user's login shell is /bin/sh, which has no line editing) to type
   // into, opened on the desktop by the harness, not by the model.
   const sandbox = computer.sandbox;
-  await sandbox.process.createSession(TERMINAL_SESSION);
-  await sandbox.process.executeSessionCommand(TERMINAL_SESSION, {
-    command: "DISPLAY=:0 xfce4-terminal --geometry=100x30+40+40 --command=bash >/dev/null 2>&1",
-    runAsync: true,
-  });
-  await sleep(4);
+  await sandbox.process.start(TERMINAL, { tag: TERMINAL_TAG });
+  await sleep(5);
   await calls.answered("left_click", { coordinate: [300, 200] });
 
   // type + key: a command typed into the terminal and run with Return writes its answer to a file.
@@ -166,12 +176,23 @@ export const exercise = async (computer: DaytonaComputer): Promise<void> => {
   assert.equal(await readFile(computer, "/tmp/exercise-chord.txt"), "chord-ok", "expected ctrl+a to work");
 
   // a key sequence with a shifted symbol sent as a key: `echo x! > file` built key by key.
+  // KP_Add and KP_Enter have no Computer Use API name, so they go through XTest.
   await calls.answered("type", { text: "echo x" });
-  await calls.answered("key", { text: "exclam space greater space" });
+  await calls.answered("key", { text: "KP_Add exclam space greater space" });
   await calls.answered("type", { text: "/tmp/exercise-keys.txt" });
   await calls.answered("key", { text: "KP_Enter" });
   await calls.answered("key", { text: "XF86AudioPlay" });
-  assert.equal(await readFile(computer, "/tmp/exercise-keys.txt"), "x!", "expected the key sequence");
+  assert.equal(await readFile(computer, "/tmp/exercise-keys.txt"), "x+!", "expected the key sequence");
+
+  // a key held during a click (through the API) types into the terminal; a modifier on its own is
+  // pressed and released
+  await calls.answered("type", { text: "cat > /tmp/exercise-held.txt" });
+  await calls.answered("key", { text: "Return" });
+  await calls.answered("left_click", { coordinate: [300, 200], text: "shift+b" });
+  await calls.answered("key", { text: "shift" });
+  await calls.answered("key", { text: "Return" });
+  await calls.answered("key", { text: "ctrl+d" });
+  assert.equal(await readFile(computer, "/tmp/exercise-held.txt"), "B", "expected the held key");
 
   const second = await calls.call("screenshot", {});
   assert.ok(!pngOf(second).equals(pngOf(first)), "expected that the screen changed after the typing");
@@ -226,20 +247,32 @@ export const exercise = async (computer: DaytonaComputer): Promise<void> => {
   checkExercisedMembers(calls.exercised, enabledMembers(computer));
 };
 
+/** The example labels as `createParams`, when `CTTS_LABELS` sets any. */
+const withCreateParams = (): { readonly createParams?: CreateParams } => {
+  const createParams = exampleCreateParams();
+  return createParams === undefined ? {} : { createParams };
+};
+
 /** A desktop larger than the screenshot budget: screenshots are scaled down, coordinates scaled up. */
 const exerciseScaledDesktop = async (): Promise<void> => {
-  const computer = await DaytonaComputer.create({ resolution: [2560, 1440], confirm: () => true });
+  const computer = await DaytonaComputer.create({
+    resolution: [1920, 1080],
+    maxScreenshotSize: [1280, 720],
+    ...withCreateParams(),
+    confirm: () => true,
+  });
   const calls = new ComputerCalls(computer);
+  console.log(`\nscaled desktop: sandbox ${computer.sandbox.id}`);
   try {
-    assert.deepEqual([computer.width, computer.height], [1920, 1080], "expected a 0.75 scale");
+    assert.deepEqual([computer.width, computer.height], [1280, 720], "expected a 2/3 scale");
     const shot = pngSize(pngOf(await calls.call("screenshot", {})));
-    assert.deepEqual(shot, [1920, 1080], `expected the screenshot scaled to 1920x1080: ${shot.join("x")}`);
-    await calls.answered("mouse_move", { coordinate: [960, 540] });
-    const real = await computer.sandbox.computerUse.mouse.getPosition();
-    assert.deepEqual([real.x, real.y], [1280, 720], `expected the real pointer at 1280,720: ${real.x},${real.y}`);
+    assert.deepEqual(shot, [1280, 720], `expected the screenshot scaled to 1280x720: ${shot.join("x")}`);
+    await calls.answered("mouse_move", { coordinate: [640, 360] });
+    const real = await computer.sandbox.computerUse.mouse.position();
+    assert.deepEqual([real.x, real.y], [960, 540], `expected the real pointer at 960,540: ${real.x},${real.y}`);
     const position = await calls.answered("cursor_position", {});
-    assert.ok(position.replaceAll(" ", "").includes("X=960,Y=540"), `expected 960,540: ${position}`);
-    await calls.refused("left_click", { coordinate: [1920, 100] }, "outside the 1920x1080");
+    assert.ok(position.replaceAll(" ", "").includes("X=640,Y=360"), `expected 640,360: ${position}`);
+    await calls.refused("left_click", { coordinate: [1280, 100] }, "outside the 1280x720");
   } finally {
     await computer.close();
   }
@@ -248,6 +281,7 @@ const exerciseScaledDesktop = async (): Promise<void> => {
 /** A sandbox the caller passes in is not the driver's to delete. */
 const exerciseBorrowedSandbox = async (): Promise<void> => {
   const borrowed = await throwawaySandbox();
+  console.log(`\npassed-in sandbox ${borrowed.id}`);
   try {
     const computer = await DaytonaComputer.create({ sandbox: borrowed, confirm: () => true });
     try {
@@ -255,20 +289,19 @@ const exerciseBorrowedSandbox = async (): Promise<void> => {
     } finally {
       await computer.close();
     }
-    await borrowed.refreshData();
-    assert.equal(String(borrowed.state), "started", "expected that a passed-in sandbox survives close()");
+    await assertStillRunning(borrowed);
   } finally {
     await borrowed.delete();
   }
 };
 
-const main = async (): Promise<void> => {
+const run = async (): Promise<void> => {
   const borrowed = await borrowedSandbox();
   let computer: DaytonaComputer;
   try {
     // No one is at the terminal, so this confirm approves every call.
     computer = await DaytonaComputer.create({
-      ...(borrowed === undefined ? {} : { sandbox: borrowed }),
+      ...(borrowed === undefined ? withCreateParams() : { sandbox: borrowed }),
       confirm: () => true,
     });
   } catch (error: unknown) {
@@ -287,17 +320,22 @@ const main = async (): Promise<void> => {
 
   if (borrowed === undefined) {
     const state = await stateOfSandbox(sandboxId);
-    assert.ok(
-      ["gone", "destroyed", "destroying"].includes(state),
-      `expected the owned sandbox deleted: ${state}`,
-    );
+    assert.ok(["destroyed", "destroying"].includes(state), `expected the owned sandbox deleted: ${state}`);
     await exerciseScaledDesktop();
     await exerciseBorrowedSandbox();
   } else {
-    await borrowed.refreshData();
-    assert.equal(String(borrowed.state), "started", "expected that a passed-in sandbox survives close()");
+    await assertStillRunning(borrowed);
   }
   console.log("\nAll calls came back as expected.");
+};
+
+/** The whole run, with the examples' shared Daytona client closed however it ends. */
+const main = async (): Promise<void> => {
+  try {
+    await run();
+  } finally {
+    await closeClient();
+  }
 };
 
 if (invokedDirectly(import.meta.url)) {

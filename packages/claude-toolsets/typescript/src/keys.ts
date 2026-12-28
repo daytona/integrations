@@ -48,10 +48,13 @@ export const XKEYSYMS = {
   ctrl: "Control_L", alt: "Alt_L", shift: "Shift_L", cmd: "Super_L",
 } as const satisfies Record<string, string>;
 
-// Live production evidence (daemon 0.222.1, 2026-10-07): native press emits the wrong bytes for
-// these names (`num_enter` emits backtick; operators emit unrelated characters). Their KP_* X
-// keysyms emit the expected bytes. Digits, decimal, equal and lock remain correct natively.
-export const XTEST_NUMPAD = new Set(["num_asterisk", "num_enter", "num_minus", "num_plus", "num_slash"]);
+// The named keys the v2 Computer Use API takes (besides single characters and the modifiers). The
+// rest of NAMED (numpad, F13-F24, Caps Lock, Num Lock, Menu) has no API name and goes through XTest.
+export const NATIVE_KEYS: ReadonlySet<string> = new Set([
+  "enter", "tab", "escape", "backspace", "delete", "insert", "home", "end", "pageup", "pagedown",
+  "up", "down", "left", "right", "space",
+  ...Array.from({ length: 12 }, (_, index) => `f${index + 1}`),
+]);
 export const PLAYWRIGHT = {
   enter: "Enter", num_enter: "NumpadEnter", escape: "Escape", tab: "Tab", backspace: "Backspace", delete: "Delete", space: "Space",
   home: "Home", end: "End", pageup: "PageUp", pagedown: "PageDown", insert: "Insert", up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight",
@@ -104,8 +107,8 @@ export const desktopKey = (token: string): DesktopKey => {
   const canonical = NAMED[lower as keyof typeof NAMED];
   if (canonical) {
     if (canonical.length === 1) return desktopKey(canonical);
-    if (XTEST_NUMPAD.has(canonical)) return { daytona: null, keysym: XKEYSYMS[canonical as keyof typeof XKEYSYMS], shift: false, char: null };
-    return { daytona: canonical, keysym: XKEYSYMS[canonical as keyof typeof XKEYSYMS], shift: false, char: null };
+    const keysym = XKEYSYMS[canonical as keyof typeof XKEYSYMS];
+    return { daytona: NATIVE_KEYS.has(canonical) ? canonical : null, keysym, shift: false, char: null };
   }
   const shifted = SHIFTED_NAMES[lower as keyof typeof SHIFTED_NAMES];
   return shifted === undefined ? { daytona: null, keysym: token, shift: false, char: null } : desktopKey(shifted);
