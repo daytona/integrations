@@ -54,11 +54,20 @@ export const normalizeRegion = (region: string | undefined): string | undefined 
   return trimmed ? trimmed : undefined;
 };
 
+/** `text` without leading and trailing dashes (a loop, not a regular expression, so no input can make it slow). */
+const trimDashes = (text: string): string => {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text[start] === "-") start += 1;
+  while (end > start && text[end - 1] === "-") end -= 1;
+  return text.slice(start, end);
+};
+
 /** `daytona-claude-toolsets-chromium-<recipe hash>[-<region>]`: one name per recipe (base included) and region. */
 export const chromiumImageName = (region?: string, base: string = BASE_IMAGE): string => {
   const digest = createHash("sha256").update(chromiumRecipe(base).toDockerfile(), "utf8").digest("hex").slice(0, 12);
   const normal = normalizeRegion(region);
-  const suffix = normal === undefined ? "" : `-${normal.replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "")}`;
+  const suffix = normal === undefined ? "" : `-${trimDashes(normal.replace(/[^A-Za-z0-9._-]+/gu, "-"))}`;
   return `${IMAGE_PREFIX}${digest}${suffix}`;
 };
 

@@ -111,7 +111,7 @@ Toolbox calls, which is how `DaytonaComputer` drives the desktop, count as activ
 
 ### The Chromium image
 
-`chromiumImage(daytona, { region })` returns the id of a ready image with Chromium in your project: Daytona's current default image plus Debian's `chromium`, fonts, `curl` and `procps`. `DaytonaBrowser` uses it by default, and you can boot a `DaytonaComputer` desktop from it when the model needs Chromium there too. On such a desktop Chromium is on the `PATH`, and the desktop's web browser launcher starts it instead of Firefox (with `--no-sandbox`, as everything in the sandbox runs as root):
+`chromiumImage(daytona, { region })` returns the id of a ready image with Chromium in your project: Daytona's current default image plus Debian's `chromium`, fonts, `curl` and `procps`. `DaytonaBrowser` uses it by default, and you can boot a `DaytonaComputer` desktop from it when the model needs Chromium there too. On such a desktop Chromium is installed as `chromium`; start it with `--no-sandbox`, because everything in the sandbox runs as root and Chromium's own sandbox cannot start as root:
 
 ```ts
 import { Daytona } from "@daytona/sdk";
@@ -120,6 +120,11 @@ import { DaytonaComputer, chromiumImage } from "@daytona/claude-toolsets";
 const daytona = new Daytona();
 const image = await chromiumImage(daytona);
 const computer = await DaytonaComputer.create({ daytona, createParams: { image }, confirm: myConfirm });
+try {
+  // ...
+} finally {
+  await computer.close();
+}
 ```
 
 - **Built once, then reused.** The first call in a project builds the image, which takes about half a minute; later calls, from either language, find it and return at once. Calls made together share one build. A build that fails is deleted and built once more; one that is not ready within 15 minutes throws `ChromiumImageError`. That wait comes before `createTimeout` starts for the sandbox: if the driver gave up sooner, the build would go on in Daytona all the same.

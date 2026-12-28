@@ -82,6 +82,9 @@ describe("Chromium image", () => {
     expect(chromiumImageName()).toBe("daytona-claude-toolsets-chromium-81aaa9c133df");
     expect(chromiumImageName("  ")).toBe(chromiumImageName());
     expect(chromiumImageName(" us east/1 ")).toBe(`daytona-claude-toolsets-chromium-${digest}-us-east-1`);
+    expect(chromiumImageName("--eu/central--")).toBe(`daytona-claude-toolsets-chromium-${digest}-eu-central`);
+    // A long run of dashes is trimmed in one pass (no regular expression backtracking).
+    expect(chromiumImageName(`${"-".repeat(50_000)}x${"-".repeat(50_000)}`)).toBe(`daytona-claude-toolsets-chromium-${digest}-x`);
   });
 
   it("uses the image the project already has", async () => {
