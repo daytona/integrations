@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/daytona/integrations/compare/daytona-claude-toolsets-v2.0.0...daytona-claude-toolsets-v2.1.0) (2026-12-28)
+
+
+### Features
+
+* **claude-toolsets-python:** export a Chromium image helper that follows Daytona's default image ([#208](https://github.com/daytona/integrations/issues/208)) ([fa25b61](https://github.com/daytona/integrations/commit/fa25b61e1bdc2b4a9b00ff7e7e23811a0cb5d468))
+
 ## [2.0.0](https://github.com/daytona/integrations/compare/daytona-claude-toolsets-v1.0.2...daytona-claude-toolsets-v2.0.0) (2026-12-28)
 
 
