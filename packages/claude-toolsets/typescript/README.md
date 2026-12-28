@@ -107,8 +107,26 @@ Toolbox calls, which is how `DaytonaComputer` drives the desktop, count as activ
 ### Images
 
 - **`DaytonaComputer`** boots Daytona's default image (Debian, user `root`, home `/root`) and starts the sandbox's desktop with the Computer Use API: XFCE with a terminal and Firefox. Owned sandboxes run it at 1280×720; `resolution` picks 1024×768, 1280×720 or 1920×1080. A borrowed sandbox whose desktop is already running keeps its size.
-- **`DaytonaBrowser`** needs Chromium in the sandbox, which the default image does not have. Unless `createParams.image` names one, the driver uses the image `daytona-claude-toolsets-chromium-<hash>` (with `-<region>` when `createParams.region` is set): Daytona's default image plus Debian's `chromium`, fonts, `curl` and `procps`. The first browser in a project builds it, which takes about half a minute; later ones reuse it. The build is waited for on its own, for up to 15 minutes, before `createTimeout` starts to apply to the sandbox: if the driver gave up sooner, the build would go on in Daytona all the same. The Python package (`daytona-claude-toolsets`) builds the same image under the same name. Your own image needs `chromium` (or pass `chromium` with the binary's path), `python3` and `curl`.
-- Delete the Chromium image in the [dashboard](https://app.daytona.io/dashboard) if you no longer want it; the next `DaytonaBrowser` builds it again.
+- **`DaytonaBrowser`** needs Chromium in the sandbox, which the default image does not have. Unless `createParams.image` names one, the driver uses the package's Chromium image (below). Your own image needs `chromium` (or pass `chromium` with the binary's path), `python3` and `curl`.
+
+### The Chromium image
+
+`chromiumImage(daytona, { region })` returns the id of a ready image with Chromium in your project: Daytona's current default image plus Debian's `chromium`, fonts, `curl` and `procps`. `DaytonaBrowser` uses it by default, and you can boot a `DaytonaComputer` desktop from it when the model needs Chromium there too. On such a desktop Chromium is on the `PATH`, and the desktop's web browser launcher starts it instead of Firefox (with `--no-sandbox`, as everything in the sandbox runs as root):
+
+```ts
+import { Daytona } from "@daytona/sdk";
+import { DaytonaComputer, chromiumImage } from "@daytona/claude-toolsets";
+
+const daytona = new Daytona();
+const image = await chromiumImage(daytona);
+const computer = await DaytonaComputer.create({ daytona, createParams: { image }, confirm: myConfirm });
+```
+
+- **Built once, then reused.** The first call in a project builds the image, which takes about half a minute; later calls, from either language, find it and return at once. Calls made together share one build. A build that fails is deleted and built once more; one that is not ready within 15 minutes throws `ChromiumImageError`. That wait comes before `createTimeout` starts for the sandbox: if the driver gave up sooner, the build would go on in Daytona all the same.
+- **Follows Daytona's default image.** The recipe starts from whatever Daytona marks as its default Linux image when you call it (the platform image marked `default`, read with `images.iter({ platform: "true" })`; in `region`'s own default when you pass one). The image is named `daytona-claude-toolsets-chromium-<hash of the recipe>`, plus `-<region>` with a region, so a new Daytona default gets a new image on the next call and an unchanged one reuses the image you have. If no default can be found (none is marked, none comes from a registry, or the platform images cannot be read), the recipe starts from the default as of this release, `docker.io/daytonaio/sandbox@sha256:e468231b…` (Docker Hub tag 2.0.0).
+- **Region.** Pass the same `region` you give the sandboxes in `createParams.region`; without one the image is built in the project's default region.
+- **Permissions and network.** The API key must be allowed to read and create images in the project. The build installs Debian packages, so Debian's package mirrors must be reachable from Daytona's image build; a sandbox's `networkPolicy` applies to the sandbox, not to the build.
+- The Python package (`daytona-claude-toolsets`, `chromium_image`) builds the same recipe under the same name, so the two share one image. Delete it in the [dashboard](https://app.daytona.io/dashboard) if you no longer want it; the next call builds it again.
 
 ## What's implemented
 
