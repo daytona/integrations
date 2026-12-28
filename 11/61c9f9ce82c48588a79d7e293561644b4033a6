@@ -1,0 +1,27 @@
+packages/n8n-nodes-daytona/tests/v2/operations.test.ts
+  s_c76d83d5a56da5::t_eb5ddf48a2d57d 722-756
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/getPreviewUrl.operation.ts
+  s_c76d83d5a56da5::t_eb5ddf48a2d57d 11,81-83
+packages/n8n-nodes-daytona/nodes/Daytona/v1/actions/sandbox/getPreviewUrl.operation.ts
+  s_c76d83d5a56da5::t_eb5ddf48a2d57d 11,72-74
+packages/n8n-nodes-daytona/nodes/Daytona/v1/helpers/utils.ts
+  s_c76d83d5a56da5::t_eb5ddf48a2d57d 66-90
+packages/n8n-nodes-daytona/tests/v1/operations.test.ts
+  s_c76d83d5a56da5::t_eb5ddf48a2d57d 1-46
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "1161c9f9ce82c48588a79d7e293561644b4033a6",
+  "prompts": {},
+  "sessions": {
+    "s_c76d83d5a56da5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d44064b7bffe1pOl4gvbzRoqZF",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
