@@ -333,6 +333,26 @@ describe("sandbox lease", () => {
     expect(create).toHaveBeenCalledOnce();
   });
 
+  it("sends no replay once the pause before it has run past the deadline", async () => {
+    vi.useFakeTimers();
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    const lost = new SandboxCreateConnectionError("key", "socket hang up");
+    create.mockImplementation(async () => {
+      // 1.5 s are left, enough for the 1 s pause; then the process stalls during the pause
+      // (a busy event loop), so the pause ends past the deadline.
+      vi.advanceTimersByTime(3_500);
+      setTimeout(() => vi.advanceTimersByTime(2_000), 500);
+      throw lost;
+    });
+
+    const lease = SandboxLease.acquire(undefined, { daytona, createTimeout: 5 });
+    const outcome = expect(lease).rejects.toBe(lost);
+    await vi.runAllTimersAsync();
+    await outcome;
+
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it("does not create again after a terminal failure once the deadline has passed, but still deletes the failed sandbox", async () => {
     vi.useFakeTimers();
     const { daytona, create } = fakeDaytona(mockSandbox().sandbox);

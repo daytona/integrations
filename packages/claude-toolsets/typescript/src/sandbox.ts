@@ -206,6 +206,8 @@ const createSandbox = async (
         if (secondsLeft(deadline) > pause) {
           key = error.idempotencyKey || key;
           await sleep(pause);
+          // The pause ran past the deadline: send nothing more.
+          if (performance.now() >= deadline) throw error;
           continue;
         }
       }
