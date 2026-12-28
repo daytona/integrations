@@ -166,7 +166,7 @@ def _create_by(
             _delete_quietly(client, result.id)
 
     # Not a daemon: an abandoned create still finishes, and deletes what it made, before exit.
-    threading.Thread(target=run, name="daytona-claude-toolsets-create").start()
+    threading.Thread(target=run, name="daytona-claude-toolsets-create", daemon=False).start()
     settled.wait(timeout=max(0.0, deadline - time.monotonic()))
     with lock:
         if not settled.is_set():
@@ -225,6 +225,8 @@ def _create_with_key(
                 raise
             log.warning("a sandbox create got no answer; sending it again with the same key")
             time.sleep(pause)
+            if time.monotonic() >= deadline:
+                raise  # the pause ran past the deadline: send nothing more
     raise AssertionError("unreachable")
 
 

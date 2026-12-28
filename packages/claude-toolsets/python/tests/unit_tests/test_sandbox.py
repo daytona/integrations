@@ -241,6 +241,20 @@ def test_no_replay_when_the_pause_before_it_does_not_fit(clock: Any) -> None:
     assert client.v2.create.call_count == 1 and clock.sleeps == []
 
 
+def test_no_replay_is_sent_once_the_pause_before_it_ran_past_the_deadline(clock: Any) -> None:
+    """The pause fits when it starts, but the process stalls during it (a busy machine), so it
+    ends past the deadline: nothing more is sent."""
+    client = fake_client()
+    client.v2.create.side_effect = taking(clock, 58.5, SandboxCreateRequestTimeoutError("k"))
+    clock.sleep = lambda seconds: (
+        clock.sleeps.append(seconds),
+        setattr(clock, "now", clock.now + 5),
+    )
+    with pytest.raises(SandboxCreateRequestTimeoutError):
+        lease(client)
+    assert client.v2.create.call_count == 1 and clock.sleeps == [1.0]
+
+
 def test_a_fraction_of_a_second_left_is_waited_as_a_whole_one(clock: Any) -> None:
     """`wait_seconds` is whole seconds, rounded up: 0 would make the SDK skip its wait and its
     retries altogether."""
@@ -400,6 +414,26 @@ def test_a_create_in_time_returns_its_sandbox_from_the_create_thread() -> None:
     assert lease(client).sandbox is sandbox
     assert seen == ["daytona-claude-toolsets-create"]
     sandbox.delete.assert_not_called()
+
+
+def test_the_create_thread_is_not_a_daemon_even_when_its_caller_is() -> None:
+    """An abandoned create must get to delete what it made before the process exits, so its
+    thread does not inherit a daemon caller's flag."""
+    import threading
+
+    daemon_flags: list[bool] = []
+    sandbox = fake_sandbox()
+    client = fake_client()
+
+    def create(*args: Any, **kwargs: Any) -> Any:
+        daemon_flags.append(threading.current_thread().daemon)
+        return sandbox
+
+    client.v2.create.side_effect = create
+    caller = threading.Thread(target=lambda: lease(client), daemon=True)
+    caller.start()
+    caller.join(5)
+    assert daemon_flags == [False]
 
 
 def test_an_invalid_create_timeout_builds_no_browser_image() -> None:
