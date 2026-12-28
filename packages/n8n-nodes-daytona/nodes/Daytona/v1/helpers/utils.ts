@@ -63,3 +63,28 @@ export function requireNonEmpty(
 	}
 	return trimmed;
 }
+
+/** A whole number within bounds, or a validation error naming the field. */
+export function requireWholeNumber(
+	ctx: IExecuteFunctions,
+	value: unknown,
+	displayName: string,
+	itemIndex: number,
+	{ min = 1, max, unit = '' }: { min?: number; max?: number; unit?: string } = {},
+): number {
+	const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+	if (
+		typeof number !== 'number' ||
+		!Number.isInteger(number) ||
+		number < min ||
+		(max !== undefined && number > max)
+	) {
+		const range = max === undefined ? `at least ${min}` : `from ${min} to ${max}`;
+		throw new NodeOperationError(
+			ctx.getNode(),
+			`${displayName} must be a whole number${unit ? ` of ${unit}` : ''} ${range}; got ${JSON.stringify(value)}.`,
+			{ itemIndex },
+		);
+	}
+	return number;
+}

@@ -719,6 +719,41 @@ describe('Sandbox.GetPreviewUrl', () => {
 			token: expect.any(String),
 		});
 	});
+
+	it.each([
+		['signed', 'signed-preview-urls', 'signedPreviewUrl'],
+		['standard', 'preview-url', 'previewUrl'],
+	])('%s: accepts a numeric string Port from an expression', async (urlType, route, reply) => {
+		const { json, calls } = await exec(
+			sandboxGetPreviewUrl,
+			{ sandboxId: SBX, port: '8080', urlType },
+			[
+				{
+					method: 'POST',
+					path: `${API}/sandboxes/${SBX}/ports/8080/${route}`,
+					reply: { status: 201, body: fixture(reply) },
+				},
+			],
+		);
+		expect(calls).toHaveLength(1);
+		expect(json.port).toBe(8080);
+	});
+
+	describe.each(['signed', 'standard'])('%s: invalid Port', (urlType) => {
+		it.each(['not-a-port', '8080abc', '', '80.5', '0', '65536', 0, 65536, 80.5, null, [8080]])(
+			'rejects %j before any request',
+			async (port) => {
+				const { ctx, calls } = createFakeContext({
+					parameters: { sandboxId: SBX, port, urlType },
+					routes: [],
+				});
+				await expect(sandboxGetPreviewUrl.execute.call(ctx, 0)).rejects.toThrow(
+					/Port must be a whole number from 1 to 65535/,
+				);
+				expect(calls).toHaveLength(0);
+			},
+		);
+	});
 });
 
 describe('Image and Volume', () => {
