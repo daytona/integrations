@@ -1,0 +1,23 @@
+packages/claude-toolsets/typescript/README.md
+  s_768f0ca9214a15::t_bb2b72dfd023f3 114,123-127
+packages/claude-toolsets/typescript/src/image.ts
+  s_768f0ca9214a15::t_0a002b9607236d 57-65,70
+packages/claude-toolsets/typescript/tests/image.test.ts
+  s_768f0ca9214a15::t_ceca1e08a21d18 85-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9c9c196aa6c7df9de40749575971e9b844e4897b",
+  "prompts": {},
+  "sessions": {
+    "s_768f0ca9214a15": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d85fde8a3ffeTkwCwqNMuCjnVI",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
