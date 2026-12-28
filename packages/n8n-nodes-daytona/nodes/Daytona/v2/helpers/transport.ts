@@ -8,6 +8,7 @@ import type {
 } from 'n8n-workflow';
 import { NodeApiError, sleep } from 'n8n-workflow';
 
+import { pathSegment } from '../../shared/path';
 import {
 	API_ENDPOINTS,
 	CREDENTIAL_TYPE,
@@ -260,7 +261,7 @@ function toolboxCache(ctx: IExecuteFunctions): Map<string, string> {
  */
 export function scopedToolboxUrl(proxyUrl: string, sandboxId: string): string {
 	const trimmed = proxyUrl.trim().replace(/\/+$/, '');
-	const encoded = encodeURIComponent(sandboxId);
+	const encoded = pathSegment(sandboxId);
 	if (trimmed.includes('{sandboxId}') || trimmed.includes('{sandbox_id}')) {
 		return trimmed.split('{sandboxId}').join(encoded).split('{sandbox_id}').join(encoded);
 	}

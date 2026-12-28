@@ -8,6 +8,7 @@ import type {
 import { API_ENDPOINTS } from '../../helpers/constants';
 import { daytonaApiRequest, waitForSnapshotState } from '../../helpers/transport';
 import type { Snapshot } from '../../helpers/types';
+import { requireId } from '../../helpers/utils';
 
 const showOnly = { resource: ['snapshot'], operation: ['deactivate'] };
 
@@ -45,7 +46,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const snapshotId = (this.getNodeParameter('snapshotId', itemIndex) as string).trim();
+	const snapshotId = requireId(this, this.getNodeParameter('snapshotId', itemIndex), 'Snapshot ID', itemIndex);
 	const waitUntilInactive = this.getNodeParameter(
 		'waitUntilInactive',
 		itemIndex,

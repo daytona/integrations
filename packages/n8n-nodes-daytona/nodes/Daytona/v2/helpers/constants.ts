@@ -1,3 +1,5 @@
+import { pathSegment } from '../../shared/path';
+
 export const CREDENTIAL_TYPE = 'daytonaApi';
 
 /** Daytona v2 control plane. */
@@ -9,35 +11,33 @@ export const DEFAULT_BASE_URL = 'https://api.daytona.com';
  */
 export const LEGACY_BASE_URLS = ['https://app.daytona.io/api', 'https://app.daytona.io'];
 
-const id = (value: string) => encodeURIComponent(value);
-
 export const API_ENDPOINTS = {
 	sandbox: {
 		create: '/sandboxes',
 		search: '/sandboxes/search',
-		get: (sandboxId: string) => `/sandboxes/${id(sandboxId)}`,
-		delete: (sandboxId: string) => `/sandboxes/${id(sandboxId)}`,
-		start: (sandboxId: string) => `/sandboxes/${id(sandboxId)}/start`,
-		stop: (sandboxId: string) => `/sandboxes/${id(sandboxId)}/stop`,
-		pause: (sandboxId: string) => `/sandboxes/${id(sandboxId)}/pause`,
-		resume: (sandboxId: string) => `/sandboxes/${id(sandboxId)}/resume`,
-		port: (sandboxId: string, port: number) => `/sandboxes/${id(sandboxId)}/ports/${port}`,
+		get: (sandboxId: string) => `/sandboxes/${pathSegment(sandboxId)}`,
+		delete: (sandboxId: string) => `/sandboxes/${pathSegment(sandboxId)}`,
+		start: (sandboxId: string) => `/sandboxes/${pathSegment(sandboxId)}/start`,
+		stop: (sandboxId: string) => `/sandboxes/${pathSegment(sandboxId)}/stop`,
+		pause: (sandboxId: string) => `/sandboxes/${pathSegment(sandboxId)}/pause`,
+		resume: (sandboxId: string) => `/sandboxes/${pathSegment(sandboxId)}/resume`,
+		port: (sandboxId: string, port: number) => `/sandboxes/${pathSegment(sandboxId)}/ports/${pathSegment(port)}`,
 		previewUrl: (sandboxId: string, port: number) =>
-			`/sandboxes/${id(sandboxId)}/ports/${port}/preview-url`,
+			`/sandboxes/${pathSegment(sandboxId)}/ports/${pathSegment(port)}/preview-url`,
 		signedPreviewUrl: (sandboxId: string, port: number) =>
-			`/sandboxes/${id(sandboxId)}/ports/${port}/signed-preview-urls`,
+			`/sandboxes/${pathSegment(sandboxId)}/ports/${pathSegment(port)}/signed-preview-urls`,
 	},
 	image: {
 		create: '/images',
 		search: '/images/search',
-		get: (imageId: string) => `/images/${id(imageId)}`,
-		delete: (imageId: string) => `/images/${id(imageId)}`,
+		get: (imageId: string) => `/images/${pathSegment(imageId)}`,
+		delete: (imageId: string) => `/images/${pathSegment(imageId)}`,
 	},
 	volume: {
 		create: '/volumes',
 		search: '/volumes/search',
-		get: (volumeId: string) => `/volumes/${id(volumeId)}`,
-		delete: (volumeId: string) => `/volumes/${id(volumeId)}`,
+		get: (volumeId: string) => `/volumes/${pathSegment(volumeId)}`,
+		delete: (volumeId: string) => `/volumes/${pathSegment(volumeId)}`,
 	},
 };
 
@@ -48,12 +48,12 @@ export const API_ENDPOINTS = {
  */
 export const TOOLBOX_ENDPOINTS = {
 	processes: '/processes',
-	process: (processId: string) => `/processes/${id(processId)}`,
-	processWait: (processId: string) => `/processes/${id(processId)}/wait`,
-	processLogs: (processId: string) => `/processes/${id(processId)}/logs`,
-	processSignals: (processId: string) => `/processes/${id(processId)}/signals`,
+	process: (processId: string) => `/processes/${pathSegment(processId)}`,
+	processWait: (processId: string) => `/processes/${pathSegment(processId)}/wait`,
+	processLogs: (processId: string) => `/processes/${pathSegment(processId)}/logs`,
+	processSignals: (processId: string) => `/processes/${pathSegment(processId)}/signals`,
 	sessions: '/sessions',
-	session: (sessionId: string) => `/sessions/${id(sessionId)}`,
+	session: (sessionId: string) => `/sessions/${pathSegment(sessionId)}`,
 	files: {
 		upload: '/files/upload',
 		download: '/files/download',

@@ -8,7 +8,7 @@ import { NodeOperationError } from 'n8n-workflow';
 
 import { TOOLBOX_ENDPOINTS } from '../../helpers/constants';
 import { daytonaToolboxRequest } from '../../helpers/transport';
-import { requireAbsolutePath, requireNonEmpty } from '../../helpers/utils';
+import { requireAbsolutePath, requireId, requireNonEmpty } from '../../helpers/utils';
 
 const showOnly = { resource: ['git'], operation: ['add'] };
 
@@ -48,7 +48,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const sandboxId = requireNonEmpty(
+	const sandboxId = requireId(
 		this,
 		this.getNodeParameter('sandboxId', itemIndex),
 		'Sandbox ID',

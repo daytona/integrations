@@ -1,3 +1,5 @@
+import { pathSegment } from '../../shared/path';
+
 export const CREDENTIAL_TYPE = 'daytonaApi';
 
 export const DEFAULT_BASE_URL = 'https://app.daytona.io/api';
@@ -13,14 +15,14 @@ export const API_ENDPOINTS = {
 	sandbox: {
 		create: '/sandbox',
 		list: '/sandbox',
-		get: (id: string) => `/sandbox/${encodeURIComponent(id)}`,
-		delete: (id: string) => `/sandbox/${encodeURIComponent(id)}`,
-		start: (id: string) => `/sandbox/${encodeURIComponent(id)}/start`,
-		stop: (id: string) => `/sandbox/${encodeURIComponent(id)}/stop`,
+		get: (id: string) => `/sandbox/${pathSegment(id)}`,
+		delete: (id: string) => `/sandbox/${pathSegment(id)}`,
+		start: (id: string) => `/sandbox/${pathSegment(id)}/start`,
+		stop: (id: string) => `/sandbox/${pathSegment(id)}/stop`,
 		previewUrl: (id: string, port: number) =>
-			`/sandbox/${encodeURIComponent(id)}/ports/${port}/preview-url`,
+			`/sandbox/${pathSegment(id)}/ports/${pathSegment(port)}/preview-url`,
 		signedPreviewUrl: (id: string, port: number) =>
-			`/sandbox/${encodeURIComponent(id)}/ports/${port}/signed-preview-url`,
+			`/sandbox/${pathSegment(id)}/ports/${pathSegment(port)}/signed-preview-url`,
 	},
 	apiKeys: {
 		current: '/api-keys/current',
@@ -28,16 +30,16 @@ export const API_ENDPOINTS = {
 	snapshot: {
 		create: '/snapshots',
 		list: '/snapshots',
-		get: (id: string) => `/snapshots/${encodeURIComponent(id)}`,
-		delete: (id: string) => `/snapshots/${encodeURIComponent(id)}`,
-		activate: (id: string) => `/snapshots/${encodeURIComponent(id)}/activate`,
-		deactivate: (id: string) => `/snapshots/${encodeURIComponent(id)}/deactivate`,
+		get: (id: string) => `/snapshots/${pathSegment(id)}`,
+		delete: (id: string) => `/snapshots/${pathSegment(id)}`,
+		activate: (id: string) => `/snapshots/${pathSegment(id)}/activate`,
+		deactivate: (id: string) => `/snapshots/${pathSegment(id)}/deactivate`,
 	},
 	volume: {
 		create: '/volumes',
 		list: '/volumes',
-		get: (id: string) => `/volumes/${encodeURIComponent(id)}`,
-		delete: (id: string) => `/volumes/${encodeURIComponent(id)}`,
+		get: (id: string) => `/volumes/${pathSegment(id)}`,
+		delete: (id: string) => `/volumes/${pathSegment(id)}`,
 	},
 };
 

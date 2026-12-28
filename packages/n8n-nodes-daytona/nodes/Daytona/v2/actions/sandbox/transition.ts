@@ -10,7 +10,7 @@ import { API_ENDPOINTS } from '../../helpers/constants';
 import { conflictMessage, waitForSandboxStatus } from '../../helpers/sandbox';
 import { daytonaApiRequest, forgetToolboxUrl, toNodeApiError } from '../../helpers/transport';
 import type { AsyncOperation } from '../../helpers/types';
-import { requireNonEmpty, requireSeconds } from '../../helpers/utils';
+import { requireId, requireSeconds } from '../../helpers/utils';
 
 export type Transition = 'start' | 'stop' | 'pause' | 'resume';
 
@@ -91,7 +91,7 @@ export async function executeTransition(
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
 	const config = TRANSITIONS[operation];
-	const sandboxId = requireNonEmpty(
+	const sandboxId = requireId(
 		this,
 		this.getNodeParameter('sandboxId', itemIndex),
 		'Sandbox ID',

@@ -12,6 +12,7 @@ import {
 	waitForSandboxState,
 } from '../../helpers/transport';
 import type { Sandbox } from '../../helpers/types';
+import { requireId } from '../../helpers/utils';
 
 const showOnly = { resource: ['sandbox'], operation: ['start'] };
 
@@ -48,7 +49,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const sandboxId = (this.getNodeParameter('sandboxId', itemIndex) as string).trim();
+	const sandboxId = requireId(this, this.getNodeParameter('sandboxId', itemIndex), 'Sandbox ID', itemIndex);
 	const waitUntilStarted = this.getNodeParameter('waitUntilStarted', itemIndex, true) as boolean;
 	const waitTimeoutSeconds = this.getNodeParameter('waitTimeoutSeconds', itemIndex, 60) as number;
 

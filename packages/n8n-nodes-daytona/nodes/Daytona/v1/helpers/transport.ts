@@ -8,6 +8,7 @@ import type {
 } from 'n8n-workflow';
 import { NodeApiError, sleep } from 'n8n-workflow';
 
+import { pathSegment } from '../../shared/path';
 import {
 	CREDENTIAL_TYPE,
 	DEFAULT_BASE_URL,
@@ -137,7 +138,7 @@ export async function daytonaToolboxRequest(
 	additionalOptions: Partial<IHttpRequestOptions> = {},
 ): Promise<unknown> {
 	const toolboxBase = await getToolboxBase.call(this, sandboxId);
-	const url = `${toolboxBase}/${encodeURIComponent(sandboxId)}${path}`;
+	const url = `${toolboxBase}/${pathSegment(sandboxId)}${path}`;
 	const { headers } = await resolveCredentials(this);
 
 	let options: IHttpRequestOptions = {
@@ -322,7 +323,7 @@ export async function daytonaToolboxUploadFile(
 	file: UploadFileInput,
 ): Promise<unknown> {
 	const toolboxBase = await getToolboxBase.call(this, sandboxId);
-	const url = `${toolboxBase}/${encodeURIComponent(sandboxId)}${TOOLBOX_ENDPOINTS.files.upload}`;
+	const url = `${toolboxBase}/${pathSegment(sandboxId)}${TOOLBOX_ENDPOINTS.files.upload}`;
 
 	const formData = new FormData();
 	formData.append(
@@ -364,7 +365,7 @@ export async function daytonaToolboxDownloadFile(
 	remotePath: string,
 ): Promise<DownloadFileResult> {
 	const toolboxBase = await getToolboxBase.call(this, sandboxId);
-	const url = `${toolboxBase}/${encodeURIComponent(sandboxId)}${TOOLBOX_ENDPOINTS.files.download}`;
+	const url = `${toolboxBase}/${pathSegment(sandboxId)}${TOOLBOX_ENDPOINTS.files.download}`;
 
 	const { headers } = await resolveCredentials(this);
 

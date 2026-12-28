@@ -14,6 +14,7 @@ import {
 	waitForSandboxState,
 } from '../../helpers/transport';
 import type { Sandbox } from '../../helpers/types';
+import { requireId } from '../../helpers/utils';
 
 /**
  * A 404 means the sandbox no longer exists — the expected outcome when stopping
@@ -60,7 +61,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const sandboxId = (this.getNodeParameter('sandboxId', itemIndex) as string).trim();
+	const sandboxId = requireId(this, this.getNodeParameter('sandboxId', itemIndex), 'Sandbox ID', itemIndex);
 	const waitUntilStopped = this.getNodeParameter('waitUntilStopped', itemIndex, false) as boolean;
 	const waitTimeoutSeconds = this.getNodeParameter('waitTimeoutSeconds', itemIndex, 60) as number;
 

@@ -9,7 +9,7 @@ import { API_ENDPOINTS } from '../../helpers/constants';
 import { waitForSandboxStatus } from '../../helpers/sandbox';
 import { daytonaApiRequest, forgetToolboxUrl } from '../../helpers/transport';
 import type { AsyncOperation } from '../../helpers/types';
-import { requireNonEmpty, requireSeconds } from '../../helpers/utils';
+import { requireId, requireSeconds } from '../../helpers/utils';
 
 const showOnly = { resource: ['sandbox'], operation: ['delete'] };
 
@@ -47,7 +47,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const sandboxId = requireNonEmpty(
+	const sandboxId = requireId(
 		this,
 		this.getNodeParameter('sandboxId', itemIndex),
 		'Sandbox ID',

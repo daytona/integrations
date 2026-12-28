@@ -9,7 +9,7 @@ import { NodeOperationError } from 'n8n-workflow';
 import { API_ENDPOINTS } from '../../helpers/constants';
 import { conflictMessage } from '../../helpers/sandbox';
 import { daytonaApiRequest, toNodeApiError } from '../../helpers/transport';
-import { requireNonEmpty } from '../../helpers/utils';
+import { requireId } from '../../helpers/utils';
 
 const showOnly = { resource: ['volume'], operation: ['delete'] };
 
@@ -29,7 +29,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const volumeId = requireNonEmpty(
+	const volumeId = requireId(
 		this,
 		this.getNodeParameter('volumeId', itemIndex),
 		'Volume Name or ID',

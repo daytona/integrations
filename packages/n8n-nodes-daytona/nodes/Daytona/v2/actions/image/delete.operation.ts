@@ -4,7 +4,7 @@ import { NodeOperationError } from 'n8n-workflow';
 import { API_ENDPOINTS } from '../../helpers/constants';
 import { conflictMessage } from '../../helpers/sandbox';
 import { daytonaApiRequest, toNodeApiError } from '../../helpers/transport';
-import { requireNonEmpty } from '../../helpers/utils';
+import { requireId } from '../../helpers/utils';
 
 const showOnly = { resource: ['image'], operation: ['delete'] };
 
@@ -24,7 +24,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const imageId = requireNonEmpty(
+	const imageId = requireId(
 		this,
 		this.getNodeParameter('imageId', itemIndex),
 		'Image Name or ID',
