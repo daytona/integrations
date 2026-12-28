@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.2](https://github.com/daytona/integrations/compare/n8n-nodes-daytona-v1.0.1...n8n-nodes-daytona-v1.0.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **n8n-nodes-daytona:** validate Port and IDs before sending requests ([#204](https://github.com/daytona/integrations/issues/204)) ([1e86d2e](https://github.com/daytona/integrations/commit/1e86d2ef3e37e6c2f57c46c0cf9955c683c954d1))
+
 ## [1.0.1](https://github.com/daytona/integrations/compare/n8n-nodes-daytona-v1.0.0...n8n-nodes-daytona-v1.0.1) (2026-12-23)
 
 
