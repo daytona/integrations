@@ -7,7 +7,7 @@ import type {
 
 import { TOOLBOX_ENDPOINTS } from '../../helpers/constants';
 import { daytonaToolboxRequest } from '../../helpers/transport';
-import { omitUndefined } from '../../helpers/utils';
+import { omitUndefined, requireId } from '../../helpers/utils';
 
 const showOnly = { resource: ['git'], operation: ['clone'] };
 
@@ -114,7 +114,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const sandboxId = (this.getNodeParameter('sandboxId', itemIndex) as string).trim();
+	const sandboxId = requireId(this, this.getNodeParameter('sandboxId', itemIndex), 'Sandbox ID', itemIndex);
 	const repositoryUrl = (this.getNodeParameter('repositoryUrl', itemIndex) as string).trim();
 	const path = (this.getNodeParameter('path', itemIndex) as string).trim();
 	const additional = this.getNodeParameter('additionalFields', itemIndex, {}) as AdditionalFields;

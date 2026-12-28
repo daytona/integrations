@@ -6,7 +6,7 @@ import type {
 
 import { API_ENDPOINTS } from '../../helpers/constants';
 import { daytonaApiRequest } from '../../helpers/transport';
-import { requireNonEmpty } from '../../helpers/utils';
+import { requireId } from '../../helpers/utils';
 
 const showOnly = { resource: ['volume'], operation: ['delete'] };
 
@@ -26,7 +26,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const volumeId = requireNonEmpty(this, this.getNodeParameter('volumeId', itemIndex) as string, 'Volume ID', itemIndex);
+	const volumeId = requireId(this, this.getNodeParameter('volumeId', itemIndex), 'Volume ID', itemIndex);
 
 	await daytonaApiRequest.call(this, 'DELETE', API_ENDPOINTS.volume.delete(volumeId));
 

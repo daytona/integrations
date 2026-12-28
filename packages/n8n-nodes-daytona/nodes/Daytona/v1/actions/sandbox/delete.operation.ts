@@ -6,6 +6,7 @@ import type {
 
 import { API_ENDPOINTS } from '../../helpers/constants';
 import { daytonaApiRequest, invalidateToolboxCache } from '../../helpers/transport';
+import { requireId } from '../../helpers/utils';
 
 const showOnly = { resource: ['sandbox'], operation: ['delete'] };
 
@@ -25,7 +26,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const sandboxId = (this.getNodeParameter('sandboxId', itemIndex) as string).trim();
+	const sandboxId = requireId(this, this.getNodeParameter('sandboxId', itemIndex), 'Sandbox ID', itemIndex);
 
 	try {
 		await daytonaApiRequest.call(this, 'DELETE', API_ENDPOINTS.sandbox.delete(sandboxId));

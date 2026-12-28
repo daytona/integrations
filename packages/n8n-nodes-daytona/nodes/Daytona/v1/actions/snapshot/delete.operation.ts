@@ -6,6 +6,7 @@ import type {
 
 import { API_ENDPOINTS } from '../../helpers/constants';
 import { daytonaApiRequest } from '../../helpers/transport';
+import { requireId } from '../../helpers/utils';
 
 const showOnly = { resource: ['snapshot'], operation: ['delete'] };
 
@@ -25,7 +26,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const snapshotId = (this.getNodeParameter('snapshotId', itemIndex) as string).trim();
+	const snapshotId = requireId(this, this.getNodeParameter('snapshotId', itemIndex), 'Snapshot ID', itemIndex);
 
 	await daytonaApiRequest.call(this, 'DELETE', API_ENDPOINTS.snapshot.delete(snapshotId));
 

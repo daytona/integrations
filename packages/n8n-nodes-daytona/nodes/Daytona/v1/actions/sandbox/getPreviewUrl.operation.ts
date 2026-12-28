@@ -8,6 +8,7 @@ import type {
 import { API_ENDPOINTS } from '../../helpers/constants';
 import { daytonaApiRequest } from '../../helpers/transport';
 import type { PreviewUrlResponse, SignedPreviewUrlResponse } from '../../helpers/types';
+import { requireId, requireWholeNumber } from '../../helpers/utils';
 
 const showOnly = { resource: ['sandbox'], operation: ['getPreviewUrl'] };
 
@@ -67,8 +68,10 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const sandboxId = (this.getNodeParameter('sandboxId', itemIndex) as string).trim();
-	const port = this.getNodeParameter('port', itemIndex) as number;
+	const sandboxId = requireId(this, this.getNodeParameter('sandboxId', itemIndex), 'Sandbox ID', itemIndex);
+	const port = requireWholeNumber(this, this.getNodeParameter('port', itemIndex), 'Port', itemIndex, {
+		max: 65535,
+	});
 	const urlType = this.getNodeParameter('urlType', itemIndex, 'signed') as 'signed' | 'standard';
 
 	if (urlType === 'signed') {

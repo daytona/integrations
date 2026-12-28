@@ -5,6 +5,7 @@ import type {
 } from 'n8n-workflow';
 
 import { daytonaToolboxUploadFile } from '../../helpers/transport';
+import { requireId } from '../../helpers/utils';
 
 const showOnly = { resource: ['file'], operation: ['upload'] };
 
@@ -45,7 +46,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const sandboxId = (this.getNodeParameter('sandboxId', itemIndex) as string).trim();
+	const sandboxId = requireId(this, this.getNodeParameter('sandboxId', itemIndex), 'Sandbox ID', itemIndex);
 	const remotePath = (this.getNodeParameter('remotePath', itemIndex) as string).trim();
 	const binaryPropertyName = (this.getNodeParameter('binaryPropertyName', itemIndex, 'data') as string).trim() || 'data';
 

@@ -1,7 +1,7 @@
 import type { IExecuteFunctions, INodeExecutionData, INodeProperties } from 'n8n-workflow';
 
 import { daytonaToolboxUploadFile } from '../../helpers/transport';
-import { requireAbsolutePath, requireNonEmpty, stringOr } from '../../helpers/utils';
+import { requireAbsolutePath, requireId, stringOr } from '../../helpers/utils';
 
 const showOnly = { resource: ['file'], operation: ['upload'] };
 
@@ -42,7 +42,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const sandboxId = requireNonEmpty(
+	const sandboxId = requireId(
 		this,
 		this.getNodeParameter('sandboxId', itemIndex),
 		'Sandbox ID',

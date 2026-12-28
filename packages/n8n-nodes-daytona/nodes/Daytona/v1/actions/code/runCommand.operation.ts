@@ -12,7 +12,7 @@ import {
 	safeDeleteSandbox,
 } from '../../helpers/transport';
 import type { ProcessExecutionResponse } from '../../helpers/types';
-import { fixedCollectionToObject, omitUndefined } from '../../helpers/utils';
+import { fixedCollectionToObject, omitUndefined, requireId } from '../../helpers/utils';
 
 const showOnly = { resource: ['code'], operation: ['runCommand'] };
 
@@ -146,7 +146,7 @@ export async function execute(
 		sandboxId = sandbox.id;
 		createdEphemeral = true;
 	} else {
-		sandboxId = (this.getNodeParameter('sandboxId', itemIndex) as string).trim();
+		sandboxId = requireId(this, this.getNodeParameter('sandboxId', itemIndex), 'Sandbox ID', itemIndex);
 	}
 
 	const body = omitUndefined({

@@ -1,7 +1,7 @@
 import type { IDataObject, IExecuteFunctions, INodeProperties } from 'n8n-workflow';
 
 import { createEphemeralSandbox, safeDeleteSandbox } from '../../helpers/sandbox';
-import { requireNonEmpty, requireSeconds } from '../../helpers/utils';
+import { requireId, requireSeconds } from '../../helpers/utils';
 
 /** Sandbox selection fields shared by Run Code and Run Command. */
 export function sandboxFields(operation: string, noun: string): INodeProperties[] {
@@ -96,7 +96,7 @@ export async function withTargetSandbox<T extends IDataObject>(
 ): Promise<IDataObject> {
 	const useEphemeral = ctx.getNodeParameter('useEphemeralSandbox', itemIndex, true) as boolean;
 	if (!useEphemeral) {
-		const sandboxId = requireNonEmpty(
+		const sandboxId = requireId(
 			ctx,
 			ctx.getNodeParameter('sandboxId', itemIndex),
 			'Sandbox ID',

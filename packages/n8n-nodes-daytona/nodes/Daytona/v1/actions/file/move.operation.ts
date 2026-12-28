@@ -6,6 +6,7 @@ import type {
 
 import { TOOLBOX_ENDPOINTS } from '../../helpers/constants';
 import { daytonaToolboxRequest } from '../../helpers/transport';
+import { requireId } from '../../helpers/utils';
 
 const showOnly = { resource: ['file'], operation: ['move'] };
 
@@ -45,7 +46,7 @@ export async function execute(
 	this: IExecuteFunctions,
 	itemIndex: number,
 ): Promise<INodeExecutionData[]> {
-	const sandboxId = (this.getNodeParameter('sandboxId', itemIndex) as string).trim();
+	const sandboxId = requireId(this, this.getNodeParameter('sandboxId', itemIndex), 'Sandbox ID', itemIndex);
 	const source = (this.getNodeParameter('source', itemIndex) as string).trim();
 	const destination = (this.getNodeParameter('destination', itemIndex) as string).trim();
 
