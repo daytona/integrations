@@ -1,0 +1,25 @@
+packages/claude-toolsets/typescript/README.md
+  s_1111b110f9f8c0::t_6cd4f1ea56dfd7 101,154
+packages/claude-toolsets/typescript/src/sandbox.ts
+  s_1111b110f9f8c0::t_a54cee4305eaf9 43-45,89-90,92-100,169-173,179,187,193-198,204,249,252-255,262
+packages/claude-toolsets/typescript/tests/chromium.test.ts
+  s_1111b110f9f8c0::t_86c8d61e84efca 53-57
+packages/claude-toolsets/typescript/tests/sandbox.test.ts
+  s_1111b110f9f8c0::t_e36203279b74f8 88-108,111,211-287,465
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "731eb591d8fbf57ad1775b8d480232c4b55b4a15",
+  "prompts": {},
+  "sessions": {
+    "s_1111b110f9f8c0": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d56cdcf8effe1kwNi2PHYxvsV4",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
