@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.0](https://github.com/daytona/integrations/compare/agentenv-daytona-v2.0.0...agentenv-daytona-v2.1.0) (2026-12-29)
+
+
+### Features
+
+* **agentenv-daytona:** pass allowlisted HTTPS through without TLS interception ([#212](https://github.com/daytona/integrations/issues/212)) ([c533bed](https://github.com/daytona/integrations/commit/c533bed51e42c2b9dcff279f9a6251eeb02bc745))
+
 ## [2.0.0](https://github.com/daytona/integrations/compare/agentenv-daytona-v1.0.0...agentenv-daytona-v2.0.0) (2026-12-22)
 
 
