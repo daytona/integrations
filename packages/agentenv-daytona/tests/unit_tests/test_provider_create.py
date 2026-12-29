@@ -221,7 +221,7 @@ async def test_hostnames_and_cidrs_are_enforced_together() -> None:
 
     sent = fake.creates[0]["network_policy"]
     assert sent["block_all"] is True and sent["allow_cidrs"] == ["10.0.0.0/8"]
-    assert "pypi.org" in sent["allow_domains"]
+    assert {"pypi.org"} <= set(sent["allow_domains"])
     assert sent["passthrough_domains"] == sent["allow_domains"]
     assert sandbox.network_policy is not None and sandbox.network_policy.allow_cidrs == (
         "10.0.0.0/8",
@@ -274,7 +274,7 @@ async def test_a_domain_learned_earlier_goes_into_the_create_itself() -> None:
     sandbox = await provider.create_vm(network_policy=allow("pypi.org"), setup_for_gateway=False)
 
     created = fake.creates[1]["network_policy"]
-    assert PROXY in created["allow_domains"]
+    assert {PROXY} <= set(created["allow_domains"])
     assert created["passthrough_domains"] == created["allow_domains"]
     assert fake.sandboxes[sandbox.sandbox_id].policy_updates == []
 
