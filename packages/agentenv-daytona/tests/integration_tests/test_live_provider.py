@@ -129,7 +129,7 @@ async def test_a_lifetime_beyond_the_plan_maximum_is_refused_before_any_sandbox(
         )
 
 
-async def test_an_allowlist_is_enforced_containers_trust_the_proxy_and_it_survives_reconnect(
+async def test_an_allowlist_is_enforced_containers_see_upstream_tls_and_it_survives_reconnect(
     live_config: Path,
 ) -> None:
     policy = NetworkPolicy(
@@ -155,7 +155,7 @@ async def test_an_allowlist_is_enforced_containers_trust_the_proxy_and_it_surviv
         assert allowed != "000"
         assert await status("https://example.com") == "000"
 
-        # HTTPS from a container, a docker exec and a build step goes through the proxy and trusts it.
+        # HTTPS from a container, a docker exec and a build step sees the upstream certificate.
         await sandbox.exec_script(f"docker pull -q {PYTHON_IMAGE}")
         assert (
             await sandbox.exec_script(f"docker run --rm {PYTHON_IMAGE} {FETCH}")

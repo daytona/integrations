@@ -101,7 +101,11 @@ async def test_download_hosts_widen_an_allowlist_once_and_wait_for_them() -> Non
     )
 
     assert raw.policy_updates == [
-        {"block_all": True, "allow_domains": ["pypi.org", "bucket.s3.amazonaws.com"]}
+        {
+            "block_all": True,
+            "allow_domains": ["pypi.org", "bucket.s3.amazonaws.com"],
+            "passthrough_domains": ["pypi.org", "bucket.s3.amazonaws.com"],
+        }
     ]
     assert sandbox.network_policy is not None
     assert {"bucket.s3.amazonaws.com"} <= set(sandbox.network_policy.allow_hosts)
@@ -143,7 +147,11 @@ async def test_widening_waits_for_a_change_still_being_applied() -> None:
     await sandbox._allow_download_hosts(["https://a.example.com/x"])
 
     assert raw.policy_updates == [
-        {"block_all": True, "allow_domains": ["pypi.org", "a.example.com"]}
+        {
+            "block_all": True,
+            "allow_domains": ["pypi.org", "a.example.com"],
+            "passthrough_domains": ["pypi.org", "a.example.com"],
+        }
     ]
 
 
@@ -218,7 +226,11 @@ async def test_an_update_that_raced_another_is_read_again_and_retried() -> None:
     await fast_retries(sandbox).apply_network_policy(widened)
 
     assert raw.policy_updates == [
-        {"block_all": True, "allow_domains": ["pypi.org", "a.example.com"]}
+        {
+            "block_all": True,
+            "allow_domains": ["pypi.org", "a.example.com"],
+            "passthrough_domains": ["pypi.org", "a.example.com"],
+        }
     ]
     assert sandbox.network_policy == widened
 

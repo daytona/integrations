@@ -1,23 +1,20 @@
 """The Docker host image AgentEnv sandboxes boot from, built once per project and region.
 
-The recipe adds Docker Engine, the Compose v2 plugin, sudo (AgentEnv prefixes its commands with it),
-curl and jq to a Debian or Ubuntu base, plus a ``runc`` shim that gives containers the CA of Daytona's
-egress proxy while a hostname allowlist is in force. Daytona starts the image's ``dockerd`` at boot and
-reports when it answers; Docker's storage is left empty, as Daytona prepares it. The image is named
-after a hash of its recipe and the region it is built in, so a changed recipe or base gets an image of
-its own and nothing is rebuilt otherwise.
+The recipe adds Docker Engine, the Compose v2 plugin, sudo (AgentEnv prefixes its commands with it)
+and curl to a Debian or Ubuntu base. Daytona starts the image's ``dockerd`` at boot and reports when
+it answers; Docker's storage is left empty, as Daytona prepares it. The image is named after a hash
+of its recipe and the region it is built in, so a changed recipe or base gets an image of its own
+and nothing is rebuilt otherwise.
 """
 
 from __future__ import annotations
 
 import asyncio
-import base64
 import hashlib
 import logging
 import re
 import time
 import weakref
-from importlib import resources
 from typing import Any
 
 from daytona import (
@@ -32,7 +29,7 @@ from daytona.v2 import ImageBuilder, ImageNameTakenError, RequestTimeoutError
 logger = logging.getLogger(__name__)
 
 # Bump when the recipe changes meaning; it is written into the image and its label on each sandbox.
-HOST_IMAGE_VERSION = "v3"
+HOST_IMAGE_VERSION = "v4"
 # Daytona's default Linux image (Debian 13, root), pinned so the image name stays stable.
 DEFAULT_BASE_IMAGE = (
     "docker.io/daytonaio/sandbox@sha256:"
@@ -40,7 +37,6 @@ DEFAULT_BASE_IMAGE = (
 )
 IMAGE_NAME_PREFIX = "agentenv-host-"
 IMAGE_BUILD_TIMEOUT = 1800
-_HOST_DIR = "/usr/local/lib/agentenv-daytona"
 # Failures of the API, not of the request, which an image lookup or build submission is tried again after.
 _TRANSIENT = (
     DaytonaConnectionError,
@@ -52,17 +48,11 @@ _ATTEMPTS = 5
 _UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
-def _host_file(name: str) -> str:
-    """A file the image installs, base64-encoded for a ``RUN`` line."""
-    data = resources.files("agentenv_daytona").joinpath("host", name).read_bytes()
-    return base64.b64encode(data).decode()
-
-
 def _recipe() -> tuple[str, ...]:
     return (
         "apt-get update",
         "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends"
-        " ca-certificates curl jq procps sudo iptables",
+        " ca-certificates curl procps sudo iptables",
         "install -m 0755 -d /etc/apt/keyrings",
         ". /etc/os-release && curl -fsSL https://download.docker.com/linux/$ID/gpg"
         " -o /etc/apt/keyrings/docker.asc && chmod a+r /etc/apt/keyrings/docker.asc",
@@ -72,10 +62,6 @@ def _recipe() -> tuple[str, ...]:
         "apt-get update",
         "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends"
         " docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin",
-        f"install -d {_HOST_DIR}",
-        f"echo {_host_file('runc')} | base64 -d > /usr/local/bin/runc",
-        f"echo {_host_file('container-ca')} | base64 -d > {_HOST_DIR}/container-ca",
-        f"chmod 0755 /usr/local/bin/runc {_HOST_DIR}/container-ca",
         f"echo 'agentenv-host-image={HOST_IMAGE_VERSION}' > /etc/agentenv-host-image",
         # Daytona prepares Docker's storage only where the image leaves it empty.
         "rm -rf /var/lib/apt/lists/* /var/lib/docker /var/lib/containerd",

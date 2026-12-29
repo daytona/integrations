@@ -23,6 +23,7 @@ from daytona.v2 import (
     BadRequestError,
     DISABLED,
     LimitExceededError,
+    QueueTimeoutError,
     RateLimitError,
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
@@ -220,6 +221,8 @@ async def test_hostnames_and_cidrs_are_enforced_together() -> None:
 
     sent = fake.creates[0]["network_policy"]
     assert sent["block_all"] is True and sent["allow_cidrs"] == ["10.0.0.0/8"]
+    assert "pypi.org" in sent["allow_domains"]
+    assert sent["passthrough_domains"] == sent["allow_domains"]
     assert sandbox.network_policy is not None and sandbox.network_policy.allow_cidrs == (
         "10.0.0.0/8",
     )
@@ -232,9 +235,9 @@ async def test_a_restricted_create_waits_for_its_policy_and_allows_configured_ho
 
     sandbox = await provider.create_vm(network_policy=allow("pypi.org"), setup_for_gateway=False)
 
-    assert {"pypi.org", "*.internal.example"} <= set(
-        fake.creates[0]["network_policy"]["allow_domains"]
-    )
+    sent = fake.creates[0]["network_policy"]
+    assert {"pypi.org", "*.internal.example"} <= set(sent["allow_domains"])
+    assert sent["passthrough_domains"] == sent["allow_domains"]
     assert fake.sandboxes[sandbox.sandbox_id].pending_reads == 0
 
 
@@ -248,6 +251,7 @@ async def test_a_restricted_sandbox_learns_its_preview_domain_and_allows_it() ->
     raw = fake.sandboxes[sandbox.sandbox_id]
     [update] = raw.policy_updates
     assert update["allow_domains"][0] == "pypi.org" and update["allow_domains"][-1] == PROXY
+    assert update["passthrough_domains"] == update["allow_domains"]
     assert sandbox.network_policy is not None and PROXY in sandbox.network_policy.allow_hosts
     assert PROXY in DaytonaSandboxProvider.EGRESS_HOSTS
     assert PROXY in DaytonaSandboxProvider.effective_network_policy(allow("x.example")).allow_hosts
@@ -269,7 +273,9 @@ async def test_a_domain_learned_earlier_goes_into_the_create_itself() -> None:
 
     sandbox = await provider.create_vm(network_policy=allow("pypi.org"), setup_for_gateway=False)
 
-    assert PROXY in fake.creates[1]["network_policy"]["allow_domains"]
+    created = fake.creates[1]["network_policy"]
+    assert PROXY in created["allow_domains"]
+    assert created["passthrough_domains"] == created["allow_domains"]
     assert fake.sandboxes[sandbox.sandbox_id].policy_updates == []
 
 
@@ -407,6 +413,23 @@ async def test_a_sandbox_that_failed_to_start_is_deleted_by_its_id() -> None:
     provider, fake = make(FakeDaytona(create_hook=failed))
 
     with pytest.raises(SandboxTerminalStateError):
+        await provider.create_vm(setup_for_gateway=False)
+
+    [raw] = fake.sandboxes.values()
+    assert raw.deletes == 1 and len(fake.creates) == 1
+
+
+async def test_a_create_that_times_out_in_the_capacity_queue_is_deleted_by_its_id() -> None:
+    def queued_out(call: dict[str, Any], raw: FakeRaw) -> None:
+        fake.sandboxes[raw.id] = raw
+        raw.state = "error"
+        raise QueueTimeoutError(
+            raw.id, "error", raw_state="failed", reason="queue_timed_out", operation="create"
+        )
+
+    provider, fake = make(FakeDaytona(create_hook=queued_out))
+
+    with pytest.raises(QueueTimeoutError):
         await provider.create_vm(setup_for_gateway=False)
 
     [raw] = fake.sandboxes.values()
@@ -729,6 +752,7 @@ async def test_reconnect_widens_a_restricted_allowlist_to_a_new_preview_domain()
     assert "*.moved.proxy-z.example" in again.network_policy.allow_hosts
     assert raw.policy.desired is not None
     assert "*.moved.proxy-z.example" in (raw.policy.desired.allow_domains or ())
+    assert raw.policy.desired.passthrough_domains == (raw.policy.desired.allow_domains or ())
 
 
 async def test_close_closes_the_client() -> None:

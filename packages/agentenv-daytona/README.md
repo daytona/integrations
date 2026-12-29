@@ -21,7 +21,7 @@ The package is an AgentEnv plugin. Installing it registers the **`daytona-v2`** 
 pip install agentenv-daytona      # or: uv add agentenv-daytona
 ```
 
-It installs `agentenv-framework` and the Daytona Python SDK (`daytona>=2.15,<3`). `agent-env plugin list` then
+It installs `agentenv-framework` and the Daytona Python SDK (`daytona>=2.20,<3`). `agent-env plugin list` then
 shows `sandbox provider daytona-v2`. Don't install agentenv-framework's own `daytona` extra next to it: that extra
 pins the Daytona SDK 0.x.
 
@@ -151,7 +151,7 @@ asyncio.run(main())
 ## The host image
 
 Sandboxes boot from a Docker host image the provider defines in code: `base_image` with Docker Engine, the Compose
-v2 plugin, `sudo`, `curl`, `jq` and a small `runc` shim added (see [HTTPS under an allowlist](#https-under-an-allowlist)).
+v2 plugin, `sudo` and `curl` added.
 The first sandbox a project creates in a region builds it as a named image, `agentenv-host-<recipe hash>[-<region>]`,
 which every later sandbox boots from in about a second. Daytona starts the image's Docker daemon at boot, and the
 provider waits until Docker answers (up to 180 seconds) before handing the sandbox over. Commands run as `root`.
@@ -169,8 +169,8 @@ With `image`, the provider boots that image instead. It must ship Docker Engine 
 Docker entrypoint, which Daytona starts at boot; see [Docker](https://www.daytona.com/docs/docker.md)) and the Compose
 v2 plugin, leave `/var/lib/docker` and
 `/var/lib/containerd` empty, and have `bash`, `sudo` and `curl`. Images that predate Daytona's v2 API (v0 snapshots)
-convert on first use. To have containers trust Daytona's egress proxy under an allowlist, build your image on top
-of `agentenv_daytona.image.host_image(...)`, which installs the shim.
+convert on first use. Under a hostname allowlist, containers in that image see each allowed host's own TLS
+certificate (see [HTTPS under an allowlist](#https-under-an-allowlist)).
 
 ## Resources and lifetime
 
@@ -212,20 +212,14 @@ of `agentenv_daytona.image.host_image(...)`, which installs the shim.
 
 ### HTTPS under an allowlist
 
-Under a hostname allowlist, Daytona sends the sandbox's web traffic (ports 80 and 443, HTTP/1.1) through a proxy that
-re-signs HTTPS with a CA it installs in the sandbox at `/etc/rlp/ca-bundle.pem`. The sandbox's own tools and the Docker
-daemon (`docker pull`) trust it already. Containers would not, so the host image's `runc` shim gives every container,
-`docker exec` and `docker build` step started while that CA exists:
-
-- `/etc/rlp/ca-bundle.pem` (the public roots plus the proxy's CA) and `/etc/rlp/ca.pem`, mounted read-only;
-- `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO` and `DENO_CERT` pointing at the bundle,
-  and `NODE_EXTRA_CA_CERTS` at the CA. These replace any value the image or the command sets, since only the proxy's
-  CA verifies what comes back through it.
-
-Python, curl and BusyBox `wget` (tested), and other clients that read these variables (Node, Go, git), then reach
-allowlisted HTTPS hosts unchanged. Clients that keep their own trust store (a Java keystore), pin certificates or
-require HTTP/2 still fail; CIDR-only allowlists don't go through the proxy. A container started before its sandbox's
-first hostname allowlist doesn't get the CA.
+Every hostname on a restricted sandbox's allowlist is also sent as a Daytona
+[`passthrough_domains`](https://www.daytona.com/docs/network-limits.md) entry. Daytona relays TCP 443 to those
+hosts by SNI and does not terminate TLS, so the sandbox, the Docker daemon (`docker pull`) and every container
+see the upstream certificate. Clients that keep their own trust store, pin certificates or require HTTP/2 work
+as they would on an unrestricted network. Daytona Secrets need TLS termination, so a passthrough host cannot
+also be covered by an attached Secret; this provider attaches none. Because the proxy does not decrypt the
+connection, it also does not inspect HTTP, and a client can reach other hosts that share a passthrough domain's
+TLS endpoint. CIDR-only allowlists have no hostnames to pass through.
 
 ## Usage and cost
 
@@ -267,9 +261,9 @@ the [Daytona v0 dashboard](https://app.daytona.io/dashboard) first. To stay on t
 | CPU in vCPUs, memory and disk in whole GiB | CPU in cores (vCPUs ÷ 2), memory and disk in MiB, fixed shape |
 | any `timeout` (as whole minutes) | `timeout` in seconds, up to the plan maximum, or a `ValueError` |
 | sandbox-wide `public = true` | each exposed port public; others private |
-| hostnames or CIDRs (mutually exclusive), at most 100 hostnames / 10 CIDRs; Tier 3+ for egress lists | hostnames and CIDRs together, up to 128 entries; containers trust the egress proxy's CA |
+| hostnames or CIDRs (mutually exclusive), at most 100 hostnames / 10 CIDRs; Tier 3+ for egress lists | hostnames and CIDRs together, up to 128 entries; allowlisted HTTPS is passed through by SNI |
 | `agentenv-framework>=0.9.1322,<0.9.1353` | `agentenv-framework>=0.9.1332,<0.10` |
-| `daytona[v0-sdk]>=2,<3` | `daytona>=2.15,<3` |
+| `daytona[v0-sdk]>=2,<3` | `daytona>=2.20,<3` |
 
 ## Testing
 

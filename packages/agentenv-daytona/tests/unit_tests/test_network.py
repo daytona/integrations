@@ -8,7 +8,6 @@ from daytona.v2.types import NetworkPolicyInfo
 
 from agentenv_daytona.network import (
     MAX_ENTRIES,
-    intercepts_https,
     policy_from_info,
     policy_input,
     refusal,
@@ -68,16 +67,23 @@ def test_hosts_and_cidrs_go_into_one_blocking_policy() -> None:
     assert policy_input(allow("pypi.org", "*.github.com", cidrs=("10.0.0.0/8",))) == {
         "block_all": True,
         "allow_domains": ["pypi.org", "*.github.com"],
+        "passthrough_domains": ["pypi.org", "*.github.com"],
         "allow_cidrs": ["10.0.0.0/8"],
     }
 
 
-def test_only_a_hostname_allowlist_goes_through_the_tls_proxy() -> None:
-    assert intercepts_https(allow("pypi.org"))
-    assert not intercepts_https(allow(cidrs=("10.0.0.0/8",)))
-    assert not intercepts_https(allow())
-    assert not intercepts_https(NetworkPolicy())
-    assert not intercepts_https(None)
+def test_every_allowlisted_host_is_also_a_tls_passthrough_domain() -> None:
+    sent = policy_input(allow("pypi.org", "*.github.com"))
+
+    assert sent["allow_domains"] == ["pypi.org", "*.github.com"]
+    assert sent["passthrough_domains"] == sent["allow_domains"]
+
+
+def test_a_cidr_only_allowlist_has_no_passthrough_domains() -> None:
+    sent = policy_input(allow(cidrs=("10.0.0.0/8",)))
+
+    assert sent == {"block_all": True, "allow_cidrs": ["10.0.0.0/8"]}
+    assert "passthrough_domains" not in sent
 
 
 @pytest.mark.parametrize(

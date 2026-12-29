@@ -43,7 +43,6 @@ from agentenv_daytona.config import (
 )
 from agentenv_daytona.image import ensure_host_image
 from agentenv_daytona.network import (
-    intercepts_https,
     policy_from_info,
     policy_input,
     refusal,
@@ -220,12 +219,6 @@ class DaytonaSandboxProvider(SandboxProvider):
         }
         if policy.restricts_egress:
             kwargs["network_policy"] = policy_input(policy)
-            if intercepts_https(policy) and self._settings.image:
-                logger.warning(
-                    "Daytona re-signs HTTPS under a hostname allowlist: containers in image %s trust its"
-                    " CA only if the image installs agentenv-daytona's runc shim (see the README)",
-                    self._settings.image,
-                )
         retry = self._retry()
         image_ref = await self._image()
         try:

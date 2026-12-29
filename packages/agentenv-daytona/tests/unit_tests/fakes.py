@@ -157,12 +157,14 @@ def policy_info(
 ) -> NetworkPolicyInfo:
     from daytona.v2.types import OutboundProxy
 
+    allowed = None if domains is None else tuple(domains)
     desired = NetworkPolicy(
         version=2,
         block_all=block_all,
         allow_cidrs=tuple(cidrs),
-        allow_domains=None if domains is None else tuple(domains),
+        allow_domains=allowed,
         outbound_proxy=OutboundProxy(url="https://proxy.example:443") if proxy else None,
+        passthrough_domains=() if allowed is None else allowed,
     )
     return NetworkPolicyInfo(
         desired=desired,
