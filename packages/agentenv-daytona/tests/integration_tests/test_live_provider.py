@@ -26,11 +26,17 @@ from tests.integration_tests.conftest import LIVE, PROVIDER, SESSION, SESSION_LA
 PORT = 8080
 pytestmark = [LIVE, pytest.mark.asyncio(loop_scope="module")]
 # Docker Hub, which the restricted sandboxes pull their test images from.
+# registry-1.docker.io redirects layer blobs; the target depends on the
+# client's network. From this environment, python:3.12-slim redirected every
+# blob to the S3 host below. Other clients are sent to the CDN or R2 hosts.
 DOCKER_HUB = (
     "registry-1.docker.io",
     "auth.docker.io",
+    "index.docker.io",
     "production.cloudflare.docker.com",
     "production.cloudfront.docker.com",
+    "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
+    "docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com",
 )
 PYTHON_IMAGE = "python:3.12-slim"
 FETCH = (
