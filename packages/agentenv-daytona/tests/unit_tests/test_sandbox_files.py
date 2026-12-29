@@ -49,6 +49,7 @@ def make(
             block_all=bool(sent["block_all"]),
             domains=sent.get("allow_domains"),
             cidrs=sent.get("allow_cidrs", ()),
+            passthrough=sent.get("passthrough_domains", ()),
         )
 
     async def read_raw() -> FakeRaw:

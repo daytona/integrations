@@ -752,7 +752,9 @@ async def test_reconnect_widens_a_restricted_allowlist_to_a_new_preview_domain()
     assert "*.moved.proxy-z.example" in again.network_policy.allow_hosts
     assert raw.policy.desired is not None
     assert "*.moved.proxy-z.example" in (raw.policy.desired.allow_domains or ())
-    assert raw.policy.desired.passthrough_domains == (raw.policy.desired.allow_domains or ())
+    update = raw.policy_updates[-1]
+    assert update["passthrough_domains"] == update["allow_domains"]
+    assert raw.policy.desired.passthrough_domains == tuple(update["passthrough_domains"])
 
 
 async def test_close_closes_the_client() -> None:
