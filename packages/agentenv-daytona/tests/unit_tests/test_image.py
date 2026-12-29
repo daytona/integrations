@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import re
-from importlib import resources
 from typing import Any
 
 import pytest
@@ -48,7 +46,6 @@ def test_the_image_builds_on_daytonas_base_and_installs_docker_engine_compose_an
         "docker-compose-plugin",
         "sudo",
         "curl",
-        "jq",
     ):
         assert package in dockerfile
 
@@ -67,16 +64,12 @@ def test_docker_storage_is_left_empty_so_daytona_prepares_it() -> None:
     )
 
 
-def test_the_runc_shim_and_its_container_ca_script_are_installed_from_the_package() -> None:
+def test_the_recipe_does_not_install_a_runc_ca_shim() -> None:
     dockerfile = host_image().to_dockerfile()
-    for name, target in (
-        ("runc", "/usr/local/bin/runc"),
-        ("container-ca", "/usr/local/lib/agentenv-daytona/container-ca"),
-    ):
-        shipped = resources.files("agentenv_daytona").joinpath("host", name).read_bytes()
-        encoded = re.search(rf"echo (\S+) \| base64 -d > {re.escape(target)}", dockerfile)
-        assert encoded is not None and base64.b64decode(encoded.group(1)) == shipped
-    assert "chmod 0755 /usr/local/bin/runc" in dockerfile
+
+    assert "/usr/local/bin/runc" not in dockerfile
+    assert "container-ca" not in dockerfile
+    assert "jq" not in dockerfile
 
 
 def test_the_recipe_is_one_layer_and_versioned() -> None:

@@ -53,15 +53,14 @@ def policy_input(policy: NetworkPolicy) -> NetworkPolicyInput:
         return {"block_all": False}
     restricted: NetworkPolicyInput = {"block_all": True}
     if policy.allow_hosts:
-        restricted["allow_domains"] = list(policy.allow_hosts)
+        hosts = list(policy.allow_hosts)
+        restricted["allow_domains"] = hosts
+        # Relay TLS by SNI so the sandbox and its containers see the upstream certificate.
+        # Daytona Secrets need termination, and this provider attaches none.
+        restricted["passthrough_domains"] = list(hosts)
     if policy.allow_cidrs:
         restricted["allow_cidrs"] = list(policy.allow_cidrs)
     return restricted
-
-
-def intercepts_https(policy: NetworkPolicy | None) -> bool:
-    """Whether Daytona's egress proxy re-signs the sandbox's HTTPS: it does under a hostname allowlist."""
-    return policy is not None and policy.restricts_egress and bool(policy.allow_hosts)
 
 
 def policy_from_info(info: Any) -> NetworkPolicy | None:

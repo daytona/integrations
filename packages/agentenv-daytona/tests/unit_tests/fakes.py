@@ -151,6 +151,7 @@ def policy_info(
     block_all: bool = False,
     domains: Sequence[str] | None = None,
     cidrs: Sequence[str] = (),
+    passthrough: Sequence[str] = (),
     revision: int = 1,
     status: str = "applied",
     proxy: bool = False,
@@ -163,6 +164,7 @@ def policy_info(
         allow_cidrs=tuple(cidrs),
         allow_domains=None if domains is None else tuple(domains),
         outbound_proxy=OutboundProxy(url="https://proxy.example:443") if proxy else None,
+        passthrough_domains=tuple(passthrough),
     )
     return NetworkPolicyInfo(
         desired=desired,
@@ -249,6 +251,7 @@ class FakeRaw:
             block_all=bool(network_policy.get("block_all")),
             domains=network_policy.get("allow_domains"),
             cidrs=network_policy.get("allow_cidrs", ()),
+            passthrough=network_policy.get("passthrough_domains", ()),
             revision=self.policy.desired_revision + 1,
         )
         return self.policy
@@ -384,6 +387,7 @@ class FakeV2:
                     block_all=bool(network_policy.get("block_all")),
                     domains=network_policy.get("allow_domains"),
                     cidrs=network_policy.get("allow_cidrs", ()),
+                    passthrough=network_policy.get("passthrough_domains", ()),
                 )
         if root.create_hook is not None:
             result = root.create_hook(call, raw)
