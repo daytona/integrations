@@ -195,7 +195,7 @@ export class Daytona {
 
   /**
    * Start a stopped sandbox (or resume a paused one) and wait until it's
-   * running. Without free capacity the start waits for some, for up to
+   * running. Without free capacity the start waits for it, for up to
    * `queueTimeoutSeconds` (1 to 86400; default: up to 24 hours) and also after
    * `waitTimeoutMs`, which only bounds this call. `stopSandbox` cancels it.
    */
