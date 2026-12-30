@@ -1,0 +1,19 @@
+apps/opencode-workspaces-plugin/.opencode/plugin/daytona/index.ts
+  s_b9b15bede04905::t_f43e73d09bdf97 18,335-343,365
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "fee1b515bee8fa68fb2d47218a556f4f97dae9e1",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
