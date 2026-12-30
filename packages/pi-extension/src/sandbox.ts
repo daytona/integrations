@@ -23,8 +23,8 @@
 import {
   DaytonaConflictError,
   DaytonaConnectionError,
+  DaytonaError,
   DaytonaNotFoundError,
-  DaytonaServiceUnavailableError,
   DaytonaTimeoutError,
 } from '@daytona/sdk'
 import { QueueTimeoutError, SandboxTerminalStateError } from '@daytona/sdk/v2'
@@ -68,6 +68,17 @@ function isResting(sandbox: Sandbox): boolean {
 }
 
 /**
+ * A failed read worth repeating, by the rule the SDK's own waits follow: no answer, a 429
+ * other than an exhausted quota, or a 5xx other than 501.
+ */
+function isPassing(err: unknown): boolean {
+  if (err instanceof DaytonaConnectionError || err instanceof DaytonaTimeoutError) return true
+  const status = err instanceof DaytonaError ? (err.statusCode ?? 0) : 0
+  if (status === 429) return (err as DaytonaError).code !== 'LIMIT_EXCEEDED'
+  return status >= 500 && status !== 501
+}
+
+/**
  * Wait until the sandbox settles into started, stopped, or paused, following a
  * start or resume Daytona has already accepted until it ends. While there is no
  * capacity such a start waits on the server, and `startPending` says so whatever
@@ -92,11 +103,7 @@ async function settle(sandbox: Sandbox, deadline: number): Promise<void> {
         await sandbox.refreshData()
       } catch (err) {
         // The start goes on through a passing read failure: the next read decides.
-        const passing =
-          err instanceof DaytonaConnectionError ||
-          err instanceof DaytonaTimeoutError ||
-          err instanceof DaytonaServiceUnavailableError
-        if (!passing) throw err
+        if (!isPassing(err)) throw err
       }
       continue
     }

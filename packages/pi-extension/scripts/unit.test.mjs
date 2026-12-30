@@ -199,7 +199,7 @@ test('ensureRunning: a start already pending is waited for, not requested again'
     const sandbox = fakeSandbox({ state: 'stopped', startPending: true })
     let reads = 0
     sandbox.refreshData = async () => {
-      if (++reads === 2) throw new v2.ServiceUnavailableError('try later')
+      if (++reads === 2) throw new v2.InternalServerError('bad gateway', { statusCode: 502 })
       if (reads === 3) Object.assign(sandbox, { state: 'started', startPending: false })
     }
     await sandboxMod.ensureRunning(sandbox)
