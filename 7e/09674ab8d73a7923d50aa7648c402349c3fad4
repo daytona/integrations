@@ -1,0 +1,31 @@
+packages/convex/README.md
+  s_b9b15bede04905::t_d5e4be9efbd98c 121-123
+packages/convex/src/client/index.ts
+  s_b9b15bede04905::t_b9dd9956da0398 82,84-88,196-201,204-208
+packages/convex/src/component/_generated/component.ts
+  s_b9b15bede04905::t_29f5fb33085416 260,410
+packages/convex/src/component/component.test.ts
+  s_b9b15bede04905::t_3932957fd958f1 5,144,716-821
+packages/convex/src/component/daytona.ts
+  s_b9b15bede04905::t_60e00ad78374a6 25,69-82,345,352-356,367-379,427,431-488,494-496,500,502,505-506,511-534,773-793
+packages/convex/src/component/sandboxes.ts
+  s_b9b15bede04905::t_77adf828efd3dc 285-299,396-400,435,464,510-514,518,523
+packages/convex/src/component/types.ts
+  s_b9b15bede04905::t_7a435c9f05d971 113-118,122-129,168
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7e09674ab8d73a7923d50aa7648c402349c3fad4",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
