@@ -1,0 +1,33 @@
+packages/n8n-nodes-daytona/README.md
+  s_b9b15bede04905::t_ca4f65acbf85ba 105-106
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/image/getMany.operation.ts
+  s_b9b15bede04905::t_c66614fd931e54 85
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/create.operation.ts
+  s_b9b15bede04905::t_6a4e6a69cb38b3 9-13,237-245,326,361-368,421
+packages/n8n-nodes-daytona/nodes/Daytona/v2/actions/sandbox/transition.ts
+  s_b9b15bede04905::t_34b77933c760fe 9-15,29-31,86-98,130-140,147,152-166,179-192
+packages/n8n-nodes-daytona/nodes/Daytona/v2/helpers/constants.ts
+  s_b9b15bede04905::t_fd14eb94a65ac5 82-94,104-113
+packages/n8n-nodes-daytona/nodes/Daytona/v2/helpers/sandbox.ts
+  s_b9b15bede04905::t_b7f6cd60fe7cec 7,11-13,52-53,111,143-152,200,207-211,215-305
+packages/n8n-nodes-daytona/nodes/Daytona/v2/helpers/types.ts
+  s_b9b15bede04905::t_995f98045ccbad 42,52-58,73-76
+packages/n8n-nodes-daytona/tests/v2/operations.test.ts
+  s_b9b15bede04905::t_5e52ae14dde1b3 190-238,348-501
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ea6b0e3bedd7f091ca50fb9a5fb857e8f27be9dc",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
