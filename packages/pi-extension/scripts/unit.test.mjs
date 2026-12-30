@@ -199,10 +199,11 @@ test('ensureRunning: a start already pending is waited for, not requested again'
     const sandbox = fakeSandbox({ state: 'stopped', startPending: true })
     let reads = 0
     sandbox.refreshData = async () => {
-      if (++reads === 3) Object.assign(sandbox, { state: 'started', startPending: false })
+      if (++reads === 2) throw new v2.ServiceUnavailableError('try later')
+      if (reads === 3) Object.assign(sandbox, { state: 'started', startPending: false })
     }
     await sandboxMod.ensureRunning(sandbox)
-    assert.equal(reads, 3)
+    assert.equal(reads, 3, 'a failed read does not end the wait')
     assert.deepEqual(sandbox.calls, [])
   } finally {
     Object.assign(sandboxMod.PENDING_START_POLL, saved)
@@ -229,8 +230,14 @@ test('ensureRunning: a refused start joins the one that got there first; any oth
   const conflict = () => new v2.ConflictError('sandbox start already in progress', { statusCode: 409, code: 'CONFLICT' })
   const joined = fakeSandbox({ state: 'stopped', settlesTo: 'started' })
   joined.start = async () => {
-    joined.state = 'creating'
     throw conflict()
+  }
+  // Only the read after the refusal shows the other start, still waiting for capacity.
+  joined.refreshData = async () => {
+    Object.assign(joined, { state: 'creating', startPending: true })
+  }
+  joined.wait = async () => {
+    Object.assign(joined, { state: 'started', startPending: false })
   }
   await sandboxMod.ensureRunning(joined)
   assert.equal(joined.state, 'started')

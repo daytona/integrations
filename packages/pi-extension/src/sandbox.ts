@@ -20,7 +20,13 @@
 
 // These error classes come from the root on purpose: they match the v2 errors
 // too, including ones from a second loaded copy of the SDK (jiti can load one).
-import { DaytonaConflictError, DaytonaNotFoundError, DaytonaTimeoutError } from '@daytona/sdk'
+import {
+  DaytonaConflictError,
+  DaytonaConnectionError,
+  DaytonaNotFoundError,
+  DaytonaServiceUnavailableError,
+  DaytonaTimeoutError,
+} from '@daytona/sdk'
 import { QueueTimeoutError, SandboxTerminalStateError } from '@daytona/sdk/v2'
 import type { ProcessResult, Sandbox, SandboxState } from '@daytona/sdk/v2'
 
@@ -82,7 +88,16 @@ async function settle(sandbox: Sandbox, deadline: number): Promise<void> {
     }
     if (isResting(sandbox)) {
       await new Promise((resolve) => setTimeout(resolve, Math.min(PENDING_START_POLL.intervalMs, left)))
-      await sandbox.refreshData()
+      try {
+        await sandbox.refreshData()
+      } catch (err) {
+        // The start goes on through a passing read failure: the next read decides.
+        const passing =
+          err instanceof DaytonaConnectionError ||
+          err instanceof DaytonaTimeoutError ||
+          err instanceof DaytonaServiceUnavailableError
+        if (!passing) throw err
+      }
       continue
     }
     try {
@@ -111,8 +126,10 @@ export async function ensureRunning(sandbox: Sandbox): Promise<void> {
   await settle(sandbox, deadline)
   if (isResting(sandbox)) {
     try {
-      if (sandbox.state === 'paused') await sandbox.resume({ timeoutSeconds: LIFECYCLE_TIMEOUT_SECONDS })
-      else await sandbox.start({ timeoutSeconds: LIFECYCLE_TIMEOUT_SECONDS })
+      // What settling left of the budget; at least a second, because 0 means no deadline to the SDK.
+      const timeoutSeconds = Math.max(1, Math.ceil((deadline - Date.now()) / 1000))
+      if (sandbox.state === 'paused') await sandbox.resume({ timeoutSeconds })
+      else await sandbox.start({ timeoutSeconds })
       return
     } catch (err) {
       // A 409 is also the answer when another start got there first (parallel tool
