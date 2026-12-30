@@ -196,6 +196,10 @@ describe('Sandbox.Create', () => {
 			'boot_timed_out',
 			/is failed: it was placed but did not finish booting in time \(boot_timed_out\)/,
 		],
+		[
+			'image_build_timed_out',
+			/is failed: the image build it waited for timed out \(image_build_timed_out\)/,
+		],
 	])('explains a create that ended with %s', async (error, message) => {
 		const fake = createFakeContext({
 			parameters: { ...createParams, additionalFields: { queueTimeoutSeconds: 30 } },
