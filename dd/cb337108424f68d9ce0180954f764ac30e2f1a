@@ -1,0 +1,23 @@
+apps/inngest-agentkit-coding-agent/README.md
+  s_b9b15bede04905::t_fa36a3c92b0c58 20
+apps/inngest-agentkit-coding-agent/package-lock.json
+  s_b9b15bede04905::t_c07ff869cd220d 12,375-377,384-386,393-395,400-402,1268-1270,3601-3603,3641-3643
+apps/inngest-agentkit-coding-agent/package.json
+  s_b9b15bede04905::t_3638548eb5d4e2 21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ddcb337108424f68d9ce0180954f764ac30e2f1a",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
