@@ -8,7 +8,7 @@ This package provides the `DaytonaDataAnalysisTool` - LangChain tool integration
 pip install -U langchain-daytona-data-analysis
 ```
 
-Requires Python 3.10+. This release uses the Daytona v2 API through the Daytona SDK (`daytona>=2.16,<3`).
+Requires Python 3.10+. This release uses the Daytona v2 API through the Daytona SDK (`daytona>=2.20,<3`).
 
 Staying on the Daytona v0 API: the v2 API runs on Daytona Cloud only and has no custom API URL. If you need the v0 API (`daytona.v0`), stay on the previous major release: `pip install "langchain-daytona-data-analysis<2"`. For a custom API URL (self-hosted Daytona), use the last release built on Daytona SDK 0.x: `pip install "langchain-daytona-data-analysis<1"`. See [Migrating from 1.x](#migrating-from-1x) for what changed.
 
