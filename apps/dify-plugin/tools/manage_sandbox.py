@@ -1,6 +1,9 @@
+import asyncio
 from collections.abc import Generator
 from typing import Any
 
+from daytona import DaytonaConflictError, DaytonaTimeoutError
+from daytona.v2 import QueueTimeoutError, SandboxTerminalStateError
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
@@ -18,6 +21,43 @@ TRANSITIONAL_STATES = ("queued", "creating", "starting", "stopping", "pausing")
 # One budget for the whole call (settling a transition, then the action): Dify gives a
 # tool call 180 seconds.
 LIFECYCLE_TIMEOUT_SECONDS = 150
+
+PENDING_START_POLL_SECONDS = 2
+
+
+async def settle(sandbox: Any, deadline: Deadline) -> None:
+    """Let a start, stop or pause in progress (or one just made: reads can lag behind it)
+    finish; Daytona refuses lifecycle actions in between.
+
+    A start accepted without capacity waits on the server, and `start_pending` says so
+    whatever `state` reads (`stopped` included).
+    """
+    followed = sandbox.start_pending
+    try:
+        while sandbox.start_pending or sandbox.state in TRANSITIONAL_STATES:
+            if sandbox.state in ("stopped", "paused"):
+                if deadline.left() <= PENDING_START_POLL_SECONDS:
+                    raise DaytonaTimeoutError("the start is still pending")
+                await asyncio.sleep(PENDING_START_POLL_SECONDS)
+                await sandbox.refresh_data()
+            else:
+                await sandbox.wait(until=["stopped", "paused", "started"], timeout=deadline.left())
+    except DaytonaTimeoutError as e:
+        if not sandbox.start_pending:
+            raise
+        raise ValueError(
+            f"Sandbox '{sandbox.id}' is still waiting for capacity to start. It starts when "
+            "capacity frees up; action 'stop' cancels the start."
+        ) from e
+    if followed and sandbox.state != "started" and sandbox.last_error == "QUEUE_TIMEOUT":
+        raise queue_timeout(sandbox)
+
+
+def queue_timeout(sandbox: Any) -> ValueError:
+    return ValueError(
+        f"Daytona found no capacity for sandbox '{sandbox.id}' in time. It is "
+        f"{sandbox.state} with its data kept; start or resume it again later."
+    )
 
 
 class ManageSandboxTool(Tool):
@@ -44,13 +84,11 @@ class ManageSandboxTool(Tool):
         async def manage(daytona: Any) -> str:
             deadline = Deadline(LIFECYCLE_TIMEOUT_SECONDS)
             sandbox = await get_sandbox(daytona, sandbox_id)
-            if sandbox.state in TRANSITIONAL_STATES:
-                # Let a start, stop or pause in progress (or one just made: reads can lag
-                # behind it) settle first; Daytona refuses lifecycle actions in between.
-                await sandbox.wait(
-                    until=["stopped", "paused", "started"], timeout=deadline.left()
-                )
-            if sandbox.state == TARGET_STATES[action]:
+            # A stop cancels a start that waits for capacity, so it does not wait for it.
+            cancels_start = action == "stop" and sandbox.start_pending
+            if not cancels_start:
+                await settle(sandbox, deadline)
+            if sandbox.state == TARGET_STATES[action] and not cancels_start:
                 return sandbox.state
             if action != "start" and sandbox.persistent is False:
                 raise ValueError(
@@ -63,7 +101,18 @@ class ManageSandboxTool(Tool):
                     "start it."
                 )
             # start discards the memory of a paused sandbox; resume keeps it.
-            await getattr(sandbox, action)(timeout=deadline.left())
+            try:
+                await getattr(sandbox, action)(timeout=deadline.left())
+            except QueueTimeoutError as e:
+                raise queue_timeout(sandbox) from e
+            except DaytonaConflictError as e:
+                # A refused start can mean that another one got there first: join it.
+                if isinstance(e, SandboxTerminalStateError) or action not in ("start", "resume"):
+                    raise
+                await sandbox.refresh_data()
+                await settle(sandbox, deadline)
+                if sandbox.state != "started":
+                    raise
             return sandbox.state
 
         state = run(self.runtime.credentials, manage)

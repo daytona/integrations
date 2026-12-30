@@ -32,7 +32,7 @@ Dify plugin for [Daytona](https://www.daytona.io/), secure sandbox infrastructur
 
 4. Optional: set **Default Image** to the name or `img_` ID of an image registered in your Daytona project (for example `daytona-base`, Daytona's minimal default image, which starts fastest). The plugin then creates sandboxes from it whenever a tool call names no image of its own.
 
-The plugin uses the Daytona v2 API (`daytona>=2.16,<3`). Sandboxes run as `root` with the home directory `/root` on the default image; relative paths in the file tools resolve against the home directory.
+The plugin uses the Daytona v2 API (`daytona>=2.20,<3`). Sandboxes run as `root` with the home directory `/root` on the default image; relative paths in the file tools resolve against the home directory.
 
 **Daytona v0 and self-hosted Daytona.** Version 0.2.0 and later only work with Daytona Cloud through the v2 API. Sandboxes created with an earlier version of the plugin (Daytona v0) are not reachable by those versions, and upgrading does not delete them: a v0 sandbox from this plugin auto-stops but keeps its disk. Delete the ones you no longer need with **Destroy Sandbox** before upgrading, or afterwards in the [Daytona Dashboard](https://app.daytona.io/dashboard). To keep using the Daytona v0 API, stay on plugin version 0.1.0: install [`daytona-0.1.0.difypkg`](https://github.com/langgenius/dify-plugins/raw/c084466a2212389d32c7c4390e27b21c6bc7af34/daytonaio/daytona/daytona-0.1.0.difypkg) as a local package. For a custom API URL (self-hosted Daytona), stay on plugin version 0.0.2, the last one built on Daytona SDK 0.x: install [`daytona-0.0.2.difypkg`](https://github.com/langgenius/dify-plugins/raw/20e73d44d55b28f288462a8518b6811210fc1215/daytonaio/daytona/daytona-0.0.2.difypkg).
 
@@ -64,7 +64,7 @@ Use **List Files**, **Read File**, **Write File**, **Search Files**, and **Find 
 
 Use **List Sandboxes** to see what exists, and **Manage Sandbox** to change a sandbox's state:
 
-- `stop` keeps the sandbox's disk; its processes end..
+- `stop` keeps the sandbox's disk; its processes end. It also cancels a start that is still waiting for capacity.
 - `start` starts a stopped (or paused) sandbox.
 - `pause` keeps the disk, memory, and running processes.
 - `resume` continues a paused sandbox where it left off.

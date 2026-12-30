@@ -97,6 +97,8 @@ def make_sandbox(
     sandbox.id = sandbox_id
     sandbox.name = sandbox_id
     sandbox.state = state
+    sandbox.start_pending = False
+    sandbox.last_error = None
     sandbox.persistent = persistent
     sandbox.fs = create_autospec(AsyncFileSystemService, instance=True)
     sandbox.process = create_autospec(AsyncProcessService, instance=True)

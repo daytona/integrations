@@ -1,2 +1,2 @@
 dify_plugin>=0.11.1,<0.12
-daytona>=2.16,<3
+daytona>=2.20,<3

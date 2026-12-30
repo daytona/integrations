@@ -6,6 +6,7 @@ from daytona.v2 import (
     DISABLED,
     AuthenticationError,
     ClientTimeoutError,
+    ConflictError,
     ConnectionError,
     ForbiddenError,
     InterpreterError,
@@ -14,6 +15,7 @@ from daytona.v2 import (
     InterpreterProcess,
     InterpreterResult,
     PreviewLink,
+    QueueTimeoutError,
     RateLimitError,
     Resources,
     ServiceUnavailableError,
@@ -416,6 +418,101 @@ def test_manage_sandbox_waits_for_a_transition_within_one_budget(
     sandbox.wait.assert_awaited_once_with(until=["stopped", "paused", "started"], timeout=150)
     # The action gets what the wait left of the 150 s, not a second 150 s.
     getattr(sandbox, method).assert_awaited_once_with(timeout=50)
+
+
+@pytest.fixture
+def quick_polls(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("tools.manage_sandbox.PENDING_START_POLL_SECONDS", 0.001)
+
+
+def pending_start(sandbox: Any, *, state: str, ends: str, last_error: str | None = None) -> None:
+    sandbox.state = state
+    sandbox.start_pending = True
+
+    async def end(**_: Any) -> None:
+        sandbox.state, sandbox.start_pending, sandbox.last_error = ends, False, last_error
+
+    sandbox.wait.side_effect = end
+    sandbox.refresh_data.side_effect = end
+
+
+@pytest.mark.usefixtures("quick_polls")
+@pytest.mark.parametrize("state", ["creating", "stopped"])
+def test_manage_sandbox_start_waits_for_a_pending_start(client: Any, state: str) -> None:
+    sandbox = sandbox_of(client)
+    pending_start(sandbox, state=state, ends="started")
+    out = invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})
+    assert out["json"]["state"] == "started"
+    sandbox.start.assert_not_called()
+
+
+@pytest.mark.usefixtures("quick_polls")
+def test_manage_sandbox_reports_a_pending_start_that_found_no_capacity(client: Any) -> None:
+    sandbox = sandbox_of(client)
+    pending_start(sandbox, state="creating", ends="stopped", last_error="QUEUE_TIMEOUT")
+    with pytest.raises(ValueError, match="no capacity"):
+        invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})
+    sandbox.start.assert_not_called()
+
+
+def test_manage_sandbox_reports_its_own_start_that_found_no_capacity(client: Any) -> None:
+    sandbox = sandbox_of(client)
+    sandbox.state = "stopped"
+    sandbox.start.side_effect = QueueTimeoutError("sbx_test", "stopped", operation="start")
+    with pytest.raises(ValueError, match="no capacity"):
+        invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})
+
+
+def test_manage_sandbox_says_a_start_still_waits_when_the_budget_runs_out(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tools.manage_sandbox.LIFECYCLE_TIMEOUT_SECONDS", 1)
+    sandbox = sandbox_of(client)
+    sandbox.state = "stopped"
+    sandbox.start_pending = True
+    with pytest.raises(ValueError, match="still waiting for capacity"):
+        invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})
+
+
+@pytest.mark.parametrize("state", ["creating", "stopped"])
+def test_manage_sandbox_stop_cancels_a_pending_start(client: Any, state: str) -> None:
+    sandbox = sandbox_of(client)
+    sandbox.state = state
+    sandbox.start_pending = True
+    out = invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "stop"})
+    sandbox.stop.assert_awaited_once()
+    sandbox.wait.assert_not_called()
+    assert out["json"]["state"] == "stopped"
+
+
+def test_manage_sandbox_joins_the_start_that_refused_its_own(client: Any) -> None:
+    sandbox = sandbox_of(client)
+    sandbox.state = "stopped"
+    refusal = ConflictError("sandbox start already in progress", status_code=409, code="CONFLICT")
+
+    async def refuse(**_: Any) -> None:
+        pending_start(sandbox, state="creating", ends="started")
+        sandbox.refresh_data.side_effect = None
+        raise refusal
+
+    sandbox.start.side_effect = refuse
+    out = invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})
+    assert out["json"]["state"] == "started"
+    sandbox.start.assert_awaited_once()
+
+    sandbox.state = "stopped"
+    sandbox.start.side_effect = refusal
+    with pytest.raises(ConflictError):
+        invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})
+
+
+def test_create_sandbox_that_found_no_capacity_is_deleted_and_explained(client: Any) -> None:
+    client.create_from_build.side_effect = QueueTimeoutError(
+        "sbx_queued", "error", raw_state="failed", reason="queue_timed_out", operation="create"
+    )
+    with pytest.raises(ValueError, match="no capacity"):
+        invoke(CreateSandboxTool, {})
+    client.delete.assert_awaited_once_with("sbx_queued")
 
 
 def test_manage_sandbox_action_already_done_is_a_no_op(client: Any) -> None:
