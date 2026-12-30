@@ -15,6 +15,7 @@ from daytona.v2 import (
     ImageNotFoundError,
     ProcessNotFoundError,
     ProtectedProcessError,
+    QueueTimeoutError,
     SandboxTerminalStateError,
     SessionEndedError,
     SessionNotFoundError,
@@ -60,6 +61,10 @@ def map_error(error: DaytonaError, action: str) -> DaytonaSandboxError:
     if isinstance(error, (DaytonaNotFoundError, DaytonaGoneError)):
         return DaytonaSandboxTerminalError(
             f"The sandbox is gone (it may have been deleted) while {action}: {error}"
+        )
+    if isinstance(error, QueueTimeoutError):
+        return DaytonaSandboxTerminalError(
+            f"Daytona found no capacity in time while {action}; try again later: {error}"
         )
     if isinstance(error, SandboxTerminalStateError):
         return DaytonaSandboxTerminalError(f"The sandbox is unusable while {action}: {error}")

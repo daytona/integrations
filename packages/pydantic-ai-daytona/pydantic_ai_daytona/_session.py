@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import posixpath
@@ -23,6 +24,7 @@ from daytona.v2 import (
     LifecycleAction,
     LifecyclePolicyOptions,
     NetworkPolicyInput,
+    QueueTimeoutError,
     SandboxTerminalStateError,
 )
 from typing_extensions import Self
@@ -47,6 +49,7 @@ DEFAULT_AUTO_STOP_INTERVAL = 15
 platform's auto-stop default, kept as the server-side backstop for orphaned sandboxes."""
 _HOUSEKEEPING_TIMEOUT = 30
 _CONFLICT_SETTLE_SECONDS = 15
+_PENDING_START_POLL_SECONDS = 2.0
 
 
 def network_policy(
@@ -171,6 +174,7 @@ class DaytonaSandboxSession:
 
     async def _resume(self, sandbox: AsyncSandbox) -> None:
         """Bring an attached sandbox to `started`, keeping a paused sandbox's memory."""
+        await self._follow_pending_start(sandbox)
         if sandbox.state in ("stopping", "pausing"):
             # The wait leaves the state it observed on the handle; a fresh read can still lag
             # behind it (a just-paused sandbox reads `pausing` for a moment, verified live).
@@ -189,6 +193,12 @@ class DaytonaSandboxSession:
             except DaytonaConflictError as conflict:
                 if isinstance(conflict, SandboxTerminalStateError):
                     raise
+                with contextlib.suppress(DaytonaError):  # the wait below reports a lost sandbox
+                    await sandbox.refresh_data()
+                if sandbox.start_pending:
+                    await self._follow_pending_start(sandbox)
+                    if sandbox.state == "started":
+                        return
                 # The read can lag behind a start or resume someone else just made, and the
                 # API refuses to start a sandbox that is no longer stopped (or resume one no
                 # longer paused). Accept the sandbox if it comes up; if it does not come up in
@@ -200,6 +210,41 @@ class DaytonaSandboxSession:
                     raise conflict from None
         elif state != "started":
             await sandbox.wait(until="started", timeout=self._create_timeout)
+
+    async def _follow_pending_start(self, sandbox: AsyncSandbox) -> None:
+        """Wait for a start or resume Daytona has already accepted, instead of requesting another.
+
+        Without capacity it waits on the server, and `start_pending` says so whatever `state`
+        reads (`stopped` included). A second start is refused, and `wait(until="started")` alone
+        does not notice the queue giving up, which puts the sandbox back to rest.
+        """
+        if not sandbox.start_pending:
+            # `last_error` is then an earlier start's: it says nothing against a new one.
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._create_timeout
+        while sandbox.start_pending:
+            left = deadline - loop.time()
+            if left <= 0:
+                raise DaytonaSandboxError(
+                    f"Sandbox {sandbox.id} is still waiting for capacity to start. It starts "
+                    "when capacity frees up; attach again later, or stop it to cancel the start."
+                )
+            if sandbox.state in ("stopped", "paused"):
+                await asyncio.sleep(min(_PENDING_START_POLL_SECONDS, left))
+                await sandbox.refresh_data()
+                continue
+            try:
+                await sandbox.wait(until=["started", "stopped", "paused"], timeout=left)
+            except DaytonaTimeoutError:
+                if loop.time() < deadline:
+                    raise
+        if sandbox.state in ("stopped", "paused") and sandbox.last_error == "QUEUE_TIMEOUT":
+            raise QueueTimeoutError(
+                sandbox.id,
+                sandbox.state,
+                operation="resume" if sandbox.state == "paused" else "start",
+            )
 
     async def _create(self, daytona: AsyncDaytona) -> AsyncSandbox:
         source = self._snapshot
