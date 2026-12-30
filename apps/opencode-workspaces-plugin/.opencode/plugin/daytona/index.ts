@@ -15,19 +15,16 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { Daytona } from '@daytona/sdk'
+import { Daytona, DaytonaConnectionError, DaytonaError, DaytonaTimeoutError } from '@daytona/sdk'
 import {
   ConflictError,
-  ConnectionError,
   ImageNotFoundError,
   NameConflictError,
   NotFoundError,
   PREVIEW_WARNING_SKIP_HEADER,
   PREVIEW_WARNING_SKIP_HEADER_VALUE,
   QueueTimeoutError,
-  RequestTimeoutError,
   SandboxTerminalStateError,
-  ServiceUnavailableError,
 } from '@daytona/sdk/v2'
 import type { ProcessHandle, Sandbox } from '@daytona/sdk/v2'
 import type { PluginInput, WorkspaceAdapter, WorkspaceInfo } from '@opencode-ai/plugin'
@@ -335,6 +332,15 @@ function isSettling(sandbox: Sandbox): boolean {
   return isComingUp(sandbox) || sandbox.state === 'stopping' || sandbox.state === 'pausing'
 }
 
+// A failed read worth repeating, by the rule the SDK's own waits follow: no
+// answer, a 429 other than an exhausted quota, or a 5xx other than 501.
+function isPassing(err: unknown): boolean {
+  if (err instanceof DaytonaConnectionError || err instanceof DaytonaTimeoutError) return true
+  const status = err instanceof DaytonaError ? (err.statusCode ?? 0) : 0
+  if (status === 429) return (err as DaytonaError).code !== 'LIMIT_EXCEEDED'
+  return status >= 500 && status !== 501
+}
+
 // Waits out a transition. A start that is under way is followed instead of
 // requesting another, which Daytona refuses.
 async function settle(sandbox: Sandbox, deadline: number): Promise<void> {
@@ -356,9 +362,7 @@ async function settle(sandbox: Sandbox, deadline: number): Promise<void> {
         await sandbox.refreshData()
       } catch (err) {
         // The start goes on through a passing read failure: the next read decides.
-        const passing =
-          err instanceof ConnectionError || err instanceof RequestTimeoutError || err instanceof ServiceUnavailableError
-        if (!passing) throw err
+        if (!isPassing(err)) throw err
       }
     } else {
       await sandbox.wait({ until: ['started', 'stopped', 'paused'], timeoutSeconds: left / 1000 })
