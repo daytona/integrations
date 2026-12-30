@@ -257,6 +257,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           name?: string;
           persistent?: boolean;
           public?: boolean;
+          queueTimeoutSeconds?: number;
           region?: string;
           snapshot?: string;
           target?: string;
@@ -406,6 +407,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           config: { apiKey: string; apiUrl?: string };
+          queueTimeoutSeconds?: number;
           sandboxId: string;
           waitTimeoutMs?: number;
         },

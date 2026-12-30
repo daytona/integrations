@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
-import { retryPolicy } from "./daytona.js";
+import { retryPolicy, wakePolicy } from "./daytona.js";
 import { decodeStatus } from "./types.js";
 import { initConvexTest } from "./setup.test.js";
 
@@ -141,6 +141,7 @@ const query = (url: string) => Object.fromEntries(new URL(url).searchParams);
 beforeEach(() => {
   // No backoff sleeps in tests: retries happen back to back.
   retryPolicy.baseMs = 0;
+  wakePolicy.pauseMs = 0;
 });
 
 afterEach(() => {
@@ -710,6 +711,112 @@ describe("lifecycle actions", () => {
       "POST ",
       "GET running",
     ]);
+  });
+
+  describe("waiting for capacity", () => {
+    const accepted = { id: SBX, status: "assigned", version: 11, start_pending: true };
+    const pending = (status: string, version = 11) =>
+      sandbox(status, { version, start_pending: true });
+    const settled = (status: string, version: number, extra = {}) =>
+      sandbox(status, { version, start_pending: false, ...extra });
+    const conflict = () =>
+      apiError(409, "CONFLICT", "sandbox start already in progress or state changed");
+
+    /** Reads answer `reads` in order (the last one repeats); a POST answers `post`. */
+    function stubWake(reads: unknown[], post: () => Response = () => json(accepted, 202)) {
+      let n = 0;
+      const { calls } = stubFetch([
+        { method: "POST", match: `/sandboxes/${SBX}/`, response: post },
+        {
+          method: "GET",
+          match: `/sandboxes/${SBX}`,
+          response: () => json(reads[Math.min(n++, reads.length - 1)]),
+        },
+      ]);
+      return {
+        calls,
+        posts: () => calls.filter((c) => c.method === "POST").map((c) => new URL(c.url).pathname),
+      };
+    }
+    const start = (extra = {}) =>
+      initConvexTest().action(api.sandboxes.start, { config, sandboxId: SBX, ...extra });
+
+    test("a queued start is followed; reads from before it are ignored", async () => {
+      const { calls, posts } = stubWake([
+        settled("stopped", 10, { last_error: "QUEUE_TIMEOUT" }), // decides to start
+        settled("stopped", 10, { last_error: "QUEUE_TIMEOUT" }), // a lagging read
+        settled("running", 9), // an even older one
+        pending("stopped", 12),
+        settled("running", 14),
+      ]);
+      expect((await start()).state).toBe("started");
+      expect(posts()).toEqual([`/sandboxes/${SBX}/start`]);
+      expect(calls).toHaveLength(6);
+      expect(query(calls[2].url)).toEqual({ wait: "running", timeout_ms: "5000" });
+    });
+
+    test("a start already pending is followed, not requested again", async () => {
+      for (const status of ["stopped", "paused", "stopping", "assigned"]) {
+        const { posts } = stubWake([pending(status), pending(status), settled("running", 12)]);
+        expect((await start()).state).toBe("started");
+        expect(posts()).toEqual([]);
+      }
+    });
+
+    test("no capacity in time is reported as QUEUE_TIMEOUT and recorded", async () => {
+      for (const [status, verb] of [["stopped", "start"], ["paused", "resume"]] as const) {
+        const t = initConvexTest();
+        await t.mutation(internal.sandboxes.upsertSandbox, { sandboxId: SBX, state: status });
+        const { calls } = stubWake([
+          settled(status, 10),
+          settled(status, 12, { last_error: "QUEUE_TIMEOUT" }),
+        ]);
+        await expect(
+          t.action(api.sandboxes.start, { config, sandboxId: SBX, queueTimeoutSeconds: 30 }),
+        ).rejects.toThrow(/no free capacity in time \(QUEUE_TIMEOUT\)/);
+        const post = calls.find((c) => c.method === "POST")!;
+        expect(post.url).toBe(`${API}/sandboxes/${SBX}/${verb}`);
+        expect(JSON.parse(post.body!)).toEqual({ queue_timeout_seconds: 30 });
+        expect(await t.query(api.sandboxes.get, { sandboxId: SBX })).toMatchObject({
+          state: status,
+          lastError: expect.stringMatching(/QUEUE_TIMEOUT/),
+        });
+      }
+    });
+
+    test("a refused start joins the one that got there first; other refusals stand", async () => {
+      const joined = stubWake(
+        [settled("stopped", 10), pending("assigned"), settled("running", 12)],
+        conflict,
+      );
+      expect((await start()).state).toBe("started");
+      expect(joined.posts()).toHaveLength(1);
+
+      stubWake([settled("stopped", 10)], conflict);
+      await expect(start()).rejects.toThrow(/409 CONFLICT/);
+    });
+
+    test("a start still waiting when the call gives up is not reported as lost", async () => {
+      stubWake([settled("stopped", 10), pending("assigned")]);
+      await expect(start({ waitTimeoutMs: 20 })).rejects.toThrow(/The start still stands/);
+    });
+
+    test("queueTimeoutSeconds is validated, and bounds a create too", async () => {
+      await expect(start({ queueTimeoutSeconds: 0 })).rejects.toThrow(/from 1 to 86400/);
+
+      const { calls } = stubFetch([
+        { method: "POST", match: `${API}/sandboxes`, response: () => json(createOperation, 202) },
+        {
+          method: "GET",
+          match: `/sandboxes/${SBX}`,
+          response: () => json(sandbox("failed", { error: "queue_timed_out" })),
+        },
+      ]);
+      await expect(
+        initConvexTest().action(api.sandboxes.create, { config, queueTimeoutSeconds: 30 }),
+      ).rejects.toThrow(/no free capacity for it in time \(queue_timed_out\).*use a new key/);
+      expect(JSON.parse(calls[0].body!).create_timeout_seconds).toBe(30);
+    });
   });
 
   test("start of a deleted sandbox fails clearly and records the error", async () => {
