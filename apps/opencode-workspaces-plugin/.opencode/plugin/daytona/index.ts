@@ -17,11 +17,13 @@ import { join } from 'node:path'
 
 import { Daytona } from '@daytona/sdk'
 import {
+  ConflictError,
   ImageNotFoundError,
   NameConflictError,
   NotFoundError,
   PREVIEW_WARNING_SKIP_HEADER,
   PREVIEW_WARNING_SKIP_HEADER_VALUE,
+  QueueTimeoutError,
   SandboxTerminalStateError,
 } from '@daytona/sdk/v2'
 import type { ProcessHandle, Sandbox } from '@daytona/sdk/v2'
@@ -308,14 +310,70 @@ async function findSandbox(config: WorkspaceInfo): Promise<Sandbox | undefined> 
   return await d.get(match.id)
 }
 
+// How long target() waits for its sandbox to come up.
+const START_TIMEOUT_SECONDS = 180
+const PENDING_START_POLL_MS = 2_000
+
+function isStarted(sandbox: Sandbox): boolean {
+  return sandbox.state === 'started'
+}
+
+function isResting(sandbox: Sandbox): boolean {
+  return sandbox.state === 'stopped' || sandbox.state === 'paused'
+}
+
+// Whether a start or resume is under way. One Daytona accepted without having
+// capacity waits on the server: startPending says so, whatever the state reads.
+function isComingUp(sandbox: Sandbox): boolean {
+  return sandbox.startPending || ['queued', 'creating', 'starting'].includes(sandbox.state)
+}
+
+// Waits for a start that is under way instead of requesting another, which
+// Daytona refuses.
+async function followStart(sandbox: Sandbox, deadline: number): Promise<void> {
+  while (isComingUp(sandbox)) {
+    const left = deadline - Date.now()
+    if (left <= 0) {
+      throw new Error(
+        `Daytona sandbox ${sandbox.id} is still waiting to start. It starts when capacity frees up; try again shortly.`,
+      )
+    }
+    if (isResting(sandbox)) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(PENDING_START_POLL_MS, left)))
+      await sandbox.refreshData()
+    } else {
+      await sandbox.wait({ until: ['started', 'stopped', 'paused'], timeoutSeconds: left / 1000 })
+    }
+  }
+  if (isResting(sandbox) && sandbox.lastError === 'QUEUE_TIMEOUT') {
+    throw new QueueTimeoutError(sandbox.id, sandbox.state, { operation: 'start' })
+  }
+}
+
 // Bring a stopped (or paused) workspace sandbox back.
 async function ensureSandboxRunning(sandbox: Sandbox): Promise<void> {
-  if (sandbox.state === 'started') return
+  if (isStarted(sandbox)) return
+  const deadline = Date.now() + START_TIMEOUT_SECONDS * 1000
+  if (isComingUp(sandbox)) {
+    debug(`target: waiting for ${sandbox.id} (state=${sandbox.state} startPending=${sandbox.startPending})`)
+    await followStart(sandbox, deadline)
+    if (!isResting(sandbox)) return
+  }
   debug(`target: resuming ${sandbox.id} (state=${sandbox.state})`)
-  if (sandbox.state === 'paused') {
-    await sandbox.resume({ timeoutSeconds: 180 })
-  } else {
-    await sandbox.start({ timeoutSeconds: 180 })
+  try {
+    if (sandbox.state === 'paused') {
+      await sandbox.resume({ timeoutSeconds: START_TIMEOUT_SECONDS })
+    } else {
+      await sandbox.start({ timeoutSeconds: START_TIMEOUT_SECONDS })
+    }
+  } catch (err) {
+    // opencode calls target() in bursts: a 409 can mean another call's start got
+    // there first. Join that one.
+    if (!(err instanceof ConflictError) || err instanceof SandboxTerminalStateError) throw err
+    await sandbox.refreshData()
+    if (!isStarted(sandbox) && !isComingUp(sandbox)) throw err
+    await followStart(sandbox, deadline)
+    if (isResting(sandbox)) throw err
   }
 }
 
