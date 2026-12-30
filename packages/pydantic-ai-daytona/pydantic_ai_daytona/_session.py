@@ -15,9 +15,7 @@ from daytona import (
     AsyncDaytona,
     DaytonaConfig,
     DaytonaConflictError,
-    DaytonaConnectionError,
     DaytonaError,
-    DaytonaServiceUnavailableError,
     DaytonaTimeoutError,
 )
 from daytona.v2 import (
@@ -34,7 +32,13 @@ from typing_extensions import Self
 from ._asyncio import run_to_completion
 from ._errors import GONE_STATES
 from ._errors import DaytonaSandboxAuthError as DaytonaSandboxAuthError
-from ._errors import DaytonaSandboxError, DaytonaSandboxTerminalError, map_error, operation_error
+from ._errors import (
+    DaytonaSandboxError,
+    DaytonaSandboxTerminalError,
+    is_transient,
+    map_error,
+    operation_error,
+)
 from ._execution import CapturedCommand
 from ._execution import DaytonaSandboxExecResult as DaytonaSandboxExecResult
 from ._tool_output import DEFAULT_MAX_BYTES
@@ -234,11 +238,12 @@ class DaytonaSandboxSession:
                 )
             if sandbox.state in ("stopped", "paused"):
                 await asyncio.sleep(min(_PENDING_START_POLL_SECONDS, left))
-                # The start goes on through a passing read failure: the next read decides.
-                with contextlib.suppress(
-                    DaytonaConnectionError, DaytonaServiceUnavailableError, DaytonaTimeoutError
-                ):
+                try:
                     await sandbox.refresh_data()
+                except DaytonaError as error:
+                    # The start goes on through a passing read failure: the next read decides.
+                    if not is_transient(error):
+                        raise
                 continue
             try:
                 await sandbox.wait(until=["started", "stopped", "paused"], timeout=left)

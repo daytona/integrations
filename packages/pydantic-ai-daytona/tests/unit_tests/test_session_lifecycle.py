@@ -9,11 +9,11 @@ from daytona import DaytonaError
 from daytona.v2 import (
     DISABLED,
     ConflictError,
+    InternalServerError,
     NotFoundError,
     QueueTimeoutError,
     RequestTimeoutError,
     SandboxTerminalStateError,
-    ServiceUnavailableError,
 )
 
 from pydantic_ai_daytona import (
@@ -139,7 +139,7 @@ async def test_attach_follows_a_pending_start_through_a_failed_read(
         nonlocal reads
         reads += 1
         if reads == 1:
-            raise ServiceUnavailableError("try later", status_code=503)
+            raise InternalServerError("bad gateway", status_code=502)
         await refresh()
 
     monkeypatch.setattr(sdk.sandbox, "refresh_data", flaky)

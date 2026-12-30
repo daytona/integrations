@@ -4,10 +4,12 @@ import asyncio
 
 from daytona import (
     DaytonaAuthenticationError,
+    DaytonaConnectionError,
     DaytonaError,
     DaytonaForbiddenError,
     DaytonaGoneError,
     DaytonaNotFoundError,
+    DaytonaTimeoutError,
 )
 from daytona.v2 import (
     AsyncSandbox,
@@ -51,6 +53,17 @@ class DaytonaSandboxTerminalError(DaytonaSandboxError):
 
 class DaytonaSandboxAuthError(DaytonaSandboxTerminalError):
     """Daytona rejected the credentials."""
+
+
+def is_transient(error: DaytonaError) -> bool:
+    """A failed read worth repeating, by the rule the SDK's own waits follow: no answer, a 429
+    other than an exhausted quota, or a 5xx other than 501."""
+    if isinstance(error, (DaytonaConnectionError, DaytonaTimeoutError)):
+        return True
+    status = error.status_code or 0
+    if status == 429:
+        return error.code != "LIMIT_EXCEEDED"
+    return status >= 500 and status != 501
 
 
 def map_error(error: DaytonaError, action: str) -> DaytonaSandboxError:
