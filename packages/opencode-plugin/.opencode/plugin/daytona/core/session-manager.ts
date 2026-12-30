@@ -117,6 +117,11 @@ function isTransientError(err: unknown): boolean {
   return typeof status === 'number' && status >= 500 && status !== 501
 }
 
+/** A 429 that clears by waiting: any but an exhausted quota. */
+function isThrottled(err: unknown): boolean {
+  return err instanceof DaytonaError && err.statusCode === 429 && err.code !== 'LIMIT_EXCEEDED'
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -432,7 +437,7 @@ export class DaytonaSessionManager {
         await sleep(PENDING_START_POLL_MS)
         // The start goes on through a passing read failure: the next read decides.
         await sandbox.refreshData().catch((err: unknown) => {
-          if (!isTransientError(err)) throw err
+          if (!isTransientError(err) && !isThrottled(err)) throw err
         })
         continue
       }
