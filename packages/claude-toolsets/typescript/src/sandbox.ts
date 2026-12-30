@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
 
-import { Daytona } from "@daytona/sdk";
+import { Daytona, DaytonaConnectionError, DaytonaError, DaytonaTimeoutError } from "@daytona/sdk";
 import {
   ConflictError,
-  ConnectionError,
   QueueTimeoutError,
   RequestTimeoutError,
   SandboxCreateConnectionError,
   SandboxCreateRequestTimeoutError,
   SandboxTerminalStateError,
-  ServiceUnavailableError,
   type CreateSandboxOptions,
   type LifecyclePolicyOptions,
   type Sandbox,
@@ -147,8 +145,16 @@ const COMING_UP: ReadonlySet<string> = new Set(["queued", "creating", "starting"
 const isStarted = (sandbox: Sandbox): boolean => sandbox.state === "started";
 const isResting = (sandbox: Sandbox): boolean => sandbox.state === "stopped" || sandbox.state === "paused";
 
-const isPassing = (error: unknown): boolean =>
-  error instanceof ConnectionError || error instanceof RequestTimeoutError || error instanceof ServiceUnavailableError;
+/**
+ * A failed read worth repeating, by the rule the SDK's own waits follow: no answer, a 429
+ * other than an exhausted quota, or a 5xx other than 501.
+ */
+const isPassing = (error: unknown): boolean => {
+  if (error instanceof DaytonaConnectionError || error instanceof DaytonaTimeoutError) return true;
+  const status = error instanceof DaytonaError ? (error.statusCode ?? 0) : 0;
+  if (status === 429) return (error as DaytonaError).code !== "LIMIT_EXCEEDED";
+  return status >= 500 && status !== 501;
+};
 
 /**
  * Follow a start or resume Daytona has already accepted until it ends. While no runner has room it

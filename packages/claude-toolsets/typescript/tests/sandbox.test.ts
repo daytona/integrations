@@ -3,13 +3,15 @@ import { createRequire } from "node:module";
 import { Daytona } from "@daytona/sdk";
 import {
   BadRequestError,
+  ClientTimeoutError,
   ConflictError,
   InternalServerError,
+  LimitExceededError,
   QueueTimeoutError,
+  RateLimitError,
   SandboxCreateConnectionError,
   SandboxCreateRequestTimeoutError,
   SandboxTerminalStateError,
-  ServiceUnavailableError,
   type Sandbox,
 } from "@daytona/sdk/v2";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -628,20 +630,35 @@ describe("ensureRunning", () => {
     expect(started(mock)).toEqual(["start"]);
   });
 
-  it("keeps following a pending start through a failed read", async () => {
+  it.each([
+    new InternalServerError("bad gateway", { statusCode: 502 }),
+    new RateLimitError("slow down", { statusCode: 429, code: "RATE_LIMITED" }),
+    new ClientTimeoutError("no answer"),
+  ])("keeps following a pending start through a failed read: %s", async (failure) => {
     vi.useFakeTimers();
     const mock = mockSandbox();
     Object.assign(mock.raw, { state: "stopped", startPending: true });
     let reads = 0;
     mock.raw.refreshData.mockImplementation(async () => {
       reads += 1;
-      if (reads === 2) throw new ServiceUnavailableError("try later", { statusCode: 503 });
+      if (reads === 2) throw failure;
       if (reads === 3) Object.assign(mock.raw, { state: "started", startPending: false });
     });
     const running = ensureRunning(mock.sandbox);
     await vi.runAllTimersAsync();
     await running;
     expect(reads).toBe(3);
+  });
+
+  it("stops following a pending start on a read refused for good", async () => {
+    vi.useFakeTimers();
+    const mock = mockSandbox();
+    Object.assign(mock.raw, { state: "stopped", startPending: true });
+    const refusal = new LimitExceededError("quota", { statusCode: 429, code: "LIMIT_EXCEEDED" });
+    mock.raw.refreshData.mockResolvedValueOnce(undefined).mockRejectedValue(refusal);
+    const outcome = expect(ensureRunning(mock.sandbox)).rejects.toBe(refusal);
+    await vi.runAllTimersAsync();
+    await outcome;
   });
 
   it("stops waiting for a pending start at its own deadline and says the start goes on", async () => {
