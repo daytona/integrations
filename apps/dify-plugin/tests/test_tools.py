@@ -447,6 +447,22 @@ def test_manage_sandbox_start_waits_for_a_pending_start(client: Any, state: str)
 
 
 @pytest.mark.usefixtures("quick_polls")
+def test_manage_sandbox_follows_a_pending_start_through_a_failed_read(client: Any) -> None:
+    sandbox = sandbox_of(client)
+    pending_start(sandbox, state="stopped", ends="started")
+    end, failures = sandbox.refresh_data.side_effect, [ServiceUnavailableError("later", status_code=503)]
+
+    async def flaky() -> None:
+        if failures:
+            raise failures.pop()
+        await end()
+
+    sandbox.refresh_data.side_effect = flaky
+    out = invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})
+    assert out["json"]["state"] == "started"
+
+
+@pytest.mark.usefixtures("quick_polls")
 def test_manage_sandbox_reports_a_pending_start_that_found_no_capacity(client: Any) -> None:
     sandbox = sandbox_of(client)
     pending_start(sandbox, state="creating", ends="stopped", last_error="QUEUE_TIMEOUT")

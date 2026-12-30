@@ -1,8 +1,14 @@
 import asyncio
+import contextlib
 from collections.abc import Generator
 from typing import Any
 
-from daytona import DaytonaConflictError, DaytonaTimeoutError
+from daytona import (
+    DaytonaConflictError,
+    DaytonaConnectionError,
+    DaytonaServiceUnavailableError,
+    DaytonaTimeoutError,
+)
 from daytona.v2 import QueueTimeoutError, SandboxTerminalStateError
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
@@ -39,9 +45,15 @@ async def settle(sandbox: Any, deadline: Deadline) -> None:
                 if deadline.left() <= PENDING_START_POLL_SECONDS:
                     raise DaytonaTimeoutError("the start is still pending")
                 await asyncio.sleep(PENDING_START_POLL_SECONDS)
-                await sandbox.refresh_data()
+                # The start goes on through a passing read failure: the next read decides.
+                with contextlib.suppress(
+                    DaytonaConnectionError, DaytonaServiceUnavailableError, DaytonaTimeoutError
+                ):
+                    await sandbox.refresh_data()
             else:
                 await sandbox.wait(until=["stopped", "paused", "started"], timeout=deadline.left())
+    except QueueTimeoutError as e:
+        raise queue_timeout(sandbox) from e
     except DaytonaTimeoutError as e:
         if not sandbox.start_pending:
             raise
