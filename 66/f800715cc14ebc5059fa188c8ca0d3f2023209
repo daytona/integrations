@@ -1,0 +1,27 @@
+apps/opencode-workspaces-plugin/.opencode/plugin/daytona/index.ts
+  s_b9b15bede04905::t_37cdbb3b3ea039 20,26,313-352,355-361,363-376
+apps/opencode-workspaces-plugin/README.md
+  s_b9b15bede04905::t_c51afb0474c0c0 35
+apps/opencode-workspaces-plugin/package-lock.json
+  s_b9b15bede04905::t_3be227e1ce8fb7 12,366-368,375-377,384-386,391-393,430-432,1632-1649,1657-1659,2085-2093,2104-2106,2109-2110,2114,2116,2120,2207-2209
+apps/opencode-workspaces-plugin/package.json
+  s_b9b15bede04905::t_8b7939659f3649 29
+apps/opencode-workspaces-plugin/test/adapter.test.ts
+  s_b9b15bede04905::t_ca2085ca2bb308 19,46-50,155,159-163,166,441-473
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "66f800715cc14ebc5059fa188c8ca0d3f2023209",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
