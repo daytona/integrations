@@ -13,6 +13,7 @@ from daytona.v2 import (
     QueueTimeoutError,
     RequestTimeoutError,
     SandboxTerminalStateError,
+    ServiceUnavailableError,
 )
 
 from pydantic_ai_daytona import (
@@ -124,6 +125,27 @@ async def test_attach_reports_a_pending_start_that_found_no_capacity(
     assert isinstance(caught.value.__cause__, QueueTimeoutError)
     assert sdk.sandbox.starts == 0
     assert sdk.closed
+
+
+@pytest.mark.usefixtures("quick_polls")
+async def test_attach_follows_a_pending_start_through_a_failed_read(
+    sdk: FakeDaytona, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sdk.sandbox.state = "stopped"
+    sdk.sandbox.start_pending = True
+    refresh, reads = sdk.sandbox.refresh_data, 0
+
+    async def flaky() -> None:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            raise ServiceUnavailableError("try later", status_code=503)
+        await refresh()
+
+    monkeypatch.setattr(sdk.sandbox, "refresh_data", flaky)
+    async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
+        assert reads == 2
+    assert sdk.sandbox.starts == 0
 
 
 async def test_attach_starts_a_sandbox_whose_earlier_start_timed_out(sdk: FakeDaytona) -> None:

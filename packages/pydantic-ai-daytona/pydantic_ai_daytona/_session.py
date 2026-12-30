@@ -15,7 +15,9 @@ from daytona import (
     AsyncDaytona,
     DaytonaConfig,
     DaytonaConflictError,
+    DaytonaConnectionError,
     DaytonaError,
+    DaytonaServiceUnavailableError,
     DaytonaTimeoutError,
 )
 from daytona.v2 import (
@@ -232,7 +234,11 @@ class DaytonaSandboxSession:
                 )
             if sandbox.state in ("stopped", "paused"):
                 await asyncio.sleep(min(_PENDING_START_POLL_SECONDS, left))
-                await sandbox.refresh_data()
+                # The start goes on through a passing read failure: the next read decides.
+                with contextlib.suppress(
+                    DaytonaConnectionError, DaytonaServiceUnavailableError, DaytonaTimeoutError
+                ):
+                    await sandbox.refresh_data()
                 continue
             try:
                 await sandbox.wait(until=["started", "stopped", "paused"], timeout=left)
