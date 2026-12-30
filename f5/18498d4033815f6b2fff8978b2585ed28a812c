@@ -1,0 +1,29 @@
+packages/opencode-plugin/.opencode/plugin/daytona/core/session-manager.ts
+  s_b9b15bede04905::t_701afd37a12514 50,414-417,421,424-428,431-435,457,488-489
+packages/opencode-plugin/README.md
+  s_b9b15bede04905::t_329786d397875b 33
+packages/opencode-plugin/package-lock.json
+  s_b9b15bede04905::t_8bbc3126401be3 12,581-583,590-592,599-601,606-608,654-656,2833-2850,2865-2867,3668-3676,3687-3689,3692-3693,3697,3699,3703,3897-3899
+packages/opencode-plugin/package.json
+  s_b9b15bede04905::t_571beea3fb913e 41
+packages/opencode-plugin/test/fakes.cjs
+  s_b9b15bede04905::t_e7b63273951fda 20,33,53,72-74,264-267
+packages/opencode-plugin/test/v2-lifecycle.test.cjs
+  s_b9b15bede04905::t_97b1b99f339588 21,199-237
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f518498d4033815f6b2fff8978b2585ed28a812c",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
