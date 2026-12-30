@@ -31,7 +31,7 @@ pi install npm:@daytona/pi
 > [!NOTE]
 > To update the extension later, run `pi update` — `pi install` won't refresh an existing install.
 
-Requires Node.js 22.15 or newer. The extension uses the Daytona v2 API (`@daytona/sdk` `^2.13.0`).
+Requires Node.js 22.15 or newer. The extension uses the Daytona v2 API (`@daytona/sdk` `^2.20.0`).
 
 ### Environment Configuration
 

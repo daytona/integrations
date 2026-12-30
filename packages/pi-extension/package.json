@@ -43,7 +43,7 @@
     "test:live": "npm run test:bash-bg && npm run test:recovery && npm run test:cwd && npm run test:session && npm run test:push"
   },
   "dependencies": {
-    "@daytona/sdk": "^2.13.0"
+    "@daytona/sdk": "^2.20.0"
   },
   "engines": {
     "node": ">=22.15.0"

@@ -192,6 +192,57 @@ test('ensureRunning: waits out a transition before acting on the settled state',
   assert.deepEqual(pausing.calls[0][1].until, ['started', 'stopped', 'paused'])
 })
 
+test('ensureRunning: a start already pending is waited for, not requested again', async () => {
+  const saved = { ...sandboxMod.PENDING_START_POLL }
+  Object.assign(sandboxMod.PENDING_START_POLL, { intervalMs: 1 })
+  try {
+    const sandbox = fakeSandbox({ state: 'stopped', startPending: true })
+    let reads = 0
+    sandbox.refreshData = async () => {
+      if (++reads === 3) Object.assign(sandbox, { state: 'started', startPending: false })
+    }
+    await sandboxMod.ensureRunning(sandbox)
+    assert.equal(reads, 3)
+    assert.deepEqual(sandbox.calls, [])
+  } finally {
+    Object.assign(sandboxMod.PENDING_START_POLL, saved)
+  }
+})
+
+test('ensureRunning: a pending start that finds no capacity is a queue timeout', async () => {
+  const sandbox = fakeSandbox({ state: 'creating', startPending: true })
+  sandbox.wait = async () => {
+    Object.assign(sandbox, { state: 'stopped', startPending: false, lastError: 'QUEUE_TIMEOUT' })
+  }
+  await assert.rejects(sandboxMod.ensureRunning(sandbox), { name: 'QueueTimeoutError', operation: 'start' })
+  assert.deepEqual(sandbox.calls, [])
+
+  // An earlier start's timeout does not stop a new one.
+  await sandboxMod.ensureRunning(sandbox)
+  assert.deepEqual(
+    sandbox.calls.map((c) => c[0]),
+    ['start'],
+  )
+})
+
+test('ensureRunning: a refused start joins the one that got there first; any other refusal stands', async () => {
+  const conflict = () => new v2.ConflictError('sandbox start already in progress', { statusCode: 409, code: 'CONFLICT' })
+  const joined = fakeSandbox({ state: 'stopped', settlesTo: 'started' })
+  joined.start = async () => {
+    joined.state = 'creating'
+    throw conflict()
+  }
+  await sandboxMod.ensureRunning(joined)
+  assert.equal(joined.state, 'started')
+
+  const refused = fakeSandbox({ state: 'stopped' })
+  const original = conflict()
+  refused.start = async () => {
+    throw original
+  }
+  await assert.rejects(sandboxMod.ensureRunning(refused), (err) => err === original)
+})
+
 test('ensureRunning: a deleted or failed sandbox is unavailable', async () => {
   for (const state of ['destroying', 'destroyed', 'error']) {
     await assert.rejects(sandboxMod.ensureRunning(fakeSandbox({ state })), { name: 'SandboxUnavailableError' })
