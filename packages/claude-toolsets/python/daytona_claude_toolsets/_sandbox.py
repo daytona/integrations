@@ -13,12 +13,14 @@ from typing import Any, Literal, Optional
 from daytona import Daytona, DaytonaError
 from daytona.v2 import (
     ConflictError,
+    ConnectionError,
     QueueTimeoutError,
     RequestTimeoutError,
     Sandbox,
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
     SandboxTerminalStateError,
+    ServiceUnavailableError,
 )
 
 log = logging.getLogger("daytona_claude_toolsets")
@@ -369,7 +371,7 @@ def ensure_running(sandbox: Sandbox, timeout: float = 120) -> None:
     if state in ("stopped", "paused"):
         wake = sandbox.start if state == "stopped" else sandbox.resume
         try:
-            wake(timeout=timeout)
+            wake(timeout=_seconds_left(deadline))
         except ConflictError as refused:
             # A 409 is also the answer when another caller's start got there first: join that one.
             if isinstance(refused, SandboxTerminalStateError):
@@ -413,7 +415,10 @@ def _follow_pending_start(sandbox: Sandbox, deadline: float) -> None:
             )
         if str(sandbox.state) in ("stopped", "paused"):
             time.sleep(min(PENDING_START_POLL_SECONDS, left))
-            sandbox.refresh_data()
+            try:
+                sandbox.refresh_data()
+            except (ConnectionError, RequestTimeoutError, ServiceUnavailableError) as exc:
+                log.debug("could not read the sandbox state: %s", type(exc).__name__)
             continue
         try:
             sandbox.wait(until=["started", "stopped", "paused"], timeout=left)

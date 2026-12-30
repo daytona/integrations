@@ -15,6 +15,7 @@ from daytona.v2 import (
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
     SandboxTerminalStateError,
+    ServiceUnavailableError,
 )
 
 from daytona_claude_toolsets._sandbox import SandboxLease, create_options, ensure_running
@@ -514,13 +515,34 @@ def test_a_pending_start_is_given_up_on_at_the_timeout(clock: Any) -> None:
 def test_a_refused_start_joins_the_one_that_got_there_first() -> None:
     sandbox = resting()
 
-    def refuse(**_: Any) -> None:
-        sandbox.state = "creating"
-        raise ConflictError("sandbox start already in progress", status_code=409, code="CONFLICT")
+    # The first read lags; the one after the refusal shows the other caller's start.
+    states = iter(["stopped", "creating"])
 
-    sandbox.start.side_effect = refuse
+    def refresh() -> None:
+        sandbox.state = next(states)
+
+    sandbox.refresh_data.side_effect = refresh
+    sandbox.start.side_effect = ConflictError(
+        "sandbox start already in progress", status_code=409, code="CONFLICT"
+    )
     ensure_running(sandbox)
     sandbox.wait.assert_called_once_with(until="started", timeout=120)
+
+
+def test_a_failed_read_does_not_end_the_wait_for_a_pending_start() -> None:
+    sandbox = resting(start_pending=True)
+    reads = iter([None, ServiceUnavailableError("try later", status_code=503), None])
+
+    def refresh() -> None:
+        outcome = next(reads)
+        if outcome is not None:
+            raise outcome
+        if sandbox.refresh_data.call_count == 3:
+            sandbox.state, sandbox.start_pending = "started", False
+
+    sandbox.refresh_data.side_effect = refresh
+    ensure_running(sandbox)
+    assert sandbox.refresh_data.call_count == 3
 
 
 def test_any_other_refused_start_is_raised() -> None:
