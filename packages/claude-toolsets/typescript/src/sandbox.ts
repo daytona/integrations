@@ -3,11 +3,13 @@ import { randomUUID } from "node:crypto";
 import { Daytona } from "@daytona/sdk";
 import {
   ConflictError,
+  ConnectionError,
   QueueTimeoutError,
   RequestTimeoutError,
   SandboxCreateConnectionError,
   SandboxCreateRequestTimeoutError,
   SandboxTerminalStateError,
+  ServiceUnavailableError,
   type CreateSandboxOptions,
   type LifecyclePolicyOptions,
   type Sandbox,
@@ -145,6 +147,9 @@ const COMING_UP: ReadonlySet<string> = new Set(["queued", "creating", "starting"
 const isStarted = (sandbox: Sandbox): boolean => sandbox.state === "started";
 const isResting = (sandbox: Sandbox): boolean => sandbox.state === "stopped" || sandbox.state === "paused";
 
+const isPassing = (error: unknown): boolean =>
+  error instanceof ConnectionError || error instanceof RequestTimeoutError || error instanceof ServiceUnavailableError;
+
 /**
  * Follow a start or resume Daytona has already accepted until it ends. While no runner has room it
  * waits on the server, and `startPending` says so whatever `state` reads (`stopped` included). A
@@ -164,7 +169,13 @@ const followPendingStart = async (sandbox: Sandbox, deadline: number): Promise<v
     }
     if (isResting(sandbox)) {
       await sleep(Math.min(PENDING_START_POLL_SECONDS, left));
-      await sandbox.refreshData();
+      try {
+        await sandbox.refreshData();
+      } catch (error: unknown) {
+        // no-excuse-ok: catch — a passing read failure; the start goes on, so the next read decides.
+        if (!isPassing(error)) throw error;
+        debug(`could not read the sandbox state: ${errorName(error)}`);
+      }
       continue;
     }
     try {
@@ -188,6 +199,8 @@ const followPendingStart = async (sandbox: Sandbox, deadline: number): Promise<v
 export const ensureRunning = async (sandbox: Sandbox): Promise<void> => {
   if (isStarted(sandbox)) return;
   const deadline = performance.now() + START_TIMEOUT_SECONDS * 1000;
+  /** What is left of the budget; at least a second, because 0 means no deadline to the SDK. */
+  const left = (): number => Math.max(1, secondsLeft(deadline));
   try {
     await sandbox.refreshData();
   } catch (error: unknown) {
@@ -196,19 +209,19 @@ export const ensureRunning = async (sandbox: Sandbox): Promise<void> => {
   }
   await followPendingStart(sandbox, deadline);
   if (!isResting(sandbox)) {
-    if (!isStarted(sandbox)) await sandbox.wait({ until: "started" });
+    if (!isStarted(sandbox)) await sandbox.wait({ until: "started", timeoutSeconds: left() });
     return;
   }
   try {
-    if (sandbox.state === "paused") await sandbox.resume();
-    else await sandbox.start();
+    if (sandbox.state === "paused") await sandbox.resume({ timeoutSeconds: left() });
+    else await sandbox.start({ timeoutSeconds: left() });
   } catch (error: unknown) {
     // A 409 is also how Daytona answers when another caller's start got there first: join that one.
     if (!(error instanceof ConflictError) || error instanceof SandboxTerminalStateError) throw error;
     await sandbox.refreshData();
     if (!sandbox.startPending && !COMING_UP.has(sandbox.state)) throw error;
     await followPendingStart(sandbox, deadline);
-    if (!isStarted(sandbox)) await sandbox.wait({ until: "started" });
+    if (!isStarted(sandbox)) await sandbox.wait({ until: "started", timeoutSeconds: left() });
   }
 };
 

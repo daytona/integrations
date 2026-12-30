@@ -85,7 +85,7 @@ describe("DaytonaComputer setup and members", () => {
     const mock = mockSandbox();
     mock.raw.state = "creating";
     const toolset = await DaytonaComputer.create({ sandbox: mock.sandbox, resolution: [1024, 768], confirm: approve, settleDelay: 0 });
-    expect(mock.raw.wait).toHaveBeenCalledWith({ until: "started" });
+    expect(mock.raw.wait).toHaveBeenCalledWith({ until: "started", timeoutSeconds: expect.any(Number) });
     expect(mock.raw.computerUse.start).not.toHaveBeenCalled();
     await toolset.close();
   });

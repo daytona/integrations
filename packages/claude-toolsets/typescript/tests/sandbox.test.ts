@@ -9,6 +9,7 @@ import {
   SandboxCreateConnectionError,
   SandboxCreateRequestTimeoutError,
   SandboxTerminalStateError,
+  ServiceUnavailableError,
   type Sandbox,
 } from "@daytona/sdk/v2";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -627,6 +628,22 @@ describe("ensureRunning", () => {
     expect(started(mock)).toEqual(["start"]);
   });
 
+  it("keeps following a pending start through a failed read", async () => {
+    vi.useFakeTimers();
+    const mock = mockSandbox();
+    Object.assign(mock.raw, { state: "stopped", startPending: true });
+    let reads = 0;
+    mock.raw.refreshData.mockImplementation(async () => {
+      reads += 1;
+      if (reads === 2) throw new ServiceUnavailableError("try later", { statusCode: 503 });
+      if (reads === 3) Object.assign(mock.raw, { state: "started", startPending: false });
+    });
+    const running = ensureRunning(mock.sandbox);
+    await vi.runAllTimersAsync();
+    await running;
+    expect(reads).toBe(3);
+  });
+
   it("stops waiting for a pending start at its own deadline and says the start goes on", async () => {
     vi.useFakeTimers();
     const mock = mockSandbox();
@@ -641,12 +658,13 @@ describe("ensureRunning", () => {
     const refused = new ConflictError("sandbox start already in progress or state changed", { statusCode: 409, code: "CONFLICT" });
     const joined = mockSandbox();
     joined.raw.state = "stopped";
-    joined.raw.start.mockImplementation(async () => {
-      joined.raw.state = "creating";
-      throw refused;
+    joined.raw.start.mockRejectedValue(refused);
+    // The first read lags; the one after the refusal shows the other caller's start.
+    joined.raw.refreshData.mockImplementation(async () => {
+      if (joined.raw.start.mock.calls.length > 0) joined.raw.state = "creating";
     });
     await ensureRunning(joined.sandbox);
-    expect(joined.raw.wait).toHaveBeenCalledWith({ until: "started" });
+    expect(joined.raw.wait).toHaveBeenCalledWith({ until: "started", timeoutSeconds: 60 });
 
     const other = mockSandbox();
     other.raw.state = "stopped";
