@@ -18,6 +18,7 @@ const {
   InternalServerError,
   BadRequestError,
   ImageNotFoundError,
+  QueueTimeoutError,
   SandboxCreateConnectionError,
   SandboxCreateRequestTimeoutError,
   SandboxTerminalStateError,
@@ -193,6 +194,45 @@ test('a lagging state read that makes resume conflict is read again', async (t) 
     sandbox.calls.map((call) => call.method).filter((m) => m === 'refreshData' || m === 'resume'),
     ['refreshData', 'resume', 'refreshData'],
   )
+})
+
+test('a start already waiting for capacity is waited for, not requested again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let reads = 0
+  const sandbox = fakeSandbox({
+    id: 'sbx_queued',
+    state: 'stopped',
+    startPending: true,
+    onTransition(method) {
+      if (method !== 'refreshData' || ++reads < 3) return undefined
+      sandbox.setStartPending(false)
+      return 'started'
+    },
+  })
+  const { dir, manager } = setup(t, { sandboxes: { sbx_queued: sandbox.sandbox } })
+  storeSession(dir, 's-1', 'sbx_queued')
+
+  const pending = manager.getSandbox('s-1', 'project-a', WORKTREE)
+  while (reads < 3) {
+    await new Promise((resolve) => setImmediate(resolve))
+    t.mock.timers.tick(2_000)
+  }
+  assert.equal((await pending).id, 'sbx_queued')
+  assert.ok(!sandbox.calls.some((call) => call.method === 'start' || call.method === 'resume'))
+})
+
+test('a start that finds no capacity in time is reported, not requested again', async (t) => {
+  const sandbox = fakeSandbox({
+    id: 'sbx_full',
+    state: 'stopped',
+    onTransition: (method) =>
+      method === 'start' ? new QueueTimeoutError('sbx_full', 'stopped', { operation: 'start' }) : undefined,
+  })
+  const { dir, manager } = setup(t, { sandboxes: { sbx_full: sandbox.sandbox } })
+  storeSession(dir, 's-1', 'sbx_full')
+
+  await assert.rejects(manager.getSandbox('s-1', 'project-a', WORKTREE), /timed out in the queue/)
+  assert.equal(sandbox.calls.filter((call) => call.method === 'start').length, 1)
 })
 
 test('a transitioning sandbox is waited on before it is used', async (t) => {

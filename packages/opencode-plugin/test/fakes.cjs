@@ -17,7 +17,7 @@
 /** @typedef {import('@daytona/sdk').DaytonaV2Client} DaytonaV2Client */
 
 /**
- * @typedef {Pick<Sandbox, 'id' | 'state' | 'error' | 'lifecyclePolicy' | 'sshGatewayHost' | 'sshGatewayPort'
+ * @typedef {Pick<Sandbox, 'id' | 'state' | 'startPending' | 'error' | 'lifecyclePolicy' | 'sshGatewayHost' | 'sshGatewayPort'
  *   | 'exec' | 'refreshData' | 'resume' | 'start' | 'wait' | 'delete' | 'updateLifecyclePolicy' | 'createAccessToken'>
  *   & {
  *     fs: Pick<Sandbox['fs'], 'readBytes' | 'writeBytes' | 'list' | 'mkdir' | 'remove' | 'glob' | 'grep'>,
@@ -30,6 +30,7 @@
  * @typedef {object} FakeSandboxOptions
  * @property {string} [id]
  * @property {SandboxState} [state]
+ * @property {boolean} [startPending]
  * @property {string} [home]
  * @property {Record<string, string>} [files]
  * @property {string} [timeoutAt]
@@ -49,6 +50,7 @@ function fakeSandbox(options = {}) {
   const files = new Map(Object.entries(options.files ?? {}))
   const home = options.home ?? '/root'
   let state = /** @type {SandboxState} */ (options.state ?? 'started')
+  let startPending = options.startPending ?? false
   let timeoutAt = options.timeoutAt ?? new Date(Date.now() + 86_400_000).toISOString()
   /** @param {string} method */
   const transition = (method) => {
@@ -66,6 +68,9 @@ function fakeSandbox(options = {}) {
     id: options.id ?? 'sbx_fake-us-east-1',
     get state() {
       return state
+    },
+    get startPending() {
+      return startPending
     },
     error: undefined,
     get lifecyclePolicy() {
@@ -255,6 +260,10 @@ function fakeSandbox(options = {}) {
     /** @param {SandboxState} next */
     setState(next) {
       state = next
+    },
+    /** @param {boolean} pending */
+    setStartPending(pending) {
+      startPending = pending
     },
     /** @param {string} at */
     setTimeoutAt(at) {
