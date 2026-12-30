@@ -1,0 +1,21 @@
+apps/opencode-workspaces-plugin/.opencode/plugin/daytona/index.ts
+  s_b9b15bede04905::t_d3197f17d7eb80 21,28,30,334-344,348-350,355-362,367-370,378,380,385-386,388,390,398
+apps/opencode-workspaces-plugin/test/adapter.test.ts
+  s_b9b15bede04905::t_6b92bba9e35874 19,156-159,463-471
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "76223ff66bacac69fd7929b0f5c1fde02e18a582",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
