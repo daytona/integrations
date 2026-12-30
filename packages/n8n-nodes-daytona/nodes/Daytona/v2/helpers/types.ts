@@ -39,6 +39,7 @@ export interface CreateSandboxRequest {
 	volumes?: VolumeMountRequest[];
 	idempotency_key: string;
 	wait_seconds: number;
+	create_timeout_seconds?: number;
 }
 
 export interface Sandbox {
@@ -48,6 +49,13 @@ export interface Sandbox {
 	error?: string | null;
 	persistent?: boolean | null;
 	toolbox_proxy_url?: string | null;
+	/** Whether an accepted start, resume or restart has not reached `running` yet. */
+	start_pending?: boolean | null;
+	start_timeout_at?: string | null;
+	/** Why the last one ended without running the sandbox (`QUEUE_TIMEOUT`). */
+	last_error?: string | null;
+	/** Increases with every change to the sandbox. */
+	version?: number;
 	[k: string]: unknown;
 }
 
@@ -62,6 +70,10 @@ export interface SandboxCreateOperation extends Sandbox {
 export interface AsyncOperation {
 	id: string;
 	status: string;
+	/** Start and resume: reads of the sandbox with a lower `version` are from before the request. */
+	version?: number;
+	start_pending?: boolean | null;
+	start_timeout_at?: string | null;
 }
 
 export interface SandboxSearchPage {

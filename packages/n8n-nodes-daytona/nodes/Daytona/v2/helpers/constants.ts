@@ -79,6 +79,19 @@ export const MAX_LIFETIME_SECONDS = 86_400;
 /** Server-side long-poll cap of `GET /sandboxes/{id}?wait_exact=` and `GET /images/{id}?wait=`. */
 export const LONG_POLL_MAX_MS = 60_000;
 
+/** The longest time (seconds) Daytona keeps a create, start or resume waiting for capacity. */
+export const MAX_QUEUE_TIMEOUT_SECONDS = 86_400;
+
+/**
+ * Hold of a read that follows a start or resume. The server does not end a
+ * `wait=running` hold when a resume gives up and the sandbox is `paused` again,
+ * so the holds stay short.
+ */
+export const WAKE_HOLD_MS = 5_000;
+
+/** Pause between those reads while the sandbox still rests, waiting for capacity. */
+export const WAKE_PAUSE_MS = 2_000;
+
 /** Long-poll chunk for `GET {toolbox}/processes/{id}/wait`, kept under common proxy idle timeouts. */
 export const PROCESS_WAIT_CHUNK_MS = 55_000;
 
@@ -87,6 +100,16 @@ export const HOLD_SLACK_MS = 15_000;
 
 /** Statuses after which a sandbox never changes again. */
 export const TERMINAL_SANDBOX_STATUSES = ['deleted', 'failed', 'lost'];
+
+/** Statuses of a new sandbox that does not run yet. */
+export const UNPLACED_SANDBOX_STATUSES = ['queued', 'pending'];
+
+/** `error` codes of a sandbox whose create timed out (status `failed`). */
+export const CREATE_TIMEOUT_REASONS: Record<string, string> = {
+	queue_timed_out: 'Daytona found no free capacity for it in time',
+	boot_timed_out: 'it was placed but did not finish booting in time',
+	image_build_timed_out: 'the image build it waited for timed out',
+};
 
 /** Retries of a transient failure (5xx, 429, dropped connection) on a request that is safe to repeat. */
 export const RETRY_ATTEMPTS = 4;

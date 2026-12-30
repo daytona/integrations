@@ -6,7 +6,11 @@ import type {
 } from 'n8n-workflow';
 import { NodeOperationError } from 'n8n-workflow';
 
-import { API_ENDPOINTS, MAX_LIFETIME_SECONDS } from '../../helpers/constants';
+import {
+	API_ENDPOINTS,
+	MAX_LIFETIME_SECONDS,
+	MAX_QUEUE_TIMEOUT_SECONDS,
+} from '../../helpers/constants';
 import {
 	buildCreateSandboxBody,
 	createSandbox,
@@ -231,6 +235,15 @@ export const description: INodeProperties[] = [
 					'Comma-separated ports whose preview URLs open without a token, exposed once the sandbox is running (the node waits for it). Other ports stay private: use Get Preview URL for a token or a signed URL.',
 			},
 			{
+				displayName: 'Queue Timeout (Seconds)',
+				name: 'queueTimeoutSeconds',
+				type: 'number',
+				default: 0,
+				typeOptions: { minValue: 0, maxValue: MAX_QUEUE_TIMEOUT_SECONDS },
+				description:
+					'Maximum time Daytona takes to find capacity for the sandbox and boot it before the create fails. 0 uses the platform default (up to 24 hours). Wait Timeout only limits how long this node waits: the create goes on after it.',
+			},
+			{
 				displayName: 'Region',
 				name: 'region',
 				type: 'string',
@@ -310,6 +323,7 @@ interface AdditionalFields {
 	networkAllowDomains?: string;
 	networkBlockAll?: boolean;
 	publicPorts?: string;
+	queueTimeoutSeconds?: number;
 	region?: string;
 	user?: string;
 	volumes?: {
@@ -343,6 +357,14 @@ export async function execute(
 	const additional = this.getNodeParameter('additionalFields', itemIndex, {}) as AdditionalFields;
 
 	const publicPorts = parsePorts(this, additional.publicPorts, 'Public Ports', itemIndex);
+
+	const createTimeoutSeconds = requireSeconds(
+		this,
+		additional.queueTimeoutSeconds ?? 0,
+		'Queue Timeout (Seconds)',
+		itemIndex,
+		{ min: 0, max: MAX_QUEUE_TIMEOUT_SECONDS },
+	);
 
 	const volumes: VolumeMountRequest[] = [];
 	for (const entry of additional.volumes?.entry ?? []) {
@@ -396,6 +418,7 @@ export async function execute(
 		networkAllowCidrs: splitList(additional.networkAllowCidrs),
 		networkAllowDomains: splitList(additional.networkAllowDomains),
 		volumes,
+		createTimeoutSeconds,
 	});
 
 	const created = await createSandbox.call(this, body);
