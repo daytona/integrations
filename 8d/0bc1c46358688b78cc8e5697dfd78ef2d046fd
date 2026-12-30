@@ -1,0 +1,21 @@
+packages/pi-extension/scripts/unit.test.mjs
+  s_b9b15bede04905::t_712dd35a5727bf 202
+packages/pi-extension/src/sandbox.ts
+  s_b9b15bede04905::t_53607702d47c2f 26,70-80,106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8d0bc1c46358688b78cc8e5697dfd78ef2d046fd",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
