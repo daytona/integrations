@@ -18,13 +18,16 @@ import { join } from 'node:path'
 import { Daytona } from '@daytona/sdk'
 import {
   ConflictError,
+  ConnectionError,
   ImageNotFoundError,
   NameConflictError,
   NotFoundError,
   PREVIEW_WARNING_SKIP_HEADER,
   PREVIEW_WARNING_SKIP_HEADER_VALUE,
   QueueTimeoutError,
+  RequestTimeoutError,
   SandboxTerminalStateError,
+  ServiceUnavailableError,
 } from '@daytona/sdk/v2'
 import type { ProcessHandle, Sandbox } from '@daytona/sdk/v2'
 import type { PluginInput, WorkspaceAdapter, WorkspaceInfo } from '@opencode-ai/plugin'
@@ -328,25 +331,43 @@ function isComingUp(sandbox: Sandbox): boolean {
   return sandbox.startPending || ['queued', 'creating', 'starting'].includes(sandbox.state)
 }
 
-// Waits for a start that is under way instead of requesting another, which
-// Daytona refuses.
-async function followStart(sandbox: Sandbox, deadline: number): Promise<void> {
-  while (isComingUp(sandbox)) {
+function isSettling(sandbox: Sandbox): boolean {
+  return isComingUp(sandbox) || sandbox.state === 'stopping' || sandbox.state === 'pausing'
+}
+
+// Waits out a transition. A start that is under way is followed instead of
+// requesting another, which Daytona refuses.
+async function settle(sandbox: Sandbox, deadline: number): Promise<void> {
+  // lastError can also be an earlier start's: it only counts for one followed here.
+  let followed = false
+  while (isSettling(sandbox)) {
+    followed ||= sandbox.startPending
     const left = deadline - Date.now()
     if (left <= 0) {
       throw new Error(
-        `Daytona sandbox ${sandbox.id} is still waiting to start. It starts when capacity frees up; try again shortly.`,
+        sandbox.startPending
+          ? `Daytona sandbox ${sandbox.id} is still waiting to start. It starts when capacity frees up; try again shortly.`
+          : `Daytona sandbox ${sandbox.id} is still ${sandbox.state}; try again shortly.`,
       )
     }
     if (isResting(sandbox)) {
       await new Promise((resolve) => setTimeout(resolve, Math.min(PENDING_START_POLL_MS, left)))
-      await sandbox.refreshData()
+      try {
+        await sandbox.refreshData()
+      } catch (err) {
+        // The start goes on through a passing read failure: the next read decides.
+        const passing =
+          err instanceof ConnectionError || err instanceof RequestTimeoutError || err instanceof ServiceUnavailableError
+        if (!passing) throw err
+      }
     } else {
       await sandbox.wait({ until: ['started', 'stopped', 'paused'], timeoutSeconds: left / 1000 })
     }
   }
-  if (isResting(sandbox) && sandbox.lastError === 'QUEUE_TIMEOUT') {
-    throw new QueueTimeoutError(sandbox.id, sandbox.state, { operation: 'start' })
+  if (followed && isResting(sandbox) && sandbox.lastError === 'QUEUE_TIMEOUT') {
+    throw new QueueTimeoutError(sandbox.id, sandbox.state, {
+      operation: sandbox.state === 'paused' ? 'resume' : 'start',
+    })
   }
 }
 
@@ -354,17 +375,19 @@ async function followStart(sandbox: Sandbox, deadline: number): Promise<void> {
 async function ensureSandboxRunning(sandbox: Sandbox): Promise<void> {
   if (isStarted(sandbox)) return
   const deadline = Date.now() + START_TIMEOUT_SECONDS * 1000
-  if (isComingUp(sandbox)) {
+  if (isSettling(sandbox)) {
     debug(`target: waiting for ${sandbox.id} (state=${sandbox.state} startPending=${sandbox.startPending})`)
-    await followStart(sandbox, deadline)
+    await settle(sandbox, deadline)
     if (!isResting(sandbox)) return
   }
   debug(`target: resuming ${sandbox.id} (state=${sandbox.state})`)
   try {
+    // What settling left of the budget; at least a second, because 0 means no deadline to the SDK.
+    const timeoutSeconds = Math.max(1, Math.ceil((deadline - Date.now()) / 1000))
     if (sandbox.state === 'paused') {
-      await sandbox.resume({ timeoutSeconds: START_TIMEOUT_SECONDS })
+      await sandbox.resume({ timeoutSeconds })
     } else {
-      await sandbox.start({ timeoutSeconds: START_TIMEOUT_SECONDS })
+      await sandbox.start({ timeoutSeconds })
     }
   } catch (err) {
     // opencode calls target() in bursts: a 409 can mean another call's start got
@@ -372,7 +395,7 @@ async function ensureSandboxRunning(sandbox: Sandbox): Promise<void> {
     if (!(err instanceof ConflictError) || err instanceof SandboxTerminalStateError) throw err
     await sandbox.refreshData()
     if (!isStarted(sandbox) && !isComingUp(sandbox)) throw err
-    await followStart(sandbox, deadline)
+    await settle(sandbox, deadline)
     if (isResting(sandbox)) throw err
   }
 }

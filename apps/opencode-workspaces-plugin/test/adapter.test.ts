@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Daytona } from '@daytona/sdk'
-import { ConflictError, ImageNotFoundError, NameConflictError, NotFoundError, ProcessNotFoundError } from '@daytona/sdk/v2'
+import { ConflictError, ImageNotFoundError, NameConflictError, NotFoundError, ProcessNotFoundError, SandboxTerminalStateError } from '@daytona/sdk/v2'
 import type {
   CreateSandboxOptions,
   FindByNameOptions,
@@ -153,6 +153,10 @@ class FakeSandbox {
   async wait(options?: WaitOptions): Promise<this> {
     this.record('wait', options)
     Object.assign(this, this.reports.shift())
+    // Like the SDK: a terminal state that is not the wait's target is an error.
+    if (['error', 'destroying', 'destroyed'].includes(this.state)) {
+      throw new SandboxTerminalStateError(this.id, this.state, { operation: 'wait' })
+    }
     return this
   }
 
@@ -454,6 +458,15 @@ describe('workspace adapter (fake Daytona v2 client)', () => {
     sandbox.reports = [{ state: 'stopped', startPending: false, lastError: 'QUEUE_TIMEOUT' }]
     await expect(adapter.target(info)).rejects.toThrow(/timed out in the queue/)
     expect(fake.methods()).not.toContain('sandbox.start')
+  })
+
+  test('target lets a stop finish, then starts the sandbox', async () => {
+    const info = workspace('stopping')
+    const sandbox = fake.seed('opencode-stopping', { 'opencode-workspace': info.id }, 'stopping')
+    // An earlier start's outcome says nothing against this one.
+    sandbox.reports = [{ state: 'stopped', lastError: 'QUEUE_TIMEOUT' }]
+    expect((await adapter.target(info)).type).toBe('remote')
+    expect(fake.callsTo('sandbox.start')).toHaveLength(1)
   })
 
   test('target joins the start that made its own a conflict, and raises any other refusal', async () => {
