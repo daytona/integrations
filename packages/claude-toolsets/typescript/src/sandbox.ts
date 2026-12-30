@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 
 import { Daytona } from "@daytona/sdk";
 import {
+  ConflictError,
+  QueueTimeoutError,
+  RequestTimeoutError,
   SandboxCreateConnectionError,
   SandboxCreateRequestTimeoutError,
   SandboxTerminalStateError,
@@ -131,15 +134,82 @@ export const createOptions = (
   };
 };
 
+/** Seconds `ensureRunning` waits for a start, a resume, or a transition already under way. */
+const START_TIMEOUT_SECONDS = 60;
+/** Seconds between reads of a sandbox that rests while its accepted start waits for capacity. */
+const PENDING_START_POLL_SECONDS = 2;
+
+/** States of a sandbox that is coming up. */
+const COMING_UP: ReadonlySet<string> = new Set(["queued", "creating", "starting", "started"]);
+
+const isStarted = (sandbox: Sandbox): boolean => sandbox.state === "started";
+const isResting = (sandbox: Sandbox): boolean => sandbox.state === "stopped" || sandbox.state === "paused";
+
+/**
+ * Follow a start or resume Daytona has already accepted until it ends. While no runner has room it
+ * waits on the server, and `startPending` says so whatever `state` reads (`stopped` included). A
+ * second start would be refused, and `wait({ until: "started" })` alone would not notice the queue
+ * giving up, which puts the sandbox back to rest.
+ */
+const followPendingStart = async (sandbox: Sandbox, deadline: number): Promise<void> => {
+  // With none pending, `lastError` is an earlier start's: it says nothing against a new one.
+  if (!sandbox.startPending) return;
+  while (sandbox.startPending) {
+    const left = (deadline - performance.now()) / 1000;
+    if (left <= 0) {
+      throw new RequestTimeoutError(
+        `sandbox ${sandbox.id} is still waiting to start; it will start when capacity frees up, or call stop() to cancel`,
+        { statusCode: 408, code: "REQUEST_TIMEOUT", source: "SDK" },
+      );
+    }
+    if (isResting(sandbox)) {
+      await sleep(Math.min(PENDING_START_POLL_SECONDS, left));
+      await sandbox.refreshData();
+      continue;
+    }
+    try {
+      await sandbox.wait({ until: ["started", "stopped", "paused"], timeoutSeconds: left });
+    } catch (error: unknown) {
+      // no-excuse-ok: catch — out of time with the start still pending: the check above says so.
+      if (!(error instanceof RequestTimeoutError && performance.now() >= deadline)) throw error;
+    }
+  }
+  if (isResting(sandbox) && sandbox.lastError === "QUEUE_TIMEOUT") {
+    throw new QueueTimeoutError(sandbox.id, sandbox.state, { operation: sandbox.state === "paused" ? "resume" : "start" });
+  }
+};
+
 /**
  * Bring a sandbox to `started`: a stopped one is started, a paused one resumed, and one on its way
- * there waited for. A sandbox the caller passes in may be in any of those states.
+ * there waited for. A sandbox the caller passes in may be in any of those states, and may already
+ * have a start waiting for capacity, which is waited for rather than requested again. When Daytona
+ * finds no capacity in time, this throws the SDK's `QueueTimeoutError`.
  */
 export const ensureRunning = async (sandbox: Sandbox): Promise<void> => {
-  if (sandbox.state === "started") return;
-  if (sandbox.state === "paused") await sandbox.resume();
-  else if (sandbox.state === "stopped") await sandbox.start();
-  else await sandbox.wait({ until: "started" });
+  if (isStarted(sandbox)) return;
+  const deadline = performance.now() + START_TIMEOUT_SECONDS * 1000;
+  try {
+    await sandbox.refreshData();
+  } catch (error: unknown) {
+    // no-excuse-ok: catch — the handle's own state is the fallback; the call below reports a real failure.
+    debug(`could not read the sandbox state: ${errorName(error)}`);
+  }
+  await followPendingStart(sandbox, deadline);
+  if (!isResting(sandbox)) {
+    if (!isStarted(sandbox)) await sandbox.wait({ until: "started" });
+    return;
+  }
+  try {
+    if (sandbox.state === "paused") await sandbox.resume();
+    else await sandbox.start();
+  } catch (error: unknown) {
+    // A 409 is also how Daytona answers when another caller's start got there first: join that one.
+    if (!(error instanceof ConflictError) || error instanceof SandboxTerminalStateError) throw error;
+    await sandbox.refreshData();
+    if (!sandbox.startPending && !COMING_UP.has(sandbox.state)) throw error;
+    await followPendingStart(sandbox, deadline);
+    if (!isStarted(sandbox)) await sandbox.wait({ until: "started" });
+  }
 };
 
 const deleteQuietly = async (daytona: Daytona, sandboxId: string): Promise<void> => {
@@ -168,7 +238,8 @@ const closeQuietly = async (daytona: Daytona | undefined): Promise<void> => {
  * one). A create whose answer was lost (a request timeout or a broken connection before the server
  * answered) is sent again with the same key, so the server hands back the sandbox it may already
  * have made instead of making another. A create that the server reports as having ended in a
- * terminal state is deleted, and the create is tried once more with a new key.
+ * terminal state is deleted, and the create is tried once more with a new key, unless it ended because
+ * no capacity was found within the caller's `createTimeoutSeconds` (`QueueTimeoutError`).
  *
  * All of it shares one deadline: each attempt gets only the time left as its `waitSeconds`, and no
  * further attempt is made once a pause would reach the deadline. `waitSeconds` does not bound the
@@ -215,7 +286,8 @@ const createSandbox = async (
         // The create was accepted and the sandbox failed: it exists, and nothing else deletes it
         // before its lifetime runs out.
         if (typeof error.sandboxId === "string" && error.sandboxId !== "") await deleteQuietly(client, error.sandboxId);
-        if (!retriedTerminal && secondsLeft(deadline) > 0) {
+        // One that found no capacity in time would only queue again.
+        if (!(error instanceof QueueTimeoutError) && !retriedTerminal && secondsLeft(deadline) > 0) {
           retriedTerminal = true;
           key = randomUUID();
           sent = 0;

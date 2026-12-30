@@ -3,7 +3,9 @@ import { createRequire } from "node:module";
 import { Daytona } from "@daytona/sdk";
 import {
   BadRequestError,
+  ConflictError,
   InternalServerError,
+  QueueTimeoutError,
   SandboxCreateConnectionError,
   SandboxCreateRequestTimeoutError,
   SandboxTerminalStateError,
@@ -414,6 +416,19 @@ describe("sandbox lease", () => {
     expect(second).not.toBe(first);
   });
 
+  it("deletes a create that found no capacity in time and does not queue it again", async () => {
+    const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
+    const queued = new QueueTimeoutError("sbx_queued", "error", { rawState: "failed", reason: "queue_timed_out", operation: "create" });
+    create.mockRejectedValueOnce(queued);
+    const remove = vi.fn(async () => undefined);
+    daytona.v2.delete = remove as unknown as Daytona["v2"]["delete"];
+
+    await expect(SandboxLease.acquire(undefined, { daytona, createParams: { createTimeoutSeconds: 10 } })).rejects.toBe(queued);
+
+    expect(remove).toHaveBeenCalledWith("sbx_queued");
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it("deletes both sandboxes and rethrows when the second create fails as well", async () => {
     const { daytona, create } = fakeDaytona(mockSandbox().sandbox);
     const second = new SandboxTerminalStateError("sbx_second", "error", { operation: "create" });
@@ -566,5 +581,77 @@ describe("ensureRunning", () => {
     const mock = mockSandbox();
     mock.raw.state = state;
     await expect(ensureRunning(mock.sandbox as Sandbox)).rejects.toBeInstanceOf(SandboxTerminalStateError);
+  });
+
+  const started = (mock: ReturnType<typeof mockSandbox>): readonly string[] =>
+    (["start", "resume"] as const).filter((name) => mock.raw[name].mock.calls.length > 0);
+
+  it.each(["stopped", "paused"])("waits for a start already pending on a %s sandbox instead of requesting another", async (state) => {
+    vi.useFakeTimers();
+    const mock = mockSandbox();
+    mock.raw.state = state;
+    let reads = 0;
+    // The caller's handle predates the start: only a read shows it.
+    mock.raw.refreshData.mockImplementation(async () => {
+      reads += 1;
+      mock.raw.startPending = reads < 3;
+      if (reads === 3) mock.raw.state = "started";
+    });
+
+    const running = ensureRunning(mock.sandbox);
+    await vi.runAllTimersAsync();
+    await running;
+
+    expect(started(mock)).toEqual([]);
+    expect(reads).toBe(3);
+  });
+
+  it("reports a pending start that found no capacity as a queue timeout", async () => {
+    const mock = mockSandbox();
+    mock.raw.state = "creating";
+    mock.raw.startPending = true;
+    mock.raw.wait.mockImplementation(async () => {
+      Object.assign(mock.raw, { state: "stopped", startPending: false, lastError: "QUEUE_TIMEOUT" });
+      return undefined;
+    });
+
+    await expect(ensureRunning(mock.sandbox)).rejects.toMatchObject({ name: "QueueTimeoutError", operation: "start", state: "stopped" });
+    expect(started(mock)).toEqual([]);
+  });
+
+  it("starts a sandbox whose earlier start timed out in the queue", async () => {
+    const mock = mockSandbox();
+    Object.assign(mock.raw, { state: "stopped", lastError: "QUEUE_TIMEOUT" });
+    mock.raw.start.mockImplementation(async () => { mock.raw.state = "started"; });
+    await ensureRunning(mock.sandbox);
+    expect(started(mock)).toEqual(["start"]);
+  });
+
+  it("stops waiting for a pending start at its own deadline and says the start goes on", async () => {
+    vi.useFakeTimers();
+    const mock = mockSandbox();
+    Object.assign(mock.raw, { state: "stopped", startPending: true });
+    const outcome = expect(ensureRunning(mock.sandbox)).rejects.toThrow(/still waiting to start/);
+    await vi.runAllTimersAsync();
+    await outcome;
+    expect(started(mock)).toEqual([]);
+  });
+
+  it("joins another caller's start when its own is refused, and keeps any other refusal", async () => {
+    const refused = new ConflictError("sandbox start already in progress or state changed", { statusCode: 409, code: "CONFLICT" });
+    const joined = mockSandbox();
+    joined.raw.state = "stopped";
+    joined.raw.start.mockImplementation(async () => {
+      joined.raw.state = "creating";
+      throw refused;
+    });
+    await ensureRunning(joined.sandbox);
+    expect(joined.raw.wait).toHaveBeenCalledWith({ until: "started" });
+
+    const other = mockSandbox();
+    other.raw.state = "stopped";
+    other.raw.start.mockRejectedValue(refused);
+    await expect(ensureRunning(other.sandbox)).rejects.toBe(refused);
+    expect(other.raw.start).toHaveBeenCalledOnce();
   });
 });
