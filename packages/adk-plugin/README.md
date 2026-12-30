@@ -8,7 +8,7 @@ Google ADK plugin for secure code execution in [Daytona](https://www.daytona.io)
 pip install daytona-adk
 ```
 
-This release runs on the [Daytona v2 API](https://www.daytona.io/docs) (`daytona>=2.13,<3`, the `daytona.v2` namespace). If your code also uses the `daytona` SDK directly, it shares that `daytona` version: one Python environment can only hold one.
+This release runs on the [Daytona v2 API](https://www.daytona.io/docs) (`daytona>=2.20,<3`, the `daytona.v2` namespace). If your code also uses the `daytona` SDK directly, it shares that `daytona` version: one Python environment can only hold one.
 
 Staying on the previous API: to keep using the previous Daytona API (the SDK's `daytona.v0` namespace), pin the previous major release: `pip install "daytona-adk<2"`. Daytona v2 and the 1.x releases target Daytona Cloud only; for a custom API URL (self-hosted Daytona), use the last release built on Daytona SDK 0.x: `pip install "daytona-adk<1"`.
 
