@@ -9,12 +9,15 @@ from unittest.mock import call as mock_call, patch
 import pytest
 from daytona.v2 import (
     BadRequestError,
+    ConflictError,
+    QueueTimeoutError,
+    RequestTimeoutError,
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
     SandboxTerminalStateError,
 )
 
-from daytona_claude_toolsets._sandbox import SandboxLease, create_options
+from daytona_claude_toolsets._sandbox import SandboxLease, create_options, ensure_running
 
 from .conftest import fake_client, fake_sandbox
 
@@ -88,6 +91,17 @@ def test_a_failed_sandbox_is_deleted_and_replaced_under_a_fresh_key(
     first, second = keys(client)
     # The caller's key would only return the failed sandbox again.
     assert first == "caller-key" and second != "caller-key"
+
+
+def test_a_create_that_found_no_capacity_in_time_is_deleted_and_not_queued_again() -> None:
+    client = fake_client()
+    client.v2.create.side_effect = QueueTimeoutError(
+        "sbx-queued", "error", raw_state="failed", reason="queue_timed_out", operation="create"
+    )
+    with pytest.raises(QueueTimeoutError):
+        acquire(client, create_timeout_seconds=10)
+    client.v2.delete.assert_called_once_with("sbx-queued")
+    assert client.v2.create.call_count == 1
 
 
 def test_other_create_errors_are_raised_at_once() -> None:
@@ -445,3 +459,73 @@ def test_an_invalid_create_timeout_builds_no_browser_image() -> None:
     client.v2.images.get.assert_not_called()
     client.v2.images.build.assert_not_called()
     client.v2.create.assert_not_called()
+
+
+def resting(state: str = "stopped", **fields: Any) -> Any:
+    sandbox = fake_sandbox()
+    sandbox.state = state
+    for name, value in fields.items():
+        setattr(sandbox, name, value)
+    return sandbox
+
+
+@pytest.mark.parametrize("state", ["stopped", "paused"])
+def test_a_start_already_pending_is_waited_for_not_requested_again(state: str) -> None:
+    sandbox = resting(state)
+    # The caller's handle predates the start: only a read shows it.
+    reads = iter([(state, True), (state, True), ("started", False)])
+
+    def refresh() -> None:
+        sandbox.state, sandbox.start_pending = next(reads)
+
+    sandbox.refresh_data.side_effect = refresh
+    ensure_running(sandbox)
+    assert sandbox.refresh_data.call_count == 3
+    sandbox.start.assert_not_called()
+    sandbox.resume.assert_not_called()
+
+
+def test_a_pending_start_that_finds_no_capacity_is_a_queue_timeout() -> None:
+    sandbox = resting("creating", start_pending=True)
+
+    def give_up(**_: Any) -> None:
+        sandbox.state, sandbox.start_pending, sandbox.last_error = "stopped", False, "QUEUE_TIMEOUT"
+
+    sandbox.wait.side_effect = give_up
+    with pytest.raises(QueueTimeoutError, match="start of sandbox sbx-test timed out in the queue"):
+        ensure_running(sandbox)
+    sandbox.start.assert_not_called()
+
+
+def test_a_sandbox_whose_earlier_start_timed_out_is_started() -> None:
+    sandbox = resting(last_error="QUEUE_TIMEOUT")
+    ensure_running(sandbox)
+    sandbox.start.assert_called_once_with(timeout=120)
+
+
+def test_a_pending_start_is_given_up_on_at_the_timeout(clock: Any) -> None:
+    sandbox = resting(start_pending=True)
+    with pytest.raises(RequestTimeoutError, match="still waiting to start"):
+        ensure_running(sandbox, timeout=5)
+    assert clock.sleeps == [2.0, 2.0, 1.0]
+    sandbox.start.assert_not_called()
+
+
+def test_a_refused_start_joins_the_one_that_got_there_first() -> None:
+    sandbox = resting()
+
+    def refuse(**_: Any) -> None:
+        sandbox.state = "creating"
+        raise ConflictError("sandbox start already in progress", status_code=409, code="CONFLICT")
+
+    sandbox.start.side_effect = refuse
+    ensure_running(sandbox)
+    sandbox.wait.assert_called_once_with(until="started", timeout=120)
+
+
+def test_any_other_refused_start_is_raised() -> None:
+    sandbox = resting()
+    sandbox.start.side_effect = ConflictError("not persistent", status_code=409, code="CONFLICT")
+    with pytest.raises(ConflictError, match="not persistent"):
+        ensure_running(sandbox)
+    assert sandbox.start.call_count == 1

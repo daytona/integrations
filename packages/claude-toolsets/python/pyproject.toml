@@ -40,7 +40,7 @@ dependencies = [
     "anthropic>=1.12.0",
     # 2.19.0 is the first release with held mouse buttons and keys, click counts, and modifiers
     # and horizontal scrolling on the v2 Computer Use API.
-    "daytona>=2.19,<3",
+    "daytona>=2.20,<3",
     "pillow>=10",
 ]
 

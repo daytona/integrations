@@ -12,6 +12,9 @@ from typing import Any, Literal, Optional
 
 from daytona import Daytona, DaytonaError
 from daytona.v2 import (
+    ConflictError,
+    QueueTimeoutError,
+    RequestTimeoutError,
     Sandbox,
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
@@ -40,6 +43,10 @@ DRIVER_OPTIONS = frozenset({"wait_seconds"})
 """`create()` arguments the driver sets itself; `create_timeout` is the way to set the wait."""
 CREATE_ATTEMPTS = 3
 """Requests one create may send with the same idempotency key while its outcome is unknown."""
+PENDING_START_POLL_SECONDS = 2.0
+"""Pause between reads of a sandbox that rests while its accepted start waits for capacity."""
+COMING_UP = frozenset({"queued", "creating", "starting", "started"})
+"""States of a sandbox that is coming up."""
 
 
 class SandboxLease:
@@ -188,7 +195,8 @@ def _create(
     the sandbox may or may not exist, so the same request is sent again with the same key, which
     returns the sandbox the first one made instead of a second one. When the create was answered
     but the sandbox failed, it is deleted and the create is tried once more with a fresh key (the
-    old key would only return the failed sandbox). A sandbox orphaned by answers lost on every
+    old key would only return the failed sandbox), unless no capacity was found for it within the
+    caller's `create_timeout_seconds` (`QueueTimeoutError`). A sandbox orphaned by answers lost on every
     attempt still carries the lifecycle policy, so its idle timeout deletes it.
 
     All of it shares one `deadline` (`create_timeout`): each request waits only for what is left
@@ -205,6 +213,8 @@ def _create(
             _delete_quietly(client, exc.sandbox_id)
             if not fresh_try or time.monotonic() >= deadline:
                 raise
+            if isinstance(exc, QueueTimeoutError):
+                raise  # no capacity in the caller's create_timeout_seconds: it would only queue again
             log.warning("a new sandbox failed to start (%s); creating another", exc.state)
             key = str(uuid.uuid4())
     raise AssertionError("unreachable")
@@ -341,26 +351,82 @@ def is_running(sandbox: Sandbox) -> bool:
 
 def ensure_running(sandbox: Sandbox, timeout: float = 120) -> None:
     """Bring a borrowed sandbox up: start a stopped one, resume a paused one (keeping its memory),
-    and wait for one that is on its way."""
+    and wait for one that is on its way.
+
+    A start someone already requested may still wait for capacity; it is waited for rather than
+    requested again. When Daytona finds no capacity in time this raises `QueueTimeoutError`."""
     if is_running(sandbox):
         return
+    deadline = time.monotonic() + timeout
     try:
         sandbox.refresh_data()
     except DaytonaError as exc:
         log.debug("could not read the sandbox state: %s", type(exc).__name__)
+    _follow_pending_start(sandbox, deadline)
     state = str(sandbox.state)
     if state == "started":
         return
-    if state == "stopped":
-        sandbox.start(timeout=timeout)
-    elif state == "paused":
-        sandbox.resume(timeout=timeout)
+    if state in ("stopped", "paused"):
+        wake = sandbox.start if state == "stopped" else sandbox.resume
+        try:
+            wake(timeout=timeout)
+        except ConflictError as refused:
+            # A 409 is also the answer when another caller's start got there first: join that one.
+            if isinstance(refused, SandboxTerminalStateError):
+                raise
+            sandbox.refresh_data()
+            if not sandbox.start_pending and str(sandbox.state) not in COMING_UP:
+                raise
+            _follow_pending_start(sandbox, deadline)
+            if not is_running(sandbox):
+                sandbox.wait(until="started", timeout=_seconds_left(deadline))
+    elif state in ("stopping", "pausing"):
+        sandbox.wait(until=["stopped", "paused"], timeout=timeout)
+        ensure_running(sandbox, timeout)
     else:
-        if state in ("stopping", "pausing"):
-            sandbox.wait(until=["stopped", "paused"], timeout=timeout)
-            ensure_running(sandbox, timeout)
-            return
         sandbox.wait(until="started", timeout=timeout)
+
+
+def _seconds_left(deadline: float) -> float:
+    # At least a second: a wait timeout of 0 means no deadline at all.
+    return max(1.0, deadline - time.monotonic())
+
+
+def _follow_pending_start(sandbox: Sandbox, deadline: float) -> None:
+    """Follow a start or resume Daytona has already accepted until it ends.
+
+    While no runner has room it waits on the server, and `start_pending` says so whatever `state`
+    reads (`stopped` included). A second start would be refused, and `wait(until="started")` alone
+    would not notice the queue giving up, which puts the sandbox back to rest."""
+    if not sandbox.start_pending:
+        # `last_error` is then an earlier start's: it says nothing against a new one.
+        return
+    while sandbox.start_pending:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise RequestTimeoutError(
+                f"sandbox {sandbox.id} is still waiting to start; it will start when capacity "
+                "frees up, or call stop() to cancel",
+                status_code=408,
+                code="REQUEST_TIMEOUT",
+                source="SDK",
+            )
+        if str(sandbox.state) in ("stopped", "paused"):
+            time.sleep(min(PENDING_START_POLL_SECONDS, left))
+            sandbox.refresh_data()
+            continue
+        try:
+            sandbox.wait(until=["started", "stopped", "paused"], timeout=left)
+        except RequestTimeoutError:
+            if time.monotonic() < deadline:
+                raise
+    state = str(sandbox.state)
+    if state in ("stopped", "paused") and sandbox.last_error == "QUEUE_TIMEOUT":
+        raise QueueTimeoutError(
+            sandbox.id,
+            sandbox.state,
+            operation="resume" if state == "paused" else "start",
+        )
 
 
 def warn_if_public(sandbox: Sandbox, warning: str) -> None:

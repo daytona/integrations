@@ -14,7 +14,7 @@ pip install daytona-claude-toolsets             # DaytonaComputer
 pip install 'daytona-claude-toolsets[browser]'  # + DaytonaBrowser (Playwright client only; no local browser)
 ```
 
-Version 2 runs on the [Daytona v2 API](https://www.daytona.com/docs/migrate-from-v0.md) through the `daytona.v2` namespace of the Daytona SDK (`daytona>=2.19,<3`, no extras needed). Existing Daytona API keys work on v2.
+Version 2 runs on the [Daytona v2 API](https://www.daytona.com/docs/migrate-from-v0.md) through the `daytona.v2` namespace of the Daytona SDK (`daytona>=2.20,<3`, no extras needed). Existing Daytona API keys work on v2.
 
 Staying on Daytona v0: if you need the v0 API on Daytona Cloud, pin the previous major, which uses the SDK's `daytona.v0` namespace: `pip install "daytona-claude-toolsets<2"`. For a self-hosted Daytona, a custom API URL, or Daytona SDK 0.x, pin `"daytona-claude-toolsets<1"`. See [Migrating from 1.x](#migrating-from-1x) for what changed.
 
@@ -94,7 +94,7 @@ computer = DaytonaComputer(
 
 Daytona v2 always ends a sandbox after its lifetime, and without a lifecycle policy that lifetime is your project's default or 300 seconds. So every sandbox a driver creates gets one: a lifetime of **one day** and an idle timeout of **15 minutes**, each **deleting** the sandbox. A `lifecycle_policy` in `create_params` is laid over those defaults key by key. `on_close="stop"` creates the sandbox **persistent** (v2 can only stop a persistent sandbox) and makes both timeouts stop it instead; it is refused together with `persistent=False`. Daytona v2 never deletes a stopped sandbox by itself, so delete it when you are done.
 
-A borrowed sandbox that is stopped is started, and a paused one is resumed with its memory; its desktop is started if it is not running, at `resolution` when you pass one, else at the size its owner last chose. A running desktop is left at its size.
+A borrowed sandbox that is stopped is started, and a paused one is resumed with its memory (a start already waiting for capacity is waited for, not requested again; when Daytona finds no capacity in time, the driver raises the SDK's `QueueTimeoutError`); its desktop is started if it is not running, at `resolution` when you pass one, else at the size its owner last chose. A running desktop is left at its size.
 
 `close()` is idempotent and safe after a failed construction: a sandbox created before the failure is still deleted, even with `on_close="stop"`. Creates carry an idempotency key (`create_params["idempotency_key"]`, else a fresh one): a create whose answer was lost to a timeout or a dropped connection is sent again with the same key, so it neither leaks nor duplicates a sandbox, and a sandbox the create itself reports as failed is deleted and replaced once. One that fails while the driver waits for it to start is deleted and the error raised. `create_timeout` (seconds, default 120, a finite number above 0) bounds the create: every request and the pauses between them. When it runs out first the driver raises `TimeoutError` at once; Daytona does not stop a create it has admitted, so if that create later returns a sandbox, the driver deletes it. When a create's answer was lost and no time is left to send it again (or three requests all lost theirs), that error is raised instead (`SandboxCreateRequestTimeoutError` or `SandboxCreateConnectionError`, from `daytona.v2`), not `TimeoutError`; it carries the create's `idempotency_key`, and creating again with that key returns the sandbox, if one was made. The wait for the sandbox to start then gets what is left of `create_timeout`, but always at least one second, so the whole can take up to a second longer. Sandboxes the drivers create always carry the label `created-by=daytona-claude-toolsets`, so a leftover one can be found and removed by it (`Daytona().v2.search_iter(labels={"created-by": "daytona-claude-toolsets"})`); `create_params["labels"]` adds your own labels but cannot change that one. Keyword arguments the drivers don't define (`confirm`, `configs`, `url_policy`, `file_policy`, `tool_configs`) go to the SDK unchanged.
 
@@ -190,7 +190,7 @@ Version 2 moves from the Daytona v0 API to v2. The toolsets, their members and w
 
 | 1.x (Daytona v0) | 2.x (Daytona v2) |
 |---|---|
-| `daytona[v0-sdk]>=2,<3` | `daytona>=2.19,<3` (v2 namespace, no extras) |
+| `daytona[v0-sdk]>=2,<3` | `daytona>=2.20,<3` (v2 namespace, no extras) |
 | `sandbox=` a `daytona.v0.Sandbox` | `sandbox=` a `daytona.v2.Sandbox` (`Daytona().v2.create()` / `.get()`) |
 | `create_params=CreateSandboxFromSnapshotParams(...)` / `CreateSandboxFromImageParams(...)` | `create_params={...}`: `Daytona().v2.create()` options plus `image` (v0 snapshots are v2 images: pass an image name or `img_` id) |
 | `env_vars`, `labels`, `os_user`, `domain_allow_list` / `network_allow_list` / `network_block_all` | `env`, `labels`, `user`, `network_policy` |
