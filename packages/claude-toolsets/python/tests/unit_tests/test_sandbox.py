@@ -9,13 +9,16 @@ from unittest.mock import call as mock_call, patch
 import pytest
 from daytona.v2 import (
     BadRequestError,
+    ClientTimeoutError,
     ConflictError,
+    InternalServerError,
+    LimitExceededError,
     QueueTimeoutError,
+    RateLimitError,
     RequestTimeoutError,
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
     SandboxTerminalStateError,
-    ServiceUnavailableError,
 )
 
 from daytona_claude_toolsets._sandbox import SandboxLease, create_options, ensure_running
@@ -529,9 +532,17 @@ def test_a_refused_start_joins_the_one_that_got_there_first() -> None:
     sandbox.wait.assert_called_once_with(until="started", timeout=120)
 
 
-def test_a_failed_read_does_not_end_the_wait_for_a_pending_start() -> None:
+@pytest.mark.parametrize(
+    "failure",
+    [
+        InternalServerError("bad gateway", status_code=502),
+        RateLimitError("slow down", status_code=429, code="RATE_LIMITED"),
+        ClientTimeoutError("no answer"),
+    ],
+)
+def test_a_failed_read_does_not_end_the_wait_for_a_pending_start(failure: Exception) -> None:
     sandbox = resting(start_pending=True)
-    reads = iter([None, ServiceUnavailableError("try later", status_code=503), None])
+    reads = iter([None, failure, None])
 
     def refresh() -> None:
         outcome = next(reads)
@@ -543,6 +554,14 @@ def test_a_failed_read_does_not_end_the_wait_for_a_pending_start() -> None:
     sandbox.refresh_data.side_effect = refresh
     ensure_running(sandbox)
     assert sandbox.refresh_data.call_count == 3
+
+
+def test_a_read_refused_for_good_ends_the_wait_for_a_pending_start() -> None:
+    sandbox = resting(start_pending=True)
+    refusal = LimitExceededError("quota", status_code=429, code="LIMIT_EXCEEDED")
+    sandbox.refresh_data.side_effect = [None, refusal]
+    with pytest.raises(LimitExceededError):
+        ensure_running(sandbox)
 
 
 def test_any_other_refused_start_is_raised() -> None:

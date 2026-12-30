@@ -10,17 +10,15 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any, Literal, Optional
 
-from daytona import Daytona, DaytonaError
+from daytona import Daytona, DaytonaConnectionError, DaytonaError, DaytonaTimeoutError
 from daytona.v2 import (
     ConflictError,
-    ConnectionError,
     QueueTimeoutError,
     RequestTimeoutError,
     Sandbox,
     SandboxCreateConnectionError,
     SandboxCreateRequestTimeoutError,
     SandboxTerminalStateError,
-    ServiceUnavailableError,
 )
 
 log = logging.getLogger("daytona_claude_toolsets")
@@ -394,6 +392,17 @@ def _seconds_left(deadline: float) -> float:
     return max(1.0, deadline - time.monotonic())
 
 
+def _is_transient(error: DaytonaError) -> bool:
+    """A failed read worth repeating, by the rule the SDK's own waits follow: no answer, a 429
+    other than an exhausted quota, or a 5xx other than 501."""
+    if isinstance(error, (DaytonaConnectionError, DaytonaTimeoutError)):
+        return True
+    status = error.status_code or 0
+    if status == 429:
+        return error.code != "LIMIT_EXCEEDED"
+    return status >= 500 and status != 501
+
+
 def _follow_pending_start(sandbox: Sandbox, deadline: float) -> None:
     """Follow a start or resume Daytona has already accepted until it ends.
 
@@ -417,7 +426,9 @@ def _follow_pending_start(sandbox: Sandbox, deadline: float) -> None:
             time.sleep(min(PENDING_START_POLL_SECONDS, left))
             try:
                 sandbox.refresh_data()
-            except (ConnectionError, RequestTimeoutError, ServiceUnavailableError) as exc:
+            except DaytonaError as exc:
+                if not _is_transient(exc):
+                    raise
                 log.debug("could not read the sandbox state: %s", type(exc).__name__)
             continue
         try:
