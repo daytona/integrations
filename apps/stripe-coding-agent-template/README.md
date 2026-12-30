@@ -140,7 +140,7 @@ On the React side, `app/page.tsx` registers one `useRenderTool` per tool; each r
 ## Prerequisites
 
 - **Node.js 22.15+** (`engines.node` is `>=22.15.0`, which Vercel reads to pick a Node 22+ runtime)
-- Installs Daytona SDK 2.x (`@daytona/sdk` `^2.13.0`), used through its `daytona.v2` namespace (the Daytona v2 API)
+- Installs Daytona SDK 2.x (`@daytona/sdk` `^2.20.0`), used through its `daytona.v2` namespace (the Daytona v2 API)
 - Self-hosted / custom API URL: the Daytona v2 API targets Daytona Cloud only, so this template doesn't support a self-hosted Daytona. The last version built on the v0 API (`daytona.v0`) is the template at [`dfe6775`](https://github.com/daytona/integrations/tree/dfe6775725bf3e2de1a78238cf191dbde06b06ca/apps/stripe-coding-agent-template); the last one built on Daytona SDK 0.x is at [`b69e306`](https://github.com/daytona/integrations/tree/b69e306b58fb2722acebd784c7c84f9ac8b7ede0/apps/stripe-coding-agent-template).
 - A **Daytona** key (or `daytona/sandbox` via Stripe Projects) — note a Daytona plan must be active before a sandbox can be provisioned
 - An **OpenRouter** key (or `openrouter/api` via Stripe Projects). The default model needs the `pay_as_you_go` plan; on the `free` plan, set `OPENROUTER_MODEL` to a free model
