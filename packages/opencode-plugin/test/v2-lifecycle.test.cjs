@@ -204,7 +204,9 @@ test('a start already waiting for capacity is waited for, not requested again', 
     state: 'stopped',
     startPending: true,
     onTransition(method) {
-      if (method !== 'refreshData' || ++reads < 3) return undefined
+      if (method !== 'refreshData' || ++reads < 3) {
+        return reads === 2 ? new InternalServerError('try later') : undefined
+      }
       sandbox.setStartPending(false)
       return 'started'
     },
@@ -213,10 +215,11 @@ test('a start already waiting for capacity is waited for, not requested again', 
   storeSession(dir, 's-1', 'sbx_queued')
 
   const pending = manager.getSandbox('s-1', 'project-a', WORKTREE)
-  while (reads < 3) {
+  for (let turn = 0; reads < 3 && turn < 100; turn++) {
     await new Promise((resolve) => setImmediate(resolve))
     t.mock.timers.tick(2_000)
   }
+  assert.equal(reads, 3)
   assert.equal((await pending).id, 'sbx_queued')
   assert.ok(!sandbox.calls.some((call) => call.method === 'start' || call.method === 'resume'))
 })

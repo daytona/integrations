@@ -100,11 +100,11 @@ function terminalState(err: unknown): { sandboxId: string; state: string } | und
 }
 
 /**
- * Errors after which repeating a create with the same idempotency key is safe and
+ * Errors after which repeating a read, or a create with the same idempotency key, is safe and
  * useful: the request may not have reached Daytona, or Daytona failed transiently. The
  * key makes the retry return the sandbox the first attempt made, if it made one.
  */
-function isTransientCreateError(err: unknown): boolean {
+function isTransientError(err: unknown): boolean {
   if (
     err instanceof DaytonaConnectionError ||
     err instanceof DaytonaTimeoutError ||
@@ -430,7 +430,10 @@ export class DaytonaSessionManager {
       const before = sandbox.state
       if (before === 'stopped' || before === 'paused') {
         await sleep(PENDING_START_POLL_MS)
-        await sandbox.refreshData()
+        // The start goes on through a passing read failure: the next read decides.
+        await sandbox.refreshData().catch((err: unknown) => {
+          if (!isTransientError(err)) throw err
+        })
         continue
       }
       logger.info(`Waiting for sandbox ${sandbox.id} (state: ${before})`)
@@ -596,7 +599,7 @@ export class DaytonaSessionManager {
           if (attempt >= CREATE_ATTEMPTS) throw err
           request = { ...request, idempotencyKey: this.newIdempotencyKey() }
         } else {
-          if (attempt >= CREATE_ATTEMPTS || !isTransientCreateError(err)) throw err
+          if (attempt >= CREATE_ATTEMPTS || !isTransientError(err)) throw err
           logger.warn(`Daytona create attempt ${attempt} failed (${err}); retrying with the same idempotency key`)
         }
         await sleep(1_000 * attempt)
