@@ -1,12 +1,11 @@
 import asyncio
-import contextlib
 from collections.abc import Generator
 from typing import Any
 
 from daytona import (
     DaytonaConflictError,
     DaytonaConnectionError,
-    DaytonaServiceUnavailableError,
+    DaytonaError,
     DaytonaTimeoutError,
 )
 from daytona.v2 import QueueTimeoutError, SandboxTerminalStateError
@@ -31,6 +30,17 @@ LIFECYCLE_TIMEOUT_SECONDS = 150
 PENDING_START_POLL_SECONDS = 2
 
 
+def is_transient(error: DaytonaError) -> bool:
+    """A failed read worth repeating, by the rule the SDK's own waits follow: no answer, a
+    429 other than an exhausted quota, or a 5xx other than 501."""
+    if isinstance(error, (DaytonaConnectionError, DaytonaTimeoutError)):
+        return True
+    status = error.status_code or 0
+    if status == 429:
+        return error.code != "LIMIT_EXCEEDED"
+    return status >= 500 and status != 501
+
+
 async def settle(sandbox: Any, deadline: Deadline) -> None:
     """Let a start, stop or pause in progress (or one just made: reads can lag behind it)
     finish; Daytona refuses lifecycle actions in between.
@@ -45,11 +55,12 @@ async def settle(sandbox: Any, deadline: Deadline) -> None:
                 if deadline.left() <= PENDING_START_POLL_SECONDS:
                     raise DaytonaTimeoutError("the start is still pending")
                 await asyncio.sleep(PENDING_START_POLL_SECONDS)
-                # The start goes on through a passing read failure: the next read decides.
-                with contextlib.suppress(
-                    DaytonaConnectionError, DaytonaServiceUnavailableError, DaytonaTimeoutError
-                ):
+                try:
                     await sandbox.refresh_data()
+                except DaytonaError as e:
+                    # The start goes on through a passing read failure: the next read decides.
+                    if not is_transient(e):
+                        raise
             else:
                 await sandbox.wait(until=["stopped", "paused", "started"], timeout=deadline.left())
     except QueueTimeoutError as e:
