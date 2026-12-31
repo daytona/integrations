@@ -160,22 +160,18 @@ async def test_attach_waits_as_long_as_daytona_asks_after_a_throttled_read(
         pauses.append(seconds)
 
     monkeypatch.setattr("pydantic_ai_daytona._session.asyncio.sleep", sleep)
-    refresh, hints = sdk.sandbox.refresh_data, [5, 60]
+    refresh = sdk.sandbox.refresh_data
+    hints = [{"retry_after_seconds": 5}, {"retry_after_ms": 3500}, {"retry_after_seconds": 60}]
 
     async def throttled() -> None:
         if hints:
-            raise RateLimitError(
-                "slow down",
-                status_code=429,
-                code="RATE_LIMITED",
-                retry_after_seconds=hints.pop(0),
-            )
+            raise RateLimitError("slow down", status_code=429, code="RATE_LIMITED", **hints.pop(0))
         await refresh()
 
     monkeypatch.setattr(sdk.sandbox, "refresh_data", throttled)
     async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
         pass
-    assert pauses[:3] == [2.0, 5, 10.0]
+    assert pauses[:4] == [2.0, 5, 3.5, 10.0]
 
 
 @pytest.mark.usefixtures("quick_polls")
@@ -449,3 +445,9 @@ def test_allow_list_cannot_be_combined_with_open_egress() -> None:
 async def test_unopened_session_refuses_relative_paths() -> None:
     with pytest.raises(DaytonaSandboxError, match="not open"):
         DaytonaSandboxSession()._resolve("notes.txt")
+
+
+@pytest.mark.parametrize("create_timeout", [-1, float("nan")])
+def test_a_create_timeout_that_is_no_budget_is_refused(create_timeout: float) -> None:
+    with pytest.raises(ValueError, match="create_timeout"):
+        DaytonaSandboxSession(create_timeout=create_timeout)

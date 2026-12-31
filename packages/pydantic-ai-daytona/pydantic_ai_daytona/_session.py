@@ -38,6 +38,7 @@ from ._errors import (
     is_transient,
     map_error,
     operation_error,
+    retry_after,
 )
 from ._execution import CapturedCommand
 from ._execution import DaytonaSandboxExecResult as DaytonaSandboxExecResult
@@ -115,6 +116,8 @@ class DaytonaSandboxSession:
     ) -> None:
         if snapshot is not None and image is not None:
             raise ValueError("snapshot and image are mutually exclusive; pass at most one.")
+        if not create_timeout >= 0:  # NaN too
+            raise ValueError("create_timeout must be a number of seconds, 0 or more.")
         self._snapshot = snapshot
         self._image = image
         self._attach_id = sandbox_id
@@ -252,7 +255,7 @@ class DaytonaSandboxSession:
             except DaytonaError as error:
                 if not is_transient(error):
                     raise
-                pause = getattr(error, "retry_after_seconds", None) or 0
+                pause = retry_after(error)
             pause = min(max(_PENDING_START_POLL_SECONDS, pause), _MAX_RETRY_AFTER_SECONDS)
             await asyncio.sleep(max(0.0, min(pause, deadline - loop.time())))
 

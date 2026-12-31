@@ -66,6 +66,14 @@ def is_transient(error: DaytonaError) -> bool:
     return status >= 500 and status != 501
 
 
+def retry_after(error: DaytonaError) -> float:
+    """The seconds Daytona asked to wait before the next request, or 0."""
+    milliseconds = getattr(error, "retry_after_ms", None)
+    if milliseconds is not None:
+        return float(milliseconds) / 1000
+    return float(getattr(error, "retry_after_seconds", None) or 0)
+
+
 def map_error(error: DaytonaError, action: str) -> DaytonaSandboxError:
     if isinstance(error, _RETRYABLE_SUBCLASSES):
         return DaytonaSandboxError(f"Failed {action}: {error}")
