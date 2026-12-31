@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.1](https://github.com/daytona/integrations/compare/daytona-claude-toolsets-v2.1.0...daytona-claude-toolsets-v2.1.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **claude-toolsets-python:** require Daytona SDK 2.20 and wait for starts already queued ([#214](https://github.com/daytona/integrations/issues/214)) ([dcaec4c](https://github.com/daytona/integrations/commit/dcaec4cd9128ac2a7fb3b692e6694dc943f559a4))
+
 ## [2.1.0](https://github.com/daytona/integrations/compare/daytona-claude-toolsets-v2.0.0...daytona-claude-toolsets-v2.1.0) (2026-12-28)
 
 
