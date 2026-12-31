@@ -1,0 +1,23 @@
+packages/convex/README.md
+  s_b9b15bede04905::t_2de71a5914b864 123
+packages/convex/src/component/component.test.ts
+  s_b9b15bede04905::t_282e3a548c6da2 787-794
+packages/convex/src/component/daytona.ts
+  s_b9b15bede04905::t_1040b855aafa4e 468-472
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "98d985f50c7c0ac54beb7cb54742b64caa8cfe3b",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
