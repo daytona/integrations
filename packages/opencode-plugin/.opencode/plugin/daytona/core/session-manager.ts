@@ -136,7 +136,8 @@ async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
       return await sandbox.refreshData()
     } catch (err) {
       if (!isTransientError(err) && !isThrottled(err)) throw err
-      const asked = ((err as { retryAfterSeconds?: number }).retryAfterSeconds ?? 0) * 1000
+      const hint = err as { retryAfterMs?: number; retryAfterSeconds?: number }
+      const asked = hint.retryAfterMs ?? (hint.retryAfterSeconds ?? 0) * 1000
       const pause = Math.min(Math.max(PENDING_START_POLL_MS, asked), MAX_RETRY_AFTER_MS)
       if (Date.now() + pause >= deadline) throw err
       logger.warn(`Could not read sandbox ${sandbox.id} (${err}); reading it again`)
