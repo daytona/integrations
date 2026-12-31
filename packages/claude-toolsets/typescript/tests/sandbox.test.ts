@@ -685,6 +685,19 @@ describe("ensureRunning", () => {
     await expect(ensureRunning(mock.sandbox)).rejects.toMatchObject({ name });
   });
 
+  it("reads the outcome once more at the deadline", async () => {
+    vi.useFakeTimers();
+    const mock = mockSandbox();
+    Object.assign(mock.raw, { state: "stopped", startPending: true });
+    const begin = performance.now();
+    mock.raw.refreshData.mockImplementation(async () => {
+      if (performance.now() - begin >= 60_000) Object.assign(mock.raw, { startPending: false, lastError: "QUEUE_TIMEOUT" });
+    });
+    const outcome = expect(ensureRunning(mock.sandbox)).rejects.toMatchObject({ name: "QueueTimeoutError" });
+    await vi.runAllTimersAsync();
+    await outcome;
+  });
+
   it("stops following a pending start on a read refused for good", async () => {
     vi.useFakeTimers();
     const mock = mockSandbox();

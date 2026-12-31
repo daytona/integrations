@@ -178,11 +178,11 @@ const retryAfter = (error: unknown): number => {
 };
 
 /**
- * Read the sandbox again, repeating a passing failure until `deadline` (past it, the handle keeps
- * what it had). A throttled read waits as long as Daytona asks, up to a cap.
+ * Read the sandbox again, at least once, repeating a passing failure until `deadline` (past it, the
+ * handle keeps what it had). A throttled read waits as long as Daytona asks, up to a cap.
  */
 const reread = async (sandbox: Sandbox, deadline: number): Promise<void> => {
-  while (performance.now() < deadline) {
+  for (;;) {
     let pause = PENDING_START_POLL_SECONDS;
     try {
       await sandbox.refreshData();
@@ -194,7 +194,8 @@ const reread = async (sandbox: Sandbox, deadline: number): Promise<void> => {
       pause = Math.max(pause, retryAfter(error));
     }
     const left = (deadline - performance.now()) / 1000;
-    await sleep(Math.max(0, Math.min(pause, MAX_RETRY_AFTER_SECONDS, left)));
+    if (left <= 0) return;
+    await sleep(Math.min(pause, MAX_RETRY_AFTER_SECONDS, left));
   }
 };
 
@@ -256,6 +257,7 @@ export const ensureRunning = async (sandbox: Sandbox): Promise<void> => {
   } catch (error: unknown) {
     // A 409 is also how Daytona answers when another caller's start got there first: join that one.
     if (!(error instanceof ConflictError) || error instanceof SandboxTerminalStateError) throw error;
+    if (performance.now() >= deadline) throw error;
     await reread(sandbox, deadline);
     if (!sandbox.startPending && !COMING_UP.has(sandbox.state)) {
       // That start may already have run out of time in the queue.
