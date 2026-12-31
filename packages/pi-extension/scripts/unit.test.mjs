@@ -210,6 +210,27 @@ test('ensureRunning: a start already pending is waited for, not requested again'
   }
 })
 
+test('ensureRunning: a throttled read waits as long as Daytona asks, up to a cap', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const sandbox = fakeSandbox({ state: 'stopped', startPending: true })
+  const throttled = (retryAfterSeconds) =>
+    new v2.RateLimitError('slow down', { statusCode: 429, code: 'RATE_LIMITED', retryAfterSeconds })
+  const at = []
+  sandbox.refreshData = async () => {
+    at.push(Date.now() / 1000)
+    if (at.length === 1) throw throttled(5)
+    if (at.length === 2) throw throttled(60)
+    Object.assign(sandbox, { state: 'started', startPending: false })
+  }
+  const running = sandboxMod.ensureRunning(sandbox)
+  for (let turn = 0; turn < 60 && at.length < 3; turn++) {
+    await new Promise((resolve) => setImmediate(resolve))
+    t.mock.timers.tick(1000)
+  }
+  await running
+  assert.deepEqual(at, [2, 7, 17])
+})
+
 test('ensureRunning: a pending start that finds no capacity is a queue timeout', async () => {
   const sandbox = fakeSandbox({ state: 'creating', startPending: true })
   sandbox.wait = async () => {
@@ -232,15 +253,20 @@ test('ensureRunning: a refused start joins the one that got there first; any oth
   joined.start = async () => {
     throw conflict()
   }
-  // Only the read after the refusal shows the other start, still waiting for capacity.
-  joined.refreshData = async () => {
-    Object.assign(joined, { state: 'creating', startPending: true })
+  // The read after the refusal shows the other start waiting for capacity, still `stopped`.
+  const saved = { ...sandboxMod.PENDING_START_POLL }
+  Object.assign(sandboxMod.PENDING_START_POLL, { intervalMs: 1 })
+  try {
+    let reads = 0
+    joined.refreshData = async () => {
+      Object.assign(joined, ++reads === 1 ? { startPending: true } : { state: 'started', startPending: false })
+    }
+    await sandboxMod.ensureRunning(joined)
+    assert.equal(reads, 2)
+    assert.equal(joined.state, 'started')
+  } finally {
+    Object.assign(sandboxMod.PENDING_START_POLL, saved)
   }
-  joined.wait = async () => {
-    Object.assign(joined, { state: 'started', startPending: false })
-  }
-  await sandboxMod.ensureRunning(joined)
-  assert.equal(joined.state, 'started')
 
   const refused = fakeSandbox({ state: 'stopped' })
   const original = conflict()
@@ -248,6 +274,12 @@ test('ensureRunning: a refused start joins the one that got there first; any oth
     throw original
   }
   await assert.rejects(sandboxMod.ensureRunning(refused), (err) => err === original)
+
+  // The other start ran out of time in the queue before the read.
+  refused.refreshData = async () => {
+    refused.lastError = 'QUEUE_TIMEOUT'
+  }
+  await assert.rejects(sandboxMod.ensureRunning(refused), { name: 'QueueTimeoutError' })
 })
 
 test('ensureRunning: a deleted or failed sandbox is unavailable', async () => {

@@ -63,6 +63,11 @@ export class SandboxUnavailableError extends Error {
  */
 export const PENDING_START_POLL = { intervalMs: 2000 }
 
+/** The longest pause a throttled read's Retry-After is honored for. */
+const MAX_RETRY_AFTER_MS = 10_000
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ms)))
+
 function isResting(sandbox: Sandbox): boolean {
   return sandbox.state === 'stopped' || sandbox.state === 'paused'
 }
@@ -76,6 +81,30 @@ function isPassing(err: unknown): boolean {
   const status = err instanceof DaytonaError ? (err.statusCode ?? 0) : 0
   if (status === 429) return (err as DaytonaError).code !== 'LIMIT_EXCEEDED'
   return status >= 500 && status !== 501
+}
+
+/**
+ * Read the sandbox again, repeating a passing failure until `deadline` (past it, the handle
+ * keeps what it had). A throttled read waits as long as Daytona asks, up to a cap.
+ */
+async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
+  for (;;) {
+    let pause = PENDING_START_POLL.intervalMs
+    try {
+      return await sandbox.refreshData()
+    } catch (err) {
+      if (!isPassing(err)) throw err
+      pause = Math.max(pause, ((err as { retryAfterSeconds?: number }).retryAfterSeconds ?? 0) * 1000)
+    }
+    await sleep(Math.min(pause, MAX_RETRY_AFTER_MS, deadline - Date.now()))
+    if (Date.now() >= deadline) return
+  }
+}
+
+function queueTimeout(sandbox: Sandbox): QueueTimeoutError {
+  return new QueueTimeoutError(sandbox.id, sandbox.state, {
+    operation: sandbox.state === 'paused' ? 'resume' : 'start',
+  })
 }
 
 /**
@@ -98,13 +127,8 @@ async function settle(sandbox: Sandbox, deadline: number): Promise<void> {
       )
     }
     if (isResting(sandbox)) {
-      await new Promise((resolve) => setTimeout(resolve, Math.min(PENDING_START_POLL.intervalMs, left)))
-      try {
-        await sandbox.refreshData()
-      } catch (err) {
-        // The start goes on through a passing read failure: the next read decides.
-        if (!isPassing(err)) throw err
-      }
+      await sleep(Math.min(PENDING_START_POLL.intervalMs, left))
+      await reread(sandbox, deadline)
       continue
     }
     try {
@@ -114,11 +138,7 @@ async function settle(sandbox: Sandbox, deadline: number): Promise<void> {
       if (!(err instanceof DaytonaTimeoutError && sandbox.startPending && Date.now() >= deadline)) throw err
     }
   }
-  if (followed && isResting(sandbox) && sandbox.lastError === 'QUEUE_TIMEOUT') {
-    throw new QueueTimeoutError(sandbox.id, sandbox.state, {
-      operation: sandbox.state === 'paused' ? 'resume' : 'start',
-    })
-  }
+  if (followed && isResting(sandbox) && sandbox.lastError === 'QUEUE_TIMEOUT') throw queueTimeout(sandbox)
 }
 
 /**
@@ -132,6 +152,7 @@ export async function ensureRunning(sandbox: Sandbox): Promise<void> {
   const deadline = Date.now() + LIFECYCLE_TIMEOUT_SECONDS * 1000
   await settle(sandbox, deadline)
   if (isResting(sandbox)) {
+    const earlierError = sandbox.lastError
     try {
       // What settling left of the budget; at least a second, because 0 means no deadline to the SDK.
       const timeoutSeconds = Math.max(1, Math.ceil((deadline - Date.now()) / 1000))
@@ -142,8 +163,12 @@ export async function ensureRunning(sandbox: Sandbox): Promise<void> {
       // A 409 is also the answer when another start got there first (parallel tool
       // calls can each ask for one): join that one.
       if (!(err instanceof DaytonaConflictError) || err instanceof SandboxTerminalStateError) throw err
-      await sandbox.refreshData()
-      if (isResting(sandbox) && !sandbox.startPending) throw err
+      await reread(sandbox, deadline)
+      if (isResting(sandbox) && !sandbox.startPending) {
+        // That start may already have run out of time in the queue.
+        if (sandbox.lastError === 'QUEUE_TIMEOUT' && earlierError !== 'QUEUE_TIMEOUT') throw queueTimeout(sandbox)
+        throw err
+      }
       await settle(sandbox, deadline)
       if (isResting(sandbox)) throw err
     }
