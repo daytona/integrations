@@ -18,9 +18,16 @@
  * it never silently falls back to the host.
  */
 
-// DaytonaNotFoundError comes from the root on purpose: it matches the v2 errors
+// These error classes come from the root on purpose: they match the v2 errors
 // too, including ones from a second loaded copy of the SDK (jiti can load one).
-import { DaytonaNotFoundError } from '@daytona/sdk'
+import {
+  DaytonaConflictError,
+  DaytonaConnectionError,
+  DaytonaError,
+  DaytonaNotFoundError,
+  DaytonaTimeoutError,
+} from '@daytona/sdk'
+import { QueueTimeoutError, SandboxTerminalStateError } from '@daytona/sdk/v2'
 import type { ProcessResult, Sandbox, SandboxState } from '@daytona/sdk/v2'
 
 /** Wait budget (seconds) for a start, resume, or in-flight transition. */
@@ -51,27 +58,130 @@ export class SandboxUnavailableError extends Error {
 }
 
 /**
+ * Pause between reads of a sandbox that rests while its accepted start waits
+ * for capacity. Mutable for tests.
+ */
+export const PENDING_START_POLL = { intervalMs: 2000 }
+
+/** The longest pause a throttled read's Retry-After is honored for. */
+const MAX_RETRY_AFTER_MS = 10_000
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, ms)))
+
+function isResting(sandbox: Sandbox): boolean {
+  return sandbox.state === 'stopped' || sandbox.state === 'paused'
+}
+
+/**
+ * A failed read worth repeating, by the rule the SDK's own waits follow: no answer, a 429
+ * other than an exhausted quota, or a 5xx other than 501.
+ */
+function isPassing(err: unknown): boolean {
+  if (err instanceof DaytonaConnectionError || err instanceof DaytonaTimeoutError) return true
+  const status = err instanceof DaytonaError ? (err.statusCode ?? 0) : 0
+  if (status === 429) return (err as DaytonaError).code !== 'LIMIT_EXCEEDED'
+  return status >= 500 && status !== 501
+}
+
+/** The milliseconds Daytona asked to wait before the next request, or 0. */
+function retryAfterMs(err: unknown): number {
+  const hint = err as { retryAfterMs?: number; retryAfterSeconds?: number }
+  return hint.retryAfterMs ?? (hint.retryAfterSeconds ?? 0) * 1000
+}
+
+/**
+ * Read the sandbox again, at least once, repeating a passing failure until `deadline` (past it,
+ * the handle keeps what it had). A throttled read waits as long as Daytona asks, up to a cap.
+ */
+async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
+  for (;;) {
+    let pause = PENDING_START_POLL.intervalMs
+    try {
+      return await sandbox.refreshData()
+    } catch (err) {
+      if (!isPassing(err)) throw err
+      pause = Math.max(pause, retryAfterMs(err))
+    }
+    const left = deadline - Date.now()
+    if (left <= 0) return
+    await sleep(Math.min(pause, MAX_RETRY_AFTER_MS, left))
+  }
+}
+
+function queueTimeout(sandbox: Sandbox): QueueTimeoutError {
+  return new QueueTimeoutError(sandbox.id, sandbox.state, {
+    operation: sandbox.state === 'paused' ? 'resume' : 'start',
+  })
+}
+
+/**
+ * Wait until the sandbox settles into started, stopped, or paused, following a
+ * start or resume Daytona has already accepted until it ends. While there is no
+ * capacity such a start waits on the server, and `startPending` says so whatever
+ * `state` reads (`stopped` included). Throws QueueTimeoutError when Daytona gave
+ * up on it.
+ */
+async function settle(sandbox: Sandbox, deadline: number): Promise<void> {
+  // With none pending, `lastError` is an earlier start's: it says nothing against a new one.
+  const followed = sandbox.startPending
+  while (sandbox.startPending || TRANSITIONAL_STATES.has(sandbox.state)) {
+    const left = deadline - Date.now()
+    if (left <= 0) {
+      throw new Error(
+        sandbox.startPending
+          ? `Daytona sandbox ${sandbox.id} is still waiting for capacity to start. It starts when capacity frees up; try again shortly.`
+          : `Daytona sandbox ${sandbox.id} is still ${sandbox.state}; try again shortly.`,
+      )
+    }
+    if (isResting(sandbox)) {
+      await sleep(Math.min(PENDING_START_POLL.intervalMs, left))
+      await reread(sandbox, deadline)
+      continue
+    }
+    try {
+      await sandbox.wait({ until: ['started', 'stopped', 'paused'], timeoutSeconds: left / 1000 })
+    } catch (err) {
+      // Out of time with the start still pending: the check above says so.
+      if (!(err instanceof DaytonaTimeoutError && sandbox.startPending && Date.now() >= deadline)) throw err
+    }
+  }
+  if (followed && isResting(sandbox) && sandbox.lastError === 'QUEUE_TIMEOUT') throw queueTimeout(sandbox)
+}
+
+/**
  * Bring a sandbox to `started`: wait out an in-flight transition, then start a
  * stopped sandbox (disk kept) or resume a paused one (memory and processes
- * kept). Uses the state already on the handle — refresh it first when it may
+ * kept). A start already waiting for capacity is waited for, not requested
+ * again. Uses the state already on the handle — refresh it first when it may
  * be stale. Throws SandboxUnavailableError for a deleted or failed sandbox.
  */
 export async function ensureRunning(sandbox: Sandbox): Promise<void> {
-  if (TRANSITIONAL_STATES.has(sandbox.state)) {
-    await sandbox.wait({ until: ['started', 'stopped', 'paused'], timeoutSeconds: LIFECYCLE_TIMEOUT_SECONDS })
+  const deadline = Date.now() + LIFECYCLE_TIMEOUT_SECONDS * 1000
+  await settle(sandbox, deadline)
+  if (isResting(sandbox)) {
+    const earlierError = sandbox.lastError
+    try {
+      // What settling left of the budget; at least a second, because 0 means no deadline to the SDK.
+      const timeoutSeconds = Math.max(1, Math.ceil((deadline - Date.now()) / 1000))
+      if (sandbox.state === 'paused') await sandbox.resume({ timeoutSeconds })
+      else await sandbox.start({ timeoutSeconds })
+      return
+    } catch (err) {
+      // A 409 is also the answer when another start got there first (parallel tool
+      // calls can each ask for one): join that one.
+      if (!(err instanceof DaytonaConflictError) || err instanceof SandboxTerminalStateError) throw err
+      if (Date.now() >= deadline) throw err
+      await reread(sandbox, deadline)
+      if (isResting(sandbox) && !sandbox.startPending) {
+        // That start may already have run out of time in the queue.
+        if (sandbox.lastError === 'QUEUE_TIMEOUT' && earlierError !== 'QUEUE_TIMEOUT') throw queueTimeout(sandbox)
+        throw err
+      }
+      await settle(sandbox, deadline)
+      if (isResting(sandbox)) throw err
+    }
   }
-  switch (sandbox.state) {
-    case 'started':
-      return
-    case 'stopped':
-      await sandbox.start({ timeoutSeconds: LIFECYCLE_TIMEOUT_SECONDS })
-      return
-    case 'paused':
-      await sandbox.resume({ timeoutSeconds: LIFECYCLE_TIMEOUT_SECONDS })
-      return
-    default:
-      throw new SandboxUnavailableError(sandbox.id)
-  }
+  if (sandbox.state !== 'started') throw new SandboxUnavailableError(sandbox.id)
 }
 
 /**
