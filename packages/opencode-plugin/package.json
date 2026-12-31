@@ -38,7 +38,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@daytona/sdk": "^2.13.0",
+    "@daytona/sdk": "^2.20.0",
     "@opencode/util": "^2.2.0",
     "xdg-basedir": "^5.1.0",
     "zod": "^4.2.1"

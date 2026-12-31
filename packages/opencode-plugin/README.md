@@ -30,7 +30,7 @@ To install the plugin globally, edit `~/.config/opencode/opencode.json`.
 
 - OpenCode 2.x with V2 plugin support.
 - Node.js 22.15 or newer.
-- The plugin uses the Daytona v2 API through the Daytona SDK (`@daytona/sdk` `^2.13.0`, its `v2` namespace). Version 2.x of this plugin used the older v0 API; see [Migrating from 2.x](#migrating-from-2x).
+- The plugin uses the Daytona v2 API through the Daytona SDK (`@daytona/sdk` `^2.20.0`, its `v2` namespace). Version 2.x of this plugin used the older v0 API; see [Migrating from 2.x](#migrating-from-2x).
 - Self-hosted / custom API URL: the Daytona v2 API is Daytona Cloud only. If you need a custom API URL (self-hosted Daytona), stay on the last release built on Daytona SDK 0.x: list `@daytona/opencode@0.193.0` in `opencode.json`.
 
 ### Environment Configuration

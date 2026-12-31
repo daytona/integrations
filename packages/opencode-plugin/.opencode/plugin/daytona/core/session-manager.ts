@@ -47,6 +47,11 @@ const CREATE_ATTEMPTS = 3
 const CREATE_WAIT_SECONDS = 300
 const LIFECYCLE_WAIT_SECONDS = 300
 const REANCHOR_INTERVAL_MS = 60 * 60 * 1000
+const PENDING_START_POLL_MS = 2_000
+/** The longest pause a throttled read's Retry-After is honored for. */
+const MAX_RETRY_AFTER_MS = 10_000
+/** How long the first read of a sandbox is repeated through passing failures. */
+const FIRST_READ_BUDGET_MS = 15_000
 const TRANSITIONAL_STATES = new Set<SandboxState>(['queued', 'creating', 'starting', 'pausing', 'stopping', 'unknown'])
 const LIVE_STATES: Exclude<SandboxState, 'unknown'>[] = [
   'queued',
@@ -99,11 +104,11 @@ function terminalState(err: unknown): { sandboxId: string; state: string } | und
 }
 
 /**
- * Errors after which repeating a create with the same idempotency key is safe and
+ * Errors after which repeating a read, or a create with the same idempotency key, is safe and
  * useful: the request may not have reached Daytona, or Daytona failed transiently. The
  * key makes the retry return the sandbox the first attempt made, if it made one.
  */
-function isTransientCreateError(err: unknown): boolean {
+function isTransientError(err: unknown): boolean {
   if (
     err instanceof DaytonaConnectionError ||
     err instanceof DaytonaTimeoutError ||
@@ -114,6 +119,31 @@ function isTransientCreateError(err: unknown): boolean {
   }
   const status = err instanceof DaytonaError ? err.statusCode : undefined
   return typeof status === 'number' && status >= 500 && status !== 501
+}
+
+/** A 429 that clears by waiting: any but an exhausted quota. */
+function isThrottled(err: unknown): boolean {
+  return err instanceof DaytonaError && err.statusCode === 429 && err.code !== 'LIMIT_EXCEEDED'
+}
+
+/**
+ * Read the sandbox again, repeating a passing failure until `deadline`, then throwing it. A
+ * throttled read waits as long as Daytona asks, up to a cap.
+ */
+async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
+  for (;;) {
+    try {
+      return await sandbox.refreshData()
+    } catch (err) {
+      if (!isTransientError(err) && !isThrottled(err)) throw err
+      const hint = err as { retryAfterMs?: number; retryAfterSeconds?: number }
+      const asked = hint.retryAfterMs ?? (hint.retryAfterSeconds ?? 0) * 1000
+      const pause = Math.min(Math.max(PENDING_START_POLL_MS, asked), MAX_RETRY_AFTER_MS)
+      if (Date.now() + pause >= deadline) throw err
+      logger.warn(`Could not read sandbox ${sandbox.id} (${err}); reading it again`)
+      await sleep(pause)
+    }
+  }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -410,15 +440,28 @@ export class DaytonaSessionManager {
    * sandbox that just resumed can still read as `creating`), while `wait()` follows the
    * events stream and sets the handle's state from it, so the state after a wait is
    * trusted over a fresh read.
+   *
+   * A start or resume Daytona accepted while it has no capacity waits on the server.
+   * `startPending` says so whatever the state reads (`stopped` included), so it counts as
+   * a transition too: requesting another start would be refused.
    */
   private async settledState(sandbox: Sandbox, deadline: number): Promise<SandboxState> {
-    await sandbox.refreshData()
-    for (let round = 1; TRANSITIONAL_STATES.has(sandbox.state); round++) {
+    await reread(sandbox, Math.min(deadline, Date.now() + FIRST_READ_BUDGET_MS))
+    for (let round = 1; sandbox.startPending || TRANSITIONAL_STATES.has(sandbox.state); round++) {
       const remaining = Math.ceil((deadline - Date.now()) / 1000)
       if (remaining <= 0) {
-        throw new Error(`Sandbox ${sandbox.id} is still ${sandbox.state}; try again shortly.`)
+        throw new Error(
+          sandbox.startPending
+            ? `Sandbox ${sandbox.id} is still waiting for capacity to start. It starts when capacity frees up; try again shortly.`
+            : `Sandbox ${sandbox.id} is still ${sandbox.state}; try again shortly.`,
+        )
       }
       const before = sandbox.state
+      if (before === 'stopped' || before === 'paused') {
+        await sleep(PENDING_START_POLL_MS)
+        await reread(sandbox, deadline)
+        continue
+      }
       logger.info(`Waiting for sandbox ${sandbox.id} (state: ${before})`)
       try {
         await sandbox.wait({ until: ['started', 'paused', 'stopped'], timeoutSeconds: remaining })
@@ -440,6 +483,7 @@ export class DaytonaSessionManager {
    * Bring a sandbox to `started`: resume a paused one (its processes continue), start a
    * stopped one, and wait out transitions. A start or resume refused as a conflict means
    * a transition the last read did not show yet; the state is settled again and acted on.
+   * Daytona finding no capacity in time (QueueTimeoutError) is reported, not retried.
    * Throws SandboxGoneError for a sandbox that is deleted or being deleted.
    */
   private async ensureRunning(sandbox: Sandbox): Promise<void> {
@@ -470,7 +514,8 @@ export class DaytonaSessionManager {
         this.lifetimeFreshAt.set(sandbox.id, Date.now())
         return
       } catch (err) {
-        if (!(err instanceof DaytonaConflictError) || Date.now() >= deadline) throw err
+        // QueueTimeoutError is both a conflict and a timeout.
+        if (!(err instanceof DaytonaConflictError) || err instanceof DaytonaTimeoutError || Date.now() >= deadline) throw err
         logger.warn(`Sandbox ${sandbox.id} changed state while waking (${err}); reading it again`)
         await sleep(Math.min(1_000 * attempt, 5_000))
       }
@@ -580,7 +625,7 @@ export class DaytonaSessionManager {
           if (attempt >= CREATE_ATTEMPTS) throw err
           request = { ...request, idempotencyKey: this.newIdempotencyKey() }
         } else {
-          if (attempt >= CREATE_ATTEMPTS || !isTransientCreateError(err)) throw err
+          if (attempt >= CREATE_ATTEMPTS || !isTransientError(err)) throw err
           logger.warn(`Daytona create attempt ${attempt} failed (${err}); retrying with the same idempotency key`)
         }
         await sleep(1_000 * attempt)
