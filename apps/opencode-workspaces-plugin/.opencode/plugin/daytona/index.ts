@@ -313,6 +313,8 @@ async function findSandbox(config: WorkspaceInfo): Promise<Sandbox | undefined> 
 // How long target() waits for its sandbox to come up.
 const START_TIMEOUT_SECONDS = 180
 const PENDING_START_POLL_MS = 2_000
+// The longest pause a throttled read's Retry-After is honored for.
+const MAX_RETRY_AFTER_MS = 10_000
 
 function isStarted(sandbox: Sandbox): boolean {
   return sandbox.state === 'started'
@@ -341,13 +343,37 @@ function isPassing(err: unknown): boolean {
   return status >= 500 && status !== 501
 }
 
+// Reads the sandbox again, repeating a passing failure until the deadline (past
+// it, the handle keeps what it had). A throttled read waits as long as Daytona
+// asks, up to a cap.
+async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
+  for (;;) {
+    let pause = PENDING_START_POLL_MS
+    try {
+      return await sandbox.refreshData()
+    } catch (err) {
+      if (!isPassing(err)) throw err
+      pause = Math.max(pause, ((err as { retryAfterSeconds?: number }).retryAfterSeconds ?? 0) * 1000)
+    }
+    await sleep(Math.min(pause, MAX_RETRY_AFTER_MS, deadline - Date.now()))
+    if (Date.now() >= deadline) return
+  }
+}
+
+function queueTimeout(sandbox: Sandbox): QueueTimeoutError {
+  return new QueueTimeoutError(sandbox.id, sandbox.state, {
+    operation: sandbox.state === 'paused' ? 'resume' : 'start',
+  })
+}
+
 // Waits out a transition. A start that is under way is followed instead of
 // requesting another, which Daytona refuses.
 async function settle(sandbox: Sandbox, deadline: number): Promise<void> {
-  // lastError can also be an earlier start's: it only counts for one followed here.
+  // lastError can also be an earlier start's: it only counts once a start was seen
+  // under way here (Daytona clears it when it accepts one).
   let followed = false
   while (isSettling(sandbox)) {
-    followed ||= sandbox.startPending
+    followed ||= isComingUp(sandbox)
     const left = deadline - Date.now()
     if (left <= 0) {
       throw new Error(
@@ -357,22 +383,13 @@ async function settle(sandbox: Sandbox, deadline: number): Promise<void> {
       )
     }
     if (isResting(sandbox)) {
-      await new Promise((resolve) => setTimeout(resolve, Math.min(PENDING_START_POLL_MS, left)))
-      try {
-        await sandbox.refreshData()
-      } catch (err) {
-        // The start goes on through a passing read failure: the next read decides.
-        if (!isPassing(err)) throw err
-      }
+      await sleep(Math.min(PENDING_START_POLL_MS, left))
+      await reread(sandbox, deadline)
     } else {
       await sandbox.wait({ until: ['started', 'stopped', 'paused'], timeoutSeconds: left / 1000 })
     }
   }
-  if (followed && isResting(sandbox) && sandbox.lastError === 'QUEUE_TIMEOUT') {
-    throw new QueueTimeoutError(sandbox.id, sandbox.state, {
-      operation: sandbox.state === 'paused' ? 'resume' : 'start',
-    })
-  }
+  if (followed && isResting(sandbox) && sandbox.lastError === 'QUEUE_TIMEOUT') throw queueTimeout(sandbox)
 }
 
 // Bring a stopped (or paused) workspace sandbox back.
@@ -385,6 +402,7 @@ async function ensureSandboxRunning(sandbox: Sandbox): Promise<void> {
     if (!isResting(sandbox)) return
   }
   debug(`target: resuming ${sandbox.id} (state=${sandbox.state})`)
+  const earlierError = sandbox.lastError
   try {
     // What settling left of the budget; at least a second, because 0 means no deadline to the SDK.
     const timeoutSeconds = Math.max(1, Math.ceil((deadline - Date.now()) / 1000))
@@ -397,8 +415,12 @@ async function ensureSandboxRunning(sandbox: Sandbox): Promise<void> {
     // opencode calls target() in bursts: a 409 can mean another call's start got
     // there first. Join that one.
     if (!(err instanceof ConflictError) || err instanceof SandboxTerminalStateError) throw err
-    await sandbox.refreshData()
-    if (!isStarted(sandbox) && !isComingUp(sandbox)) throw err
+    await reread(sandbox, deadline)
+    if (!isStarted(sandbox) && !isComingUp(sandbox)) {
+      // That start may already have run out of time in the queue.
+      if (sandbox.lastError === 'QUEUE_TIMEOUT' && earlierError !== 'QUEUE_TIMEOUT') throw queueTimeout(sandbox)
+      throw err
+    }
     await settle(sandbox, deadline)
     if (isResting(sandbox)) throw err
   }

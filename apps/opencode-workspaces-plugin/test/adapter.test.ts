@@ -460,6 +460,14 @@ describe('workspace adapter (fake Daytona v2 client)', () => {
     expect(fake.methods()).not.toContain('sandbox.start')
   })
 
+  test('target reports a start first seen as creating that found no capacity', async () => {
+    const info = workspace('creating')
+    const sandbox = fake.seed('opencode-creating', { 'opencode-workspace': info.id }, 'creating')
+    sandbox.reports = [{ state: 'stopped', lastError: 'QUEUE_TIMEOUT' }]
+    await expect(adapter.target(info)).rejects.toThrow(/timed out in the queue/)
+    expect(fake.methods()).not.toContain('sandbox.start')
+  })
+
   test('target lets a stop finish, then starts the sandbox', async () => {
     const info = workspace('stopping')
     const sandbox = fake.seed('opencode-stopping', { 'opencode-workspace': info.id }, 'stopping')
@@ -482,6 +490,10 @@ describe('workspace adapter (fake Daytona v2 client)', () => {
     const refused = fake.seed('opencode-refused', { 'opencode-workspace': refusedInfo.id }, 'stopped')
     refused.startError = conflict
     await expect(adapter.target(refusedInfo)).rejects.toBe(conflict)
+
+    // The other start ran out of time in the queue before the read.
+    refused.reports = [{ lastError: 'QUEUE_TIMEOUT' }]
+    await expect(adapter.target(refusedInfo)).rejects.toThrow(/timed out in the queue/)
   })
 
   test('target joins a server process that is already running under its name', async () => {
