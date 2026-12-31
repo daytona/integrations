@@ -309,7 +309,11 @@ describe('Sandbox lifecycle', () => {
 					},
 				],
 			);
-			expect(calls[1].qs).toEqual({ wait_exact: target, timeout_ms: 60_000 });
+			expect(calls[1].qs).toEqual(
+				verb === 'start' || verb === 'resume'
+					? { wait: 'running', timeout_ms: 5_000 }
+					: { wait_exact: target, timeout_ms: 60_000 },
+			);
 			expect(json.status).toBe(target);
 		},
 	);
@@ -444,6 +448,46 @@ describe('Sandbox lifecycle', () => {
 			).rejects.toThrow(/did not start: it is stopped again \(cancelled\)/);
 		});
 
+		it('without a version, only trusts the outcome of a start it saw pending', async () => {
+			const unversioned = { status: 202, body: { id: SBX, status: 'assigned' } };
+			const atRest = { status: 'stopped', last_error: 'QUEUE_TIMEOUT' };
+			// The first read may be from before the request.
+			const { json } = await exec(
+				sandboxStart,
+				params,
+				routes('start', unversioned, [sandbox(atRest), sandbox({ status: 'running' })]),
+			);
+			expect(json.status).toBe('running');
+
+			await expect(
+				exec(
+					sandboxStart,
+					params,
+					routes('start', unversioned, [
+						sandbox({ status: 'assigned', start_pending: true }),
+						sandbox(atRest),
+					]),
+				),
+			).rejects.toThrow(/QUEUE_TIMEOUT/);
+		});
+
+		it('takes a null start_pending after the request as no longer pending', async () => {
+			await expect(
+				exec(
+					sandboxStart,
+					params,
+					routes('start', ok, [
+						sandbox({
+							status: 'stopped',
+							version: 12,
+							start_pending: null,
+							last_error: 'QUEUE_TIMEOUT',
+						}),
+					]),
+				),
+			).rejects.toThrow(/QUEUE_TIMEOUT/);
+		});
+
 		it('says the start goes on when the node stops waiting first', async () => {
 			await expect(
 				exec(
@@ -462,6 +506,18 @@ describe('Sandbox lifecycle', () => {
 				routes('start', conflict, [pending, sandbox({ status: 'running', version: 12 })]),
 			);
 			expect(waited.json.status).toBe('running');
+
+			// The first read after the 409 lags behind the start.
+			const lagging = await exec(
+				sandboxStart,
+				params,
+				routes('start', conflict, [
+					sandbox({ status: 'stopped', version: 10 }),
+					pending,
+					sandbox({ status: 'running', version: 12 }),
+				]),
+			);
+			expect(lagging.json.status).toBe('running');
 
 			const unwaited = await exec(
 				sandboxStart,

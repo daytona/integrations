@@ -215,8 +215,11 @@ export async function waitForSandboxStatus(
 /** An accepted start or resume to follow until it ends. */
 export interface Wake {
 	verb: string;
-	/** The sandbox's version at acceptance: reads below it are from before the request. */
-	version: number;
+	/**
+	 * The sandbox's version at acceptance: reads below it are from before the request.
+	 * Without one, only a start that was seen pending can be told to have ended.
+	 */
+	version?: number;
 }
 
 /**
@@ -233,7 +236,7 @@ export async function waitForWake(
 	{ timeoutMs }: WaitForStatusOptions,
 ): Promise<Sandbox> {
 	const deadline = Date.now() + timeoutMs;
-	let pending = true;
+	let pending = version !== undefined;
 	for (;;) {
 		const hold = Math.max(1, Math.min(deadline - Date.now(), WAKE_HOLD_MS));
 		let sandbox: Sandbox;
@@ -256,13 +259,16 @@ export async function waitForWake(
 			throw toNodeApiError(this, error);
 		}
 		const atRest = sandbox.status === 'stopped' || sandbox.status === 'paused';
-		if (sandbox.version === undefined || sandbox.version >= version) {
+		const fenced = version !== undefined && sandbox.version !== undefined;
+		if (!fenced || sandbox.version! >= version!) {
 			if (sandbox.status === 'running') return sandbox;
 			if (TERMINAL_SANDBOX_STATUSES.includes(sandbox.status)) {
 				throw terminalStatusError(this, sandbox, 'running');
 			}
-			pending = sandbox.start_pending !== false;
-			if (atRest && !pending) {
+			// A read known to be from after the request, or after a pending one, settles it.
+			const conclusive = fenced || pending;
+			pending = sandbox.start_pending === true;
+			if (atRest && !pending && conclusive) {
 				throw new NodeApiError(this.getNode(), {
 					message:
 						sandbox.last_error === 'QUEUE_TIMEOUT'
@@ -284,20 +290,34 @@ export async function waitForWake(
 	});
 }
 
-/** The start or resume `sandboxId` already has pending, if any. */
+/** Reads that look for the start behind a 409, and the pause between them. */
+const PENDING_WAKE_READS = 3;
+const PENDING_WAKE_PAUSE_MS = 500;
+
+/**
+ * The start or resume `sandboxId` already has pending, if any. A read can lag
+ * behind it, so a sandbox that still reads at rest is read again. A lookup that
+ * fails finds none: the caller then reports the 409, which is the answer to the
+ * request that was made.
+ */
 export async function pendingWake(
 	this: IExecuteFunctions,
 	sandboxId: string,
 ): Promise<Sandbox | undefined> {
 	try {
-		const sandbox = (await daytonaApiRequest.call(
-			this,
-			'GET',
-			API_ENDPOINTS.sandbox.get(sandboxId),
-			undefined,
-			{ retry: true },
-		)) as Sandbox;
-		return sandbox.start_pending ? sandbox : undefined;
+		for (let read = 1; ; read++) {
+			const sandbox = (await daytonaApiRequest.call(
+				this,
+				'GET',
+				API_ENDPOINTS.sandbox.get(sandboxId),
+				undefined,
+				{ retry: true },
+			)) as Sandbox;
+			if (sandbox.start_pending) return sandbox;
+			const atRest = sandbox.status === 'stopped' || sandbox.status === 'paused';
+			if (!atRest || read >= PENDING_WAKE_READS) return undefined;
+			await sleep(PENDING_WAKE_PAUSE_MS);
+		}
 	} catch {
 		return undefined;
 	}

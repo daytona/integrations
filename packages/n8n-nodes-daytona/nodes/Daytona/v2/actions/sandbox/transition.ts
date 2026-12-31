@@ -179,15 +179,14 @@ export async function executeTransition(
 	const timeoutMs = waitTimeoutSeconds * 1000;
 	let done: AsyncOperation = accepted;
 	if (waitUntilDone) {
-		done =
-			isWake && accepted.version !== undefined
-				? await waitForWake.call(
-						this,
-						sandboxId,
-						{ verb: config.verb, version: accepted.version },
-						{ timeoutMs },
-					)
-				: await waitForSandboxStatus.call(this, sandboxId, config.target, { timeoutMs });
+		done = isWake
+			? await waitForWake.call(
+					this,
+					sandboxId,
+					{ verb: config.verb, version: accepted.version },
+					{ timeoutMs },
+				)
+			: await waitForSandboxStatus.call(this, sandboxId, config.target, { timeoutMs });
 	}
 	const json = done as unknown as IDataObject;
 
