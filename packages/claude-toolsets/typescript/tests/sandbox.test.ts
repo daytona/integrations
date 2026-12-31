@@ -650,6 +650,40 @@ describe("ensureRunning", () => {
     expect(reads).toBe(3);
   });
 
+  it("waits as long as Daytona asks after a throttled read, up to a cap", async () => {
+    vi.useFakeTimers();
+    const mock = mockSandbox();
+    Object.assign(mock.raw, { state: "stopped", startPending: true });
+    const at: number[] = [];
+    const begin = performance.now();
+    const throttled = (retryAfterSeconds: number) =>
+      new RateLimitError("slow down", { statusCode: 429, code: "RATE_LIMITED", retryAfterSeconds });
+    mock.raw.refreshData.mockImplementation(async () => {
+      at.push(Math.round((performance.now() - begin) / 1000));
+      if (at.length === 2) throw throttled(5);
+      if (at.length === 3) throw throttled(60);
+      if (at.length === 4) Object.assign(mock.raw, { state: "started", startPending: false });
+    });
+    const running = ensureRunning(mock.sandbox);
+    await vi.runAllTimersAsync();
+    await running;
+    expect(at).toEqual([0, 2, 7, 17]);
+  });
+
+  it.each([
+    [undefined, "QueueTimeoutError"],
+    // Already there before the refusal: it says nothing about the other start.
+    ["QUEUE_TIMEOUT", "ConflictError"],
+  ])("after a refusal, with an earlier error of %s, throws %s", async (earlier, name) => {
+    const mock = mockSandbox();
+    Object.assign(mock.raw, { state: "stopped", lastError: earlier });
+    mock.raw.start.mockRejectedValue(new ConflictError("in progress", { statusCode: 409, code: "CONFLICT" }));
+    mock.raw.refreshData.mockImplementation(async () => {
+      if (mock.raw.start.mock.calls.length > 0) mock.raw.lastError = "QUEUE_TIMEOUT";
+    });
+    await expect(ensureRunning(mock.sandbox)).rejects.toMatchObject({ name });
+  });
+
   it("stops following a pending start on a read refused for good", async () => {
     vi.useFakeTimers();
     const mock = mockSandbox();
@@ -681,7 +715,7 @@ describe("ensureRunning", () => {
       if (joined.raw.start.mock.calls.length > 0) joined.raw.state = "creating";
     });
     await ensureRunning(joined.sandbox);
-    expect(joined.raw.wait).toHaveBeenCalledWith({ until: "started", timeoutSeconds: 60 });
+    expect(joined.raw.wait).toHaveBeenCalledWith({ until: "started", timeoutSeconds: expect.any(Number) });
 
     const other = mockSandbox();
     other.raw.state = "stopped";
