@@ -90,11 +90,11 @@ function retryAfterMs(err: unknown): number {
 }
 
 /**
- * Read the sandbox again, repeating a passing failure until `deadline` (past it, the handle
- * keeps what it had). A throttled read waits as long as Daytona asks, up to a cap.
+ * Read the sandbox again, at least once, repeating a passing failure until `deadline` (past it,
+ * the handle keeps what it had). A throttled read waits as long as Daytona asks, up to a cap.
  */
 async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
-  while (Date.now() < deadline) {
+  for (;;) {
     let pause = PENDING_START_POLL.intervalMs
     try {
       return await sandbox.refreshData()
@@ -102,7 +102,9 @@ async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
       if (!isPassing(err)) throw err
       pause = Math.max(pause, retryAfterMs(err))
     }
-    await sleep(Math.min(pause, MAX_RETRY_AFTER_MS, deadline - Date.now()))
+    const left = deadline - Date.now()
+    if (left <= 0) return
+    await sleep(Math.min(pause, MAX_RETRY_AFTER_MS, left))
   }
 }
 
@@ -168,6 +170,7 @@ export async function ensureRunning(sandbox: Sandbox): Promise<void> {
       // A 409 is also the answer when another start got there first (parallel tool
       // calls can each ask for one): join that one.
       if (!(err instanceof DaytonaConflictError) || err instanceof SandboxTerminalStateError) throw err
+      if (Date.now() >= deadline) throw err
       await reread(sandbox, deadline)
       if (isResting(sandbox) && !sandbox.startPending) {
         // That start may already have run out of time in the queue.
