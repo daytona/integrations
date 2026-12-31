@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/daytona/integrations/compare/pydantic-ai-daytona-v2.0.0...pydantic-ai-daytona-v2.0.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pydantic-ai-daytona:** require Daytona SDK 2.20 and wait for starts already queued ([#216](https://github.com/daytona/integrations/issues/216)) ([d6000e5](https://github.com/daytona/integrations/commit/d6000e5ff25fac1ae48d58f2a93780331da446e5))
+
 ## [2.0.0](https://github.com/daytona/integrations/compare/pydantic-ai-daytona-v1.0.0...pydantic-ai-daytona-v2.0.0) (2026-12-22)
 
 
