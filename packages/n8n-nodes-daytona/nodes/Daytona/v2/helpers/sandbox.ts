@@ -267,7 +267,8 @@ export async function waitForWake(
 			}
 			// A read known to be from after the request, or after a pending one, settles it.
 			const conclusive = fenced || pending;
-			pending = sandbox.start_pending === true;
+			// A read that leaves the field out says nothing about it.
+			if (sandbox.start_pending !== undefined) pending = sandbox.start_pending === true;
 			if (atRest && !pending && conclusive) {
 				throw new NodeApiError(this.getNode(), {
 					message:

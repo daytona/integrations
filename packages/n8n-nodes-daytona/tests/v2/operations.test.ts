@@ -471,6 +471,18 @@ describe('Sandbox lifecycle', () => {
 			).rejects.toThrow(/QUEUE_TIMEOUT/);
 		});
 
+		it('keeps waiting through a read that leaves start_pending out', async () => {
+			const { json } = await exec(
+				sandboxStart,
+				params,
+				routes('start', ok, [
+					{ ...running, status: 'stopped', start_pending: undefined, version: 12 },
+					sandbox({ status: 'running', version: 14 }),
+				]),
+			);
+			expect(json.status).toBe('running');
+		});
+
 		it('takes a null start_pending after the request as no longer pending', async () => {
 			await expect(
 				exec(
