@@ -48,6 +48,10 @@ const CREATE_WAIT_SECONDS = 300
 const LIFECYCLE_WAIT_SECONDS = 300
 const REANCHOR_INTERVAL_MS = 60 * 60 * 1000
 const PENDING_START_POLL_MS = 2_000
+/** The longest pause a throttled read's Retry-After is honored for. */
+const MAX_RETRY_AFTER_MS = 10_000
+/** How long the first read of a sandbox is repeated through passing failures. */
+const FIRST_READ_BUDGET_MS = 15_000
 const TRANSITIONAL_STATES = new Set<SandboxState>(['queued', 'creating', 'starting', 'pausing', 'stopping', 'unknown'])
 const LIVE_STATES: Exclude<SandboxState, 'unknown'>[] = [
   'queued',
@@ -120,6 +124,25 @@ function isTransientError(err: unknown): boolean {
 /** A 429 that clears by waiting: any but an exhausted quota. */
 function isThrottled(err: unknown): boolean {
   return err instanceof DaytonaError && err.statusCode === 429 && err.code !== 'LIMIT_EXCEEDED'
+}
+
+/**
+ * Read the sandbox again, repeating a passing failure until `deadline`, then throwing it. A
+ * throttled read waits as long as Daytona asks, up to a cap.
+ */
+async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
+  for (;;) {
+    try {
+      return await sandbox.refreshData()
+    } catch (err) {
+      if (!isTransientError(err) && !isThrottled(err)) throw err
+      const asked = ((err as { retryAfterSeconds?: number }).retryAfterSeconds ?? 0) * 1000
+      const pause = Math.min(Math.max(PENDING_START_POLL_MS, asked), MAX_RETRY_AFTER_MS)
+      if (Date.now() + pause >= deadline) throw err
+      logger.warn(`Could not read sandbox ${sandbox.id} (${err}); reading it again`)
+      await sleep(pause)
+    }
+  }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -422,7 +445,7 @@ export class DaytonaSessionManager {
    * a transition too: requesting another start would be refused.
    */
   private async settledState(sandbox: Sandbox, deadline: number): Promise<SandboxState> {
-    await sandbox.refreshData()
+    await reread(sandbox, Math.min(deadline, Date.now() + FIRST_READ_BUDGET_MS))
     for (let round = 1; sandbox.startPending || TRANSITIONAL_STATES.has(sandbox.state); round++) {
       const remaining = Math.ceil((deadline - Date.now()) / 1000)
       if (remaining <= 0) {
@@ -435,10 +458,7 @@ export class DaytonaSessionManager {
       const before = sandbox.state
       if (before === 'stopped' || before === 'paused') {
         await sleep(PENDING_START_POLL_MS)
-        // The start goes on through a passing read failure: the next read decides.
-        await sandbox.refreshData().catch((err: unknown) => {
-          if (!isTransientError(err) && !isThrottled(err)) throw err
-        })
+        await reread(sandbox, deadline)
         continue
       }
       logger.info(`Waiting for sandbox ${sandbox.id} (state: ${before})`)

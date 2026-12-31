@@ -19,6 +19,7 @@ const {
   BadRequestError,
   ImageNotFoundError,
   QueueTimeoutError,
+  RateLimitError,
   SandboxCreateConnectionError,
   SandboxCreateRequestTimeoutError,
   SandboxTerminalStateError,
@@ -222,6 +223,36 @@ test('a start already waiting for capacity is waited for, not requested again', 
   assert.equal(reads, 3)
   assert.equal((await pending).id, 'sbx_queued')
   assert.ok(!sandbox.calls.some((call) => call.method === 'start' || call.method === 'resume'))
+})
+
+test('a throttled or failed read is repeated, waiting as long as Daytona asks up to a cap', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const begin = Date.now()
+  const at = []
+  const sandbox = fakeSandbox({
+    id: 'sbx_throttled',
+    state: 'started',
+    timeoutAt: new Date(begin + 86_400_000).toISOString(),
+    onTransition(method) {
+      if (method !== 'refreshData') return undefined
+      at.push((Date.now() - begin) / 1000)
+      if (at.length === 1) return new InternalServerError('bad gateway')
+      if (at.length === 2) {
+        return new RateLimitError('slow down', { statusCode: 429, code: 'RATE_LIMITED', retryAfterSeconds: 60 })
+      }
+      return undefined
+    },
+  })
+  const { dir, manager } = setup(t, { sandboxes: { sbx_throttled: sandbox.sandbox } })
+  storeSession(dir, 's-1', 'sbx_throttled')
+
+  const pending = manager.getSandbox('s-1', 'project-a', WORKTREE)
+  for (let turn = 0; at.length < 3 && turn < 100; turn++) {
+    await new Promise((resolve) => setImmediate(resolve))
+    t.mock.timers.tick(1_000)
+  }
+  assert.equal((await pending).id, 'sbx_throttled')
+  assert.deepEqual(at, [0, 2, 12])
 })
 
 test('a start that finds no capacity in time is reported, not requested again', async (t) => {
