@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.2](https://github.com/daytona/integrations/compare/pi-extension-v2.0.1...pi-extension-v2.0.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **pi-extension:** require Daytona SDK 2.20 and wait for starts already queued ([#220](https://github.com/daytona/integrations/issues/220)) ([9558e39](https://github.com/daytona/integrations/commit/9558e39ad5656305fee116c15f52d914a85ca86a))
+
 ## [2.0.1](https://github.com/daytona/integrations/compare/pi-extension-v2.0.0...pi-extension-v2.0.1) (2026-12-23)
 
 
