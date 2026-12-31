@@ -1,3 +1,4 @@
+import asyncio
 import base64
 from typing import Any
 
@@ -17,6 +18,7 @@ from daytona.v2 import (
     PreviewLink,
     QueueTimeoutError,
     RateLimitError,
+    RequestTimeoutError,
     Resources,
     ServiceUnavailableError,
 )
@@ -479,6 +481,50 @@ def test_manage_sandbox_reports_its_own_start_that_found_no_capacity(client: Any
         invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})
 
 
+def test_manage_sandbox_says_its_own_start_still_waits_when_the_call_gives_up(client: Any) -> None:
+    sandbox = sandbox_of(client)
+    sandbox.state = "stopped"
+
+    async def give_up(**_: Any) -> None:
+        # The SDK keeps the accepted start on the handle.
+        sandbox.start_pending = True
+        raise RequestTimeoutError("still waiting to start", status_code=408)
+
+    sandbox.start.side_effect = give_up
+    with pytest.raises(ValueError, match="action 'stop' cancels the start"):
+        invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})
+
+
+def test_manage_sandbox_waits_as_long_as_daytona_asks_after_a_throttled_read(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pauses: list[float] = []
+    sleep = asyncio.sleep
+
+    async def record(seconds: float) -> None:
+        pauses.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr("tools.manage_sandbox.asyncio.sleep", record)
+    sandbox = sandbox_of(client)
+    pending_start(sandbox, state="stopped", ends="started")
+    end, hints = sandbox.refresh_data.side_effect, [5, 60]
+
+    async def throttled() -> None:
+        if hints:
+            raise RateLimitError(
+                "slow down",
+                status_code=429,
+                code="RATE_LIMITED",
+                retry_after_seconds=hints.pop(0),
+            )
+        await end()
+
+    sandbox.refresh_data.side_effect = throttled
+    invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})
+    assert pauses[:3] == [2, 5, 10]
+
+
 def test_manage_sandbox_says_a_start_still_waits_when_the_budget_runs_out(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -501,6 +547,7 @@ def test_manage_sandbox_stop_cancels_a_pending_start(client: Any, state: str) ->
     assert out["json"]["state"] == "stopped"
 
 
+@pytest.mark.usefixtures("quick_polls")
 def test_manage_sandbox_joins_the_start_that_refused_its_own(client: Any) -> None:
     sandbox = sandbox_of(client)
     sandbox.state = "stopped"
@@ -508,7 +555,8 @@ def test_manage_sandbox_joins_the_start_that_refused_its_own(client: Any) -> Non
 
     async def refuse(**_: Any) -> None:
         pending_start(sandbox, state="creating", ends="started")
-        sandbox.refresh_data.side_effect = None
+        # A failed read after the refusal is repeated.
+        sandbox.refresh_data.side_effect = [ServiceUnavailableError("later", status_code=503), None]
         raise refusal
 
     sandbox.start.side_effect = refuse
@@ -516,7 +564,9 @@ def test_manage_sandbox_joins_the_start_that_refused_its_own(client: Any) -> Non
     assert out["json"]["state"] == "started"
     sandbox.start.assert_awaited_once()
 
+    # Refused with no other start under way: the refusal itself is raised.
     sandbox.state = "stopped"
+    sandbox.refresh_data.side_effect = None
     sandbox.start.side_effect = refusal
     with pytest.raises(ConflictError):
         invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})

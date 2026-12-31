@@ -28,6 +28,8 @@ TRANSITIONAL_STATES = ("queued", "creating", "starting", "stopping", "pausing")
 LIFECYCLE_TIMEOUT_SECONDS = 150
 
 PENDING_START_POLL_SECONDS = 2
+# The longest pause a throttled read's Retry-After is honored for.
+MAX_RETRY_AFTER_SECONDS = 10
 
 
 def is_transient(error: DaytonaError) -> bool:
@@ -39,6 +41,28 @@ def is_transient(error: DaytonaError) -> bool:
     if status == 429:
         return error.code != "LIMIT_EXCEEDED"
     return status >= 500 and status != 501
+
+
+async def reread(sandbox: Any, deadline: Deadline) -> None:
+    """Read the sandbox again, repeating a transient failure while the budget lasts.
+
+    A throttled read waits as long as Daytona asks, up to a cap.
+    """
+    while True:
+        pause = PENDING_START_POLL_SECONDS
+        try:
+            await asyncio.wait_for(sandbox.refresh_data(), deadline.left())
+            return
+        except TimeoutError as e:
+            raise DaytonaTimeoutError("the sandbox could not be read in time") from e
+        except DaytonaError as e:
+            if not is_transient(e):
+                raise
+            pause = max(pause, getattr(e, "retry_after_seconds", None) or 0)
+            pause = min(pause, MAX_RETRY_AFTER_SECONDS)
+            if deadline.left() <= pause:
+                raise DaytonaTimeoutError("the sandbox could not be read in time") from e
+        await asyncio.sleep(pause)
 
 
 async def settle(sandbox: Any, deadline: Deadline) -> None:
@@ -55,12 +79,7 @@ async def settle(sandbox: Any, deadline: Deadline) -> None:
                 if deadline.left() <= PENDING_START_POLL_SECONDS:
                     raise DaytonaTimeoutError("the start is still pending")
                 await asyncio.sleep(PENDING_START_POLL_SECONDS)
-                try:
-                    await sandbox.refresh_data()
-                except DaytonaError as e:
-                    # The start goes on through a passing read failure: the next read decides.
-                    if not is_transient(e):
-                        raise
+                await reread(sandbox, deadline)
             else:
                 await sandbox.wait(until=["stopped", "paused", "started"], timeout=deadline.left())
     except QueueTimeoutError as e:
@@ -68,12 +87,16 @@ async def settle(sandbox: Any, deadline: Deadline) -> None:
     except DaytonaTimeoutError as e:
         if not sandbox.start_pending:
             raise
-        raise ValueError(
-            f"Sandbox '{sandbox.id}' is still waiting for capacity to start. It starts when "
-            "capacity frees up; action 'stop' cancels the start."
-        ) from e
+        raise still_waiting(sandbox) from e
     if followed and sandbox.state != "started" and sandbox.last_error == "QUEUE_TIMEOUT":
         raise queue_timeout(sandbox)
+
+
+def still_waiting(sandbox: Any) -> ValueError:
+    return ValueError(
+        f"Sandbox '{sandbox.id}' is still waiting for capacity to start. It starts when "
+        "capacity frees up; action 'stop' cancels the start."
+    )
 
 
 def queue_timeout(sandbox: Any) -> ValueError:
@@ -128,11 +151,18 @@ class ManageSandboxTool(Tool):
                 await getattr(sandbox, action)(timeout=deadline.left())
             except QueueTimeoutError as e:
                 raise queue_timeout(sandbox) from e
+            except DaytonaTimeoutError as e:
+                if not sandbox.start_pending:
+                    raise
+                raise still_waiting(sandbox) from e
             except DaytonaConflictError as e:
                 # A refused start can mean that another one got there first: join it.
                 if isinstance(e, SandboxTerminalStateError) or action not in ("start", "resume"):
                     raise
-                await sandbox.refresh_data()
+                try:
+                    await reread(sandbox, deadline)
+                except DaytonaTimeoutError:
+                    raise e from None
                 await settle(sandbox, deadline)
                 if sandbox.state != "started":
                     raise
