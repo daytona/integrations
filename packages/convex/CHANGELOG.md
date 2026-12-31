@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.0](https://github.com/daytona/integrations/compare/convex-v3.0.0...convex-v3.1.0) (2026-12-31)
+
+
+### Features
+
+* **convex:** follow queued starts and add queueTimeoutSeconds ([#226](https://github.com/daytona/integrations/issues/226)) ([f9e42e5](https://github.com/daytona/integrations/commit/f9e42e581b21511833b71b95ac7113f2d50ea16a))
+
 ## [3.0.0](https://github.com/daytona/integrations/compare/convex-v2.2.1...convex-v3.0.0) (2026-12-22)
 
 
