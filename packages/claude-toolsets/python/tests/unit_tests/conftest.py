@@ -54,6 +54,8 @@ def fake_sandbox(width: int = 1280, height: int = 800) -> Any:
     sandbox = create_autospec(Sandbox, instance=True, name="sandbox")
     sandbox.id = "sbx-test"
     sandbox.state = "started"
+    sandbox.start_pending = False
+    sandbox.last_error = None
     sandbox.computer_use = cu = create_autospec(ComputerUseService, instance=True)
     cu.mouse = create_autospec(MouseService, instance=True)
     cu.keyboard = create_autospec(KeyboardService, instance=True)

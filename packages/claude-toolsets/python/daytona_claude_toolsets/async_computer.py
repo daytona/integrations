@@ -114,7 +114,7 @@ class AsyncDaytonaComputer(BetaAsyncAbstractComputerToolset20260801):
         await super().close()
         inner, self._inner = self._inner, None
         if inner is not None:
-            await anyio.to_thread.run_sync(inner.close)
+            await self._run(inner.close)
 
     async def _run(self, member: Callable[..., T], *args: Any) -> T:
         return await anyio.to_thread.run_sync(partial(member, *args))
