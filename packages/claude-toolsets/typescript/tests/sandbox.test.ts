@@ -656,18 +656,19 @@ describe("ensureRunning", () => {
     Object.assign(mock.raw, { state: "stopped", startPending: true });
     const at: number[] = [];
     const begin = performance.now();
-    const throttled = (retryAfterSeconds: number) =>
-      new RateLimitError("slow down", { statusCode: 429, code: "RATE_LIMITED", retryAfterSeconds });
+    const throttled = (hint: { retryAfterSeconds?: number; retryAfterMs?: number }) =>
+      new RateLimitError("slow down", { statusCode: 429, code: "RATE_LIMITED", ...hint });
     mock.raw.refreshData.mockImplementation(async () => {
       at.push(Math.round((performance.now() - begin) / 1000));
-      if (at.length === 2) throw throttled(5);
-      if (at.length === 3) throw throttled(60);
-      if (at.length === 4) Object.assign(mock.raw, { state: "started", startPending: false });
+      if (at.length === 2) throw throttled({ retryAfterSeconds: 5 });
+      if (at.length === 3) throw throttled({ retryAfterMs: 3000 });
+      if (at.length === 4) throw throttled({ retryAfterSeconds: 60 });
+      if (at.length === 5) Object.assign(mock.raw, { state: "started", startPending: false });
     });
     const running = ensureRunning(mock.sandbox);
     await vi.runAllTimersAsync();
     await running;
-    expect(at).toEqual([0, 2, 7, 17]);
+    expect(at).toEqual([0, 2, 7, 10, 20]);
   });
 
   it.each([

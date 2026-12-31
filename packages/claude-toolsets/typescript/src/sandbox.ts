@@ -171,12 +171,18 @@ const budget = (sandbox: Sandbox, deadline: number): number => {
   return left;
 };
 
+/** The seconds Daytona asked to wait before the next request, or 0. */
+const retryAfter = (error: unknown): number => {
+  const { retryAfterMs, retryAfterSeconds } = error as { retryAfterMs?: number; retryAfterSeconds?: number };
+  return retryAfterMs === undefined ? (retryAfterSeconds ?? 0) : retryAfterMs / 1000;
+};
+
 /**
  * Read the sandbox again, repeating a passing failure until `deadline` (past it, the handle keeps
  * what it had). A throttled read waits as long as Daytona asks, up to a cap.
  */
 const reread = async (sandbox: Sandbox, deadline: number): Promise<void> => {
-  for (;;) {
+  while (performance.now() < deadline) {
     let pause = PENDING_START_POLL_SECONDS;
     try {
       await sandbox.refreshData();
@@ -185,11 +191,10 @@ const reread = async (sandbox: Sandbox, deadline: number): Promise<void> => {
       // no-excuse-ok: catch — a passing read failure: the next read decides.
       if (!isPassing(error)) throw error;
       debug(`could not read the sandbox state: ${errorName(error)}`);
-      pause = Math.max(pause, (error as { retryAfterSeconds?: number }).retryAfterSeconds ?? 0);
+      pause = Math.max(pause, retryAfter(error));
     }
     const left = (deadline - performance.now()) / 1000;
     await sleep(Math.max(0, Math.min(pause, MAX_RETRY_AFTER_SECONDS, left)));
-    if (performance.now() >= deadline) return;
   }
 };
 
