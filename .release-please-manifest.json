@@ -3,7 +3,7 @@
   "packages/langchain-data-analysis": "2.0.1",
   "packages/n8n-nodes-daytona": "1.1.0",
   "packages/pi-extension": "2.0.1",
-  "packages/opencode-plugin": "3.0.0",
+  "packages/opencode-plugin": "3.0.1",
   "packages/pydantic-ai-daytona": "2.0.0",
   "packages/agentenv-daytona": "2.1.0",
   "packages/convex": "3.1.0",

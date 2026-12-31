@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.0.1](https://github.com/daytona/integrations/compare/opencode-plugin-v3.0.0...opencode-plugin-v3.0.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **opencode-plugin:** require Daytona SDK 2.20 and wait for starts already queued ([#219](https://github.com/daytona/integrations/issues/219)) ([5aa0401](https://github.com/daytona/integrations/commit/5aa0401d7e7bc4e44153511d9367bd8910c6471e))
+
 ## [3.0.0](https://github.com/daytona/integrations/compare/opencode-plugin-v2.0.1...opencode-plugin-v3.0.0) (2026-12-22)
 
 
