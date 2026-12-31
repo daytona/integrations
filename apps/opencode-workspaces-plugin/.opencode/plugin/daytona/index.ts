@@ -343,11 +343,11 @@ function isPassing(err: unknown): boolean {
   return status >= 500 && status !== 501
 }
 
-// Reads the sandbox again, repeating a passing failure until the deadline (past
-// it, the handle keeps what it had). A throttled read waits as long as Daytona
+// Reads the sandbox again, at least once, repeating a passing failure until the
+// deadline (past it, the handle keeps what it had). A throttled read waits as long as Daytona
 // asks, up to a cap.
 async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
-  while (Date.now() < deadline) {
+  for (;;) {
     let pause = PENDING_START_POLL_MS
     try {
       return await sandbox.refreshData()
@@ -356,7 +356,9 @@ async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
       const hint = err as { retryAfterMs?: number; retryAfterSeconds?: number }
       pause = Math.max(pause, hint.retryAfterMs ?? (hint.retryAfterSeconds ?? 0) * 1000)
     }
-    await sleep(Math.min(pause, MAX_RETRY_AFTER_MS, deadline - Date.now()))
+    const left = deadline - Date.now()
+    if (left <= 0) return
+    await sleep(Math.min(pause, MAX_RETRY_AFTER_MS, left))
   }
 }
 
@@ -415,6 +417,7 @@ async function ensureSandboxRunning(sandbox: Sandbox): Promise<void> {
     // opencode calls target() in bursts: a 409 can mean another call's start got
     // there first. Join that one.
     if (!(err instanceof ConflictError) || err instanceof SandboxTerminalStateError) throw err
+    if (Date.now() >= deadline) throw err
     await reread(sandbox, deadline)
     if (!isStarted(sandbox) && !isComingUp(sandbox)) {
       // That start may already have run out of time in the queue.
