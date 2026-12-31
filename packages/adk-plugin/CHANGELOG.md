@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/daytona/integrations/compare/daytona-adk-v2.0.0...daytona-adk-v2.0.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **adk-plugin:** require Daytona SDK 2.20 ([#217](https://github.com/daytona/integrations/issues/217)) ([aa38e63](https://github.com/daytona/integrations/commit/aa38e63fe31c43646e6c551adfa40401d64f68a0))
+
 ## [2.0.0](https://github.com/daytona/integrations/compare/daytona-adk-v1.0.0...daytona-adk-v2.0.0) (2026-12-22)
 
 
