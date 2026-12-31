@@ -21,6 +21,7 @@ from daytona.v2 import (
     ImageBuilder,
     ImageBuildTimeoutError,
     LifecyclePolicyOptions,
+    QueueTimeoutError,
     SandboxNotRunningError,
     SandboxTerminalStateError,
 )
@@ -285,6 +286,10 @@ async def create_sandbox(
         if e.sandbox_id:
             with contextlib.suppress(DaytonaError):
                 await daytona.delete(e.sandbox_id)
+        if isinstance(e, QueueTimeoutError):
+            raise ValueError(
+                "Daytona found no capacity for the sandbox in time. Try again later."
+            ) from e
         raise
     if sandbox.state != "started":
         try:
