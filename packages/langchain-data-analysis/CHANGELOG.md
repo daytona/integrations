@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/daytona/integrations/compare/langchain-daytona-data-analysis-v2.0.0...langchain-daytona-data-analysis-v2.0.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **langchain-data-analysis:** require Daytona SDK 2.20 ([#218](https://github.com/daytona/integrations/issues/218)) ([85fff19](https://github.com/daytona/integrations/commit/85fff194d153a4914437c7aba6cae57c46871c8f))
+
 ## [2.0.0](https://github.com/daytona/integrations/compare/langchain-daytona-data-analysis-v1.0.0...langchain-daytona-data-analysis-v2.0.0) (2026-12-22)
 
 
