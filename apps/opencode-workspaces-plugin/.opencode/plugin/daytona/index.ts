@@ -347,16 +347,16 @@ function isPassing(err: unknown): boolean {
 // it, the handle keeps what it had). A throttled read waits as long as Daytona
 // asks, up to a cap.
 async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
-  for (;;) {
+  while (Date.now() < deadline) {
     let pause = PENDING_START_POLL_MS
     try {
       return await sandbox.refreshData()
     } catch (err) {
       if (!isPassing(err)) throw err
-      pause = Math.max(pause, ((err as { retryAfterSeconds?: number }).retryAfterSeconds ?? 0) * 1000)
+      const hint = err as { retryAfterMs?: number; retryAfterSeconds?: number }
+      pause = Math.max(pause, hint.retryAfterMs ?? (hint.retryAfterSeconds ?? 0) * 1000)
     }
     await sleep(Math.min(pause, MAX_RETRY_AFTER_MS, deadline - Date.now()))
-    if (Date.now() >= deadline) return
   }
 }
 
