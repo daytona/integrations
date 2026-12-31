@@ -570,3 +570,81 @@ def test_any_other_refused_start_is_raised() -> None:
     with pytest.raises(ConflictError, match="not persistent"):
         ensure_running(sandbox)
     assert sandbox.start.call_count == 1
+
+
+def test_a_throttled_read_waits_as_long_as_daytona_asks_up_to_a_cap(clock: Any) -> None:
+    sandbox = resting(start_pending=True)
+
+    def throttled(seconds: int) -> RateLimitError:
+        return RateLimitError(
+            "slow down", status_code=429, code="RATE_LIMITED", retry_after_seconds=seconds
+        )
+
+    reads = iter([None, throttled(5), throttled(60), "started"])
+
+    def refresh() -> None:
+        outcome = next(reads)
+        if isinstance(outcome, Exception):
+            raise outcome
+        if outcome == "started":
+            sandbox.state, sandbox.start_pending = "started", False
+
+    sandbox.refresh_data.side_effect = refresh
+    ensure_running(sandbox)
+    assert clock.sleeps == [2.0, 5, 10.0]
+
+
+def test_a_timeout_of_zero_follows_a_pending_start_without_a_deadline(clock: Any) -> None:
+    sandbox = resting("creating", start_pending=True)
+
+    def come_up(**_: Any) -> None:
+        clock.now += 10_000
+        sandbox.state, sandbox.start_pending = "started", False
+
+    sandbox.wait.side_effect = come_up
+    ensure_running(sandbox, timeout=0)
+    sandbox.wait.assert_called_once_with(until=["started", "stopped", "paused"], timeout=0)
+
+
+def test_the_start_gets_only_what_is_left_of_the_timeout(clock: Any) -> None:
+    sandbox = resting("stopping")
+
+    def settle(**_: Any) -> None:
+        clock.now += 9.5
+        sandbox.state = "stopped"
+
+    sandbox.wait.side_effect = settle
+    sandbox.start.side_effect = lambda **_: setattr(sandbox, "state", "started")
+    ensure_running(sandbox, timeout=10)
+    sandbox.start.assert_called_once_with(timeout=0.5)
+
+    late = resting("stopping")
+
+    def settle_late(**_: Any) -> None:
+        clock.now += 10
+        late.state = "stopped"
+
+    late.wait.side_effect = settle_late
+    with pytest.raises(RequestTimeoutError, match="did not start in time"):
+        ensure_running(late, timeout=10)
+    late.start.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("earlier", "raised"), [(None, QueueTimeoutError), ("QUEUE_TIMEOUT", ConflictError)]
+)
+def test_a_refused_start_reports_the_other_start_that_timed_out(
+    earlier: Any, raised: type[Exception]
+) -> None:
+    """Only a queue timeout that was not there before the refusal is the other start's."""
+    sandbox = resting(last_error=earlier)
+    sandbox.start.side_effect = ConflictError("in progress", status_code=409, code="CONFLICT")
+
+    def refresh() -> None:
+        if sandbox.start.call_count:
+            sandbox.last_error = "QUEUE_TIMEOUT"
+
+    sandbox.refresh_data.side_effect = refresh
+    with pytest.raises(raised) as caught:
+        ensure_running(sandbox)
+    assert type(caught.value) is raised

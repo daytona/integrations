@@ -45,6 +45,8 @@ CREATE_ATTEMPTS = 3
 """Requests one create may send with the same idempotency key while its outcome is unknown."""
 PENDING_START_POLL_SECONDS = 2.0
 """Pause between reads of a sandbox that rests while its accepted start waits for capacity."""
+MAX_RETRY_AFTER_SECONDS = 10.0
+"""The longest pause a throttled read's Retry-After is honored for."""
 COMING_UP = frozenset({"queued", "creating", "starting", "started"})
 """States of a sandbox that is coming up."""
 
@@ -351,45 +353,63 @@ def is_running(sandbox: Sandbox) -> bool:
 
 def ensure_running(sandbox: Sandbox, timeout: float = 120) -> None:
     """Bring a borrowed sandbox up: start a stopped one, resume a paused one (keeping its memory),
-    and wait for one that is on its way.
+    and wait for one that is on its way. `timeout` bounds all of it; 0 means no deadline.
 
     A start someone already requested may still wait for capacity; it is waited for rather than
     requested again. When Daytona finds no capacity in time this raises `QueueTimeoutError`."""
     if is_running(sandbox):
         return
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + timeout if timeout > 0 else math.inf
     try:
         sandbox.refresh_data()
     except DaytonaError as exc:
         log.debug("could not read the sandbox state: %s", type(exc).__name__)
     _follow_pending_start(sandbox, deadline)
-    state = str(sandbox.state)
-    if state == "started":
-        return
-    if state in ("stopped", "paused"):
-        wake = sandbox.start if state == "stopped" else sandbox.resume
-        try:
-            wake(timeout=_seconds_left(deadline))
-        except ConflictError as refused:
-            # A 409 is also the answer when another caller's start got there first: join that one.
-            if isinstance(refused, SandboxTerminalStateError):
-                raise
-            sandbox.refresh_data()
-            if not sandbox.start_pending and str(sandbox.state) not in COMING_UP:
-                raise
+    if str(sandbox.state) in ("stopping", "pausing"):
+        sandbox.wait(until=["stopped", "paused"], timeout=_seconds_left(sandbox, deadline))
+    if str(sandbox.state) in ("stopped", "paused"):
+        _wake(sandbox, deadline)
+    if not is_running(sandbox):
+        sandbox.wait(until="started", timeout=_seconds_left(sandbox, deadline))
+
+
+def _wake(sandbox: Sandbox, deadline: float) -> None:
+    """Start or resume a resting sandbox, or join the start that got there first."""
+    wake = sandbox.start if str(sandbox.state) == "stopped" else sandbox.resume
+    earlier_error = sandbox.last_error
+    try:
+        wake(timeout=_seconds_left(sandbox, deadline))
+    except ConflictError as refused:
+        # A 409 is also the answer when another caller's start got there first: join that one.
+        if isinstance(refused, SandboxTerminalStateError):
+            raise
+        _reread(sandbox, deadline)
+        if sandbox.start_pending or str(sandbox.state) in COMING_UP:
             _follow_pending_start(sandbox, deadline)
-            if not is_running(sandbox):
-                sandbox.wait(until="started", timeout=_seconds_left(deadline))
-    elif state in ("stopping", "pausing"):
-        sandbox.wait(until=["stopped", "paused"], timeout=timeout)
-        ensure_running(sandbox, timeout)
-    else:
-        sandbox.wait(until="started", timeout=timeout)
+            return
+        if sandbox.last_error == "QUEUE_TIMEOUT" != earlier_error:
+            # That start has already run out of time in the queue.
+            raise _queue_timeout(sandbox) from refused
+        raise
 
 
-def _seconds_left(deadline: float) -> float:
-    # At least a second: a wait timeout of 0 means no deadline at all.
-    return max(1.0, deadline - time.monotonic())
+def _seconds_left(sandbox: Sandbox, deadline: float) -> float:
+    """What is left until `deadline`, as an SDK timeout (0 is no deadline)."""
+    if deadline == math.inf:
+        return 0
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise _timed_out(f"sandbox {sandbox.id} is {sandbox.state} and did not start in time")
+    return left
+
+
+def _timed_out(message: str) -> RequestTimeoutError:
+    return RequestTimeoutError(message, status_code=408, code="REQUEST_TIMEOUT", source="SDK")
+
+
+def _queue_timeout(sandbox: Sandbox) -> QueueTimeoutError:
+    operation = "resume" if str(sandbox.state) == "paused" else "start"
+    return QueueTimeoutError(sandbox.id, sandbox.state, operation=operation)
 
 
 def _is_transient(error: DaytonaError) -> bool:
@@ -401,6 +421,23 @@ def _is_transient(error: DaytonaError) -> bool:
     if status == 429:
         return error.code != "LIMIT_EXCEEDED"
     return status >= 500 and status != 501
+
+
+def _reread(sandbox: Sandbox, deadline: float) -> None:
+    """Read the sandbox again, repeating a transient failure until `deadline` (past it, the handle
+    keeps what it had). A throttled read waits as long as Daytona asks, up to a cap."""
+    while True:
+        try:
+            sandbox.refresh_data()
+            return
+        except DaytonaError as exc:
+            if not _is_transient(exc):
+                raise
+            log.debug("could not read the sandbox state: %s", type(exc).__name__)
+            pause = max(PENDING_START_POLL_SECONDS, getattr(exc, "retry_after_seconds", None) or 0)
+        time.sleep(max(0.0, min(pause, MAX_RETRY_AFTER_SECONDS, deadline - time.monotonic())))
+        if time.monotonic() >= deadline:
+            return
 
 
 def _follow_pending_start(sandbox: Sandbox, deadline: float) -> None:
@@ -415,34 +452,22 @@ def _follow_pending_start(sandbox: Sandbox, deadline: float) -> None:
     while sandbox.start_pending:
         left = deadline - time.monotonic()
         if left <= 0:
-            raise RequestTimeoutError(
+            raise _timed_out(
                 f"sandbox {sandbox.id} is still waiting to start; it will start when capacity "
-                "frees up, or call stop() to cancel",
-                status_code=408,
-                code="REQUEST_TIMEOUT",
-                source="SDK",
+                "frees up, or call stop() to cancel"
             )
         if str(sandbox.state) in ("stopped", "paused"):
             time.sleep(min(PENDING_START_POLL_SECONDS, left))
-            try:
-                sandbox.refresh_data()
-            except DaytonaError as exc:
-                if not _is_transient(exc):
-                    raise
-                log.debug("could not read the sandbox state: %s", type(exc).__name__)
+            _reread(sandbox, deadline)
             continue
         try:
-            sandbox.wait(until=["started", "stopped", "paused"], timeout=left)
+            timeout = 0 if left == math.inf else left
+            sandbox.wait(until=["started", "stopped", "paused"], timeout=timeout)
         except RequestTimeoutError:
             if time.monotonic() < deadline:
                 raise
-    state = str(sandbox.state)
-    if state in ("stopped", "paused") and sandbox.last_error == "QUEUE_TIMEOUT":
-        raise QueueTimeoutError(
-            sandbox.id,
-            sandbox.state,
-            operation="resume" if state == "paused" else "start",
-        )
+    if str(sandbox.state) in ("stopped", "paused") and sandbox.last_error == "QUEUE_TIMEOUT":
+        raise _queue_timeout(sandbox)
 
 
 def warn_if_public(sandbox: Sandbox, warning: str) -> None:
