@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/daytona/integrations/compare/n8n-nodes-daytona-v1.0.2...n8n-nodes-daytona-v1.1.0) (2026-12-31)
+
+
+### Features
+
+* **n8n-nodes-daytona:** follow queued starts and add a queue timeout ([#225](https://github.com/daytona/integrations/issues/225)) ([644c143](https://github.com/daytona/integrations/commit/644c14314ad33373868c3ecfa142740fa168bc6a))
+
 ## [1.0.2](https://github.com/daytona/integrations/compare/n8n-nodes-daytona-v1.0.1...n8n-nodes-daytona-v1.0.2) (2026-12-28)
 
 
