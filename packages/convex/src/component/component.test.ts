@@ -784,6 +784,11 @@ describe("lifecycle actions", () => {
       }
     });
 
+    test("a read that leaves start_pending out doesn't end the wait", async () => {
+      stubWake([settled("stopped", 10), sandbox("stopped", { version: 12 }), settled("running", 14)]);
+      expect((await start()).state).toBe("started");
+    });
+
     test("a null start_pending after the request means the start is over", async () => {
       stubWake([
         settled("stopped", 10),

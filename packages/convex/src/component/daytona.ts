@@ -465,10 +465,11 @@ export class DaytonaClient {
       if (sandbox.version === undefined || sandbox.version >= version) {
         if (state === "started") return sandbox;
         if (TERMINAL_STATES.has(state)) throw terminalStateError(sandbox);
-        // Without a version, only an explicit `false` says the start is over.
-        const over = sandbox.version === undefined
-          ? sandbox.start_pending === false
-          : !sandbox.start_pending;
+        // A read that leaves the field out says nothing; a null one counts
+        // only when its version places it after the request.
+        const over =
+          sandbox.start_pending === false ||
+          (sandbox.start_pending === null && sandbox.version !== undefined);
         if (atRest && over) {
           if (sandbox.last_error === "QUEUE_TIMEOUT") {
             throw new DaytonaApiError(
