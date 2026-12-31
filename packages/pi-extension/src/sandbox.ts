@@ -83,21 +83,26 @@ function isPassing(err: unknown): boolean {
   return status >= 500 && status !== 501
 }
 
+/** The milliseconds Daytona asked to wait before the next request, or 0. */
+function retryAfterMs(err: unknown): number {
+  const hint = err as { retryAfterMs?: number; retryAfterSeconds?: number }
+  return hint.retryAfterMs ?? (hint.retryAfterSeconds ?? 0) * 1000
+}
+
 /**
  * Read the sandbox again, repeating a passing failure until `deadline` (past it, the handle
  * keeps what it had). A throttled read waits as long as Daytona asks, up to a cap.
  */
 async function reread(sandbox: Sandbox, deadline: number): Promise<void> {
-  for (;;) {
+  while (Date.now() < deadline) {
     let pause = PENDING_START_POLL.intervalMs
     try {
       return await sandbox.refreshData()
     } catch (err) {
       if (!isPassing(err)) throw err
-      pause = Math.max(pause, ((err as { retryAfterSeconds?: number }).retryAfterSeconds ?? 0) * 1000)
+      pause = Math.max(pause, retryAfterMs(err))
     }
     await sleep(Math.min(pause, MAX_RETRY_AFTER_MS, deadline - Date.now()))
-    if (Date.now() >= deadline) return
   }
 }
 

@@ -213,22 +213,22 @@ test('ensureRunning: a start already pending is waited for, not requested again'
 test('ensureRunning: a throttled read waits as long as Daytona asks, up to a cap', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   const sandbox = fakeSandbox({ state: 'stopped', startPending: true })
-  const throttled = (retryAfterSeconds) =>
-    new v2.RateLimitError('slow down', { statusCode: 429, code: 'RATE_LIMITED', retryAfterSeconds })
+  const throttled = (hint) => new v2.RateLimitError('slow down', { statusCode: 429, code: 'RATE_LIMITED', ...hint })
   const at = []
   sandbox.refreshData = async () => {
     at.push(Date.now() / 1000)
-    if (at.length === 1) throw throttled(5)
-    if (at.length === 2) throw throttled(60)
+    if (at.length === 1) throw throttled({ retryAfterSeconds: 5 })
+    if (at.length === 2) throw throttled({ retryAfterMs: 3000 })
+    if (at.length === 3) throw throttled({ retryAfterSeconds: 60 })
     Object.assign(sandbox, { state: 'started', startPending: false })
   }
   const running = sandboxMod.ensureRunning(sandbox)
-  for (let turn = 0; turn < 60 && at.length < 3; turn++) {
+  for (let turn = 0; turn < 60 && at.length < 4; turn++) {
     await new Promise((resolve) => setImmediate(resolve))
     t.mock.timers.tick(1000)
   }
   await running
-  assert.deepEqual(at, [2, 7, 17])
+  assert.deepEqual(at, [2, 7, 10, 20])
 })
 
 test('ensureRunning: a pending start that finds no capacity is a queue timeout', async () => {
