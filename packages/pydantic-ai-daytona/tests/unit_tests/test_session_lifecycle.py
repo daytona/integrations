@@ -12,6 +12,7 @@ from daytona.v2 import (
     InternalServerError,
     NotFoundError,
     QueueTimeoutError,
+    RateLimitError,
     RequestTimeoutError,
     SandboxTerminalStateError,
 )
@@ -146,6 +147,50 @@ async def test_attach_follows_a_pending_start_through_a_failed_read(
     async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
         assert reads == 2
     assert sdk.sandbox.starts == 0
+
+
+async def test_attach_waits_as_long_as_daytona_asks_after_a_throttled_read(
+    sdk: FakeDaytona, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sdk.sandbox.state = "stopped"
+    sdk.sandbox.start_pending = True
+    pauses: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+
+    monkeypatch.setattr("pydantic_ai_daytona._session.asyncio.sleep", sleep)
+    refresh, hints = sdk.sandbox.refresh_data, [5, 60]
+
+    async def throttled() -> None:
+        if hints:
+            raise RateLimitError(
+                "slow down",
+                status_code=429,
+                code="RATE_LIMITED",
+                retry_after_seconds=hints.pop(0),
+            )
+        await refresh()
+
+    monkeypatch.setattr(sdk.sandbox, "refresh_data", throttled)
+    async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
+        pass
+    assert pauses[:3] == [2.0, 5, 10.0]
+
+
+@pytest.mark.usefixtures("quick_polls")
+async def test_attach_gives_up_on_a_read_that_never_answers_at_the_create_timeout(
+    sdk: FakeDaytona, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sdk.sandbox.state = "stopped"
+    sdk.sandbox.start_pending = True
+
+    async def stall() -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(sdk.sandbox, "refresh_data", stall)
+    with pytest.raises(DaytonaSandboxError, match="still waiting for capacity"):
+        await DaytonaSandboxSession(sandbox_id=sdk.sandbox.id, create_timeout=0.05).__aenter__()
 
 
 async def test_attach_starts_a_sandbox_whose_earlier_start_timed_out(sdk: FakeDaytona) -> None:
