@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.1.1](https://github.com/daytona/integrations/compare/claude-toolsets-v3.1.0...claude-toolsets-v3.1.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **claude-toolsets-typescript:** require Daytona SDK 2.20 and wait for starts already queued ([#215](https://github.com/daytona/integrations/issues/215)) ([6136c82](https://github.com/daytona/integrations/commit/6136c82be2bc48bf22674b755bcca11e57d014fe))
+
 ## [3.1.0](https://github.com/daytona/integrations/compare/claude-toolsets-v3.0.0...claude-toolsets-v3.1.0) (2026-12-28)
 
 
