@@ -187,6 +187,59 @@ describe('Sandbox.Create', () => {
 		).rejects.toThrow(/is failed: no capacity/);
 	});
 
+	it.each([
+		[
+			'queue_timed_out',
+			/is failed: Daytona found no free capacity for it in time \(queue_timed_out\)/,
+		],
+		[
+			'boot_timed_out',
+			/is failed: it was placed but did not finish booting in time \(boot_timed_out\)/,
+		],
+		[
+			'image_build_timed_out',
+			/is failed: the image build it waited for timed out \(image_build_timed_out\)/,
+		],
+	])('explains a create that ended with %s', async (error, message) => {
+		const fake = createFakeContext({
+			parameters: { ...createParams, additionalFields: { queueTimeoutSeconds: 30 } },
+			routes: [
+				{
+					method: 'POST',
+					path: `${API}/sandboxes`,
+					reply: { status: 202, body: { ...fixture('createSandbox'), id: SBX } },
+				},
+				{
+					method: 'GET',
+					path: `${API}/sandboxes/${SBX}`,
+					reply: { status: 200, body: { ...running, status: 'failed', error } },
+				},
+			],
+		});
+		await expect(sandboxCreate.execute.call(fake.ctx, 0)).rejects.toThrow(message);
+		expect(fake.calls[0].body).toMatchObject({ create_timeout_seconds: 30 });
+	});
+
+	it('says a create still waits for capacity when the node stops waiting first', async () => {
+		await expect(
+			exec(sandboxCreate, { ...createParams, waitTimeoutSeconds: 1, additionalFields: {} }, [
+				{
+					method: 'POST',
+					path: `${API}/sandboxes`,
+					reply: (call) => {
+						expect(call.body).not.toHaveProperty('create_timeout_seconds');
+						return { status: 202, body: { ...fixture('createSandbox'), id: SBX } };
+					},
+				},
+				{
+					method: 'GET',
+					path: `${API}/sandboxes/${SBX}`,
+					reply: { status: 200, body: { ...running, status: 'queued' } },
+				},
+			]),
+		).rejects.toThrow(/Last status: "queued"\. It still waits for capacity/);
+	});
+
 	it('registers a registry image first and boots from its id', async () => {
 		const { calls } = await exec(
 			sandboxCreate,
@@ -256,7 +309,11 @@ describe('Sandbox lifecycle', () => {
 					},
 				],
 			);
-			expect(calls[1].qs).toEqual({ wait_exact: target, timeout_ms: 60_000 });
+			expect(calls[1].qs).toEqual(
+				verb === 'start' || verb === 'resume'
+					? { wait: 'running', timeout_ms: 5_000 }
+					: { wait_exact: target, timeout_ms: 60_000 },
+			);
 			expect(json.status).toBe(target);
 		},
 	);
@@ -295,6 +352,224 @@ describe('Sandbox lifecycle', () => {
 			).rejects.toThrow(/is not persistent, so it cannot stop\. Delete it instead/);
 		},
 	);
+
+	describe('waiting for capacity', () => {
+		const accepted = {
+			id: SBX,
+			status: 'assigned',
+			version: 11,
+			start_pending: true,
+			start_timeout_at: '2027-01-07T08:00:00Z',
+		};
+		const params = {
+			sandboxId: SBX,
+			waitUntilDone: true,
+			waitTimeoutSeconds: 120,
+			queueTimeoutSeconds: 0,
+		};
+		const sandbox = (fields: IDataObject) => ({ ...running, start_pending: false, ...fields });
+
+		/** `verb` answers `post`; every read answers the next of `reads` (the last one repeats). */
+		function routes(verb: string, post: FakeRoute['reply'], reads: IDataObject[]): FakeRoute[] {
+			let n = 0;
+			return [
+				{ method: 'POST', path: `${API}/sandboxes/${SBX}/${verb}`, reply: post },
+				{
+					method: 'GET',
+					path: `${API}/sandboxes/${SBX}`,
+					reply: () => ({ status: 200, body: reads[Math.min(n++, reads.length - 1)] }),
+				},
+			];
+		}
+		const ok = { status: 202, body: accepted };
+		const conflict = {
+			status: 409,
+			body: { code: 'CONFLICT', message: 'sandbox start already in progress or state changed' },
+		};
+
+		it('follows a queued start: ignores older reads and waits while it is pending', async () => {
+			const { json, calls } = await exec(
+				sandboxStart,
+				params,
+				routes('start', ok, [
+					// From before the request: the last attempt's outcome.
+					sandbox({ status: 'stopped', version: 10, last_error: 'QUEUE_TIMEOUT' }),
+					sandbox({ status: 'stopped', version: 12, start_pending: true }),
+					sandbox({ status: 'running', version: 14 }),
+				]),
+			);
+			expect(json.status).toBe('running');
+			expect(calls[0].body).toBeUndefined();
+			expect(calls[1].qs).toEqual({ wait: 'running', timeout_ms: 5_000 });
+			expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
+		});
+
+		it('ignores a running read from before the request', async () => {
+			const { json } = await exec(
+				sandboxStart,
+				params,
+				routes('start', ok, [
+					sandbox({ status: 'running', version: 9 }),
+					sandbox({ status: 'running', version: 13 }),
+				]),
+			);
+			expect(json.version).toBe(13);
+		});
+
+		it.each([
+			['start', sandboxStart, 'stopped'],
+			['resume', sandboxResume, 'paused'],
+		] as const)('reports a %s that found no capacity in time', async (verb, op, status) => {
+			await expect(
+				exec(
+					op,
+					{ ...params, queueTimeoutSeconds: 30 },
+					routes(
+						verb,
+						(call) => {
+							expect(call.body).toEqual({ queue_timeout_seconds: 30 });
+							return ok;
+						},
+						[sandbox({ status, version: 12, last_error: 'QUEUE_TIMEOUT' })],
+					),
+				),
+			).rejects.toThrow(
+				new RegExp(`did not ${verb}: Daytona found no free capacity in time \\(QUEUE_TIMEOUT\\)`),
+			);
+		});
+
+		it('reports a start that ended at rest for another reason', async () => {
+			await expect(
+				exec(
+					sandboxStart,
+					params,
+					routes('start', ok, [sandbox({ status: 'stopped', version: 12, error: 'cancelled' })]),
+				),
+			).rejects.toThrow(/did not start: it is stopped again \(cancelled\)/);
+		});
+
+		it('without a version, only trusts the outcome of a start it saw pending', async () => {
+			const unversioned = { status: 202, body: { id: SBX, status: 'assigned' } };
+			const atRest = { status: 'stopped', last_error: 'QUEUE_TIMEOUT' };
+			// The first read may be from before the request.
+			const { json } = await exec(
+				sandboxStart,
+				params,
+				routes('start', unversioned, [sandbox(atRest), sandbox({ status: 'running' })]),
+			);
+			expect(json.status).toBe('running');
+
+			await expect(
+				exec(
+					sandboxStart,
+					params,
+					routes('start', unversioned, [
+						sandbox({ status: 'assigned', start_pending: true }),
+						sandbox(atRest),
+					]),
+				),
+			).rejects.toThrow(/QUEUE_TIMEOUT/);
+		});
+
+		it('keeps waiting through a read that leaves start_pending out', async () => {
+			const { json } = await exec(
+				sandboxStart,
+				params,
+				routes('start', ok, [
+					{ ...running, status: 'stopped', start_pending: undefined, version: 12 },
+					sandbox({ status: 'running', version: 14 }),
+				]),
+			);
+			expect(json.status).toBe('running');
+		});
+
+		it('takes a null start_pending after the request as no longer pending', async () => {
+			await expect(
+				exec(
+					sandboxStart,
+					params,
+					routes('start', ok, [
+						sandbox({
+							status: 'stopped',
+							version: 12,
+							start_pending: null,
+							last_error: 'QUEUE_TIMEOUT',
+						}),
+					]),
+				),
+			).rejects.toThrow(/QUEUE_TIMEOUT/);
+		});
+
+		it('says the start goes on when the node stops waiting first', async () => {
+			await expect(
+				exec(
+					sandboxStart,
+					{ ...params, waitTimeoutSeconds: 1 },
+					routes('start', ok, [sandbox({ status: 'assigned', version: 11, start_pending: true })]),
+				),
+			).rejects.toThrow(/Timed out after 1 s .* The request still stands/);
+		});
+
+		it('joins a start that is already pending instead of failing on the 409', async () => {
+			const pending = sandbox({ status: 'assigned', version: 11, start_pending: true });
+			const waited = await exec(
+				sandboxStart,
+				params,
+				routes('start', conflict, [pending, sandbox({ status: 'running', version: 12 })]),
+			);
+			expect(waited.json.status).toBe('running');
+
+			// The first read after the 409 lags behind the start.
+			const lagging = await exec(
+				sandboxStart,
+				params,
+				routes('start', conflict, [
+					sandbox({ status: 'stopped', version: 10 }),
+					pending,
+					sandbox({ status: 'running', version: 12 }),
+				]),
+			);
+			expect(lagging.json.status).toBe('running');
+
+			const unwaited = await exec(
+				sandboxStart,
+				{ ...params, waitUntilDone: false },
+				routes('start', conflict, [pending]),
+			);
+			expect(unwaited.json).toMatchObject({ id: SBX, status: 'assigned', start_pending: true });
+		});
+
+		it('keeps any other 409', async () => {
+			await expect(
+				exec(
+					sandboxStart,
+					params,
+					routes('start', conflict, [sandbox({ status: 'running', version: 12 })]),
+				),
+			).rejects.toThrow(/Cannot start sandbox "sbx_test": sandbox start already in progress/);
+		});
+
+		it('does not retry 429 LIMIT_EXCEEDED', async () => {
+			const fake = createFakeContext({
+				parameters: params,
+				routes: routes(
+					'start',
+					{ status: 429, body: { code: 'LIMIT_EXCEEDED', message: 'sandbox limit reached' } },
+					[],
+				),
+			});
+			await expect(sandboxStart.execute.call(fake.ctx, 0)).rejects.toThrow(/LIMIT_EXCEEDED/);
+			expect(fake.calls).toHaveLength(1);
+		});
+
+		it('rejects a queue timeout above a day before any request', async () => {
+			await expect(
+				exec(sandboxStart, { ...params, queueTimeoutSeconds: 90_000 }, []),
+			).rejects.toThrow(
+				/Queue Timeout \(Seconds\) must be a whole number of seconds from 0 to 86400/,
+			);
+		});
+	});
 
 	it('Delete waits until deleted; a 404 while waiting counts as deleted', async () => {
 		const { json } = await exec(sandboxDelete, { sandboxId: SBX }, [

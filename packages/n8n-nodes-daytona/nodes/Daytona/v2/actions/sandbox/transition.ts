@@ -6,8 +6,13 @@ import type {
 } from 'n8n-workflow';
 import { NodeOperationError } from 'n8n-workflow';
 
-import { API_ENDPOINTS } from '../../helpers/constants';
-import { conflictMessage, waitForSandboxStatus } from '../../helpers/sandbox';
+import { API_ENDPOINTS, MAX_QUEUE_TIMEOUT_SECONDS } from '../../helpers/constants';
+import {
+	conflictMessage,
+	pendingWake,
+	waitForSandboxStatus,
+	waitForWake,
+} from '../../helpers/sandbox';
 import { daytonaApiRequest, forgetToolboxUrl, toNodeApiError } from '../../helpers/transport';
 import type { AsyncOperation } from '../../helpers/types';
 import { requireId, requireSeconds } from '../../helpers/utils';
@@ -20,6 +25,9 @@ interface TransitionConfig {
 	verb: string;
 	sandboxIdDescription: string;
 }
+
+/** The transitions that need capacity, so they can wait for it. */
+const WAKES: readonly Transition[] = ['start', 'resume'];
 
 export const TRANSITIONS: Record<Transition, TransitionConfig> = {
 	start: {
@@ -75,6 +83,19 @@ export function transitionDescription(operation: Transition): INodeProperties[] 
 			description: `Maximum time to wait for the sandbox to be ${config.target}`,
 			displayOptions: { show: { ...showOnly, waitUntilDone: [true] } },
 		},
+		...(WAKES.includes(operation)
+			? [
+					{
+						displayName: 'Queue Timeout (Seconds)',
+						name: 'queueTimeoutSeconds',
+						type: 'number' as const,
+						default: 0,
+						typeOptions: { minValue: 0, maxValue: MAX_QUEUE_TIMEOUT_SECONDS },
+						description: `Maximum time Daytona keeps the ${operation} waiting when it has no free capacity. After that the sandbox is ${operation === 'start' ? 'stopped' : 'paused'} again. 0 uses the platform default (up to 24 hours). Wait Timeout only limits how long this node waits: the ${operation} goes on after it.`,
+						displayOptions: { show: showOnly },
+					},
+				]
+			: []),
 	];
 }
 
@@ -106,16 +127,43 @@ export async function executeTransition(
 		{ max: 3600 },
 	);
 
+	const isWake = WAKES.includes(operation);
+	const queueTimeoutSeconds = isWake
+		? requireSeconds(
+				this,
+				this.getNodeParameter('queueTimeoutSeconds', itemIndex, 0),
+				'Queue Timeout (Seconds)',
+				itemIndex,
+				{ min: 0, max: MAX_QUEUE_TIMEOUT_SECONDS },
+			)
+		: 0;
+
 	let accepted: AsyncOperation;
 	try {
 		accepted = (await daytonaApiRequest.call(
 			this,
 			'POST',
 			ENDPOINTS[operation](sandboxId),
+			queueTimeoutSeconds > 0 ? { queue_timeout_seconds: queueTimeoutSeconds } : undefined,
 		)) as AsyncOperation;
 	} catch (error) {
 		const conflict = conflictMessage(error);
 		if (conflict === undefined) throw toNodeApiError(this, error);
+		// A repeated start (for example a retry of this node) is refused while the first one still
+		// waits for capacity: follow that one.
+		const pending = isWake ? await pendingWake.call(this, sandboxId) : undefined;
+		if (pending) {
+			const { id, status, version = 0, start_pending, start_timeout_at } = pending;
+			const joined = waitUntilDone
+				? await waitForWake.call(
+						this,
+						sandboxId,
+						{ verb: config.verb, version },
+						{ timeoutMs: waitTimeoutSeconds * 1000 },
+					)
+				: { id, status, version, start_pending, start_timeout_at };
+			return [{ json: joined as unknown as IDataObject, pairedItem: { item: itemIndex } }];
+		}
 		const persistentOnly = /not persistent/i.test(conflict);
 		throw new NodeOperationError(
 			this.getNode(),
@@ -128,11 +176,19 @@ export async function executeTransition(
 		forgetToolboxUrl(this, sandboxId);
 	}
 
-	const json = (waitUntilDone
-		? await waitForSandboxStatus.call(this, sandboxId, config.target, {
-				timeoutMs: waitTimeoutSeconds * 1000,
-			})
-		: accepted) as unknown as IDataObject;
+	const timeoutMs = waitTimeoutSeconds * 1000;
+	let done: AsyncOperation = accepted;
+	if (waitUntilDone) {
+		done = isWake
+			? await waitForWake.call(
+					this,
+					sandboxId,
+					{ verb: config.verb, version: accepted.version },
+					{ timeoutMs },
+				)
+			: await waitForSandboxStatus.call(this, sandboxId, config.target, { timeoutMs });
+	}
+	const json = done as unknown as IDataObject;
 
 	return [{ json, pairedItem: { item: itemIndex } }];
 }

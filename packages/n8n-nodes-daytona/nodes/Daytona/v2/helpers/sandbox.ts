@@ -4,9 +4,13 @@ import { NodeApiError, sleep } from 'n8n-workflow';
 
 import {
 	API_ENDPOINTS,
+	CREATE_TIMEOUT_REASONS,
 	LONG_POLL_MAX_MS,
 	MAX_LIFETIME_SECONDS,
 	TERMINAL_SANDBOX_STATUSES,
+	UNPLACED_SANDBOX_STATUSES,
+	WAKE_HOLD_MS,
+	WAKE_PAUSE_MS,
 } from './constants';
 import {
 	daytonaApiRequest,
@@ -45,6 +49,8 @@ export interface SandboxCreateInput {
 	networkAllowDomains?: string[];
 	volumes?: VolumeMountRequest[];
 	idempotencyKey?: string;
+	/** Seconds Daytona may take to place and boot the sandbox before it fails the create. */
+	createTimeoutSeconds?: number;
 }
 
 export function newIdempotencyKey(): string {
@@ -102,6 +108,7 @@ export function buildCreateSandboxBody(input: SandboxCreateInput): CreateSandbox
 	if (input.user) body.user = input.user;
 	if (network) body.network_policy = network;
 	if (input.volumes?.length) body.volumes = input.volumes;
+	if (input.createTimeoutSeconds) body.create_timeout_seconds = input.createTimeoutSeconds;
 	return body;
 }
 
@@ -131,6 +138,16 @@ export async function createSandbox(
 	)) as SandboxCreateOperation;
 	rememberToolboxUrl(this, created.id, created.toolbox_proxy_url);
 	return withoutSecrets(created);
+}
+
+/** The error of a sandbox that ended in `deleted`, `failed` or `lost` instead of `target`. */
+function terminalStatusError(ctx: IExecuteFunctions, sandbox: Sandbox, target: string) {
+	const { error, status } = sandbox;
+	const explained = error ? CREATE_TIMEOUT_REASONS[error] : undefined;
+	const reason = explained ? `${explained} (${error})` : error;
+	return new NodeApiError(ctx.getNode(), {
+		message: `Sandbox "${sandbox.id}" is ${status}${reason ? `: ${reason}` : ''} (waited for "${target}").`,
+	});
 }
 
 export interface WaitForStatusOptions {
@@ -180,19 +197,131 @@ export async function waitForSandboxStatus(
 		last = sandbox;
 		if (sandbox.status === target) return sandbox;
 		if (TERMINAL_SANDBOX_STATUSES.includes(sandbox.status)) {
-			throw new NodeApiError(this.getNode(), {
-				message: `Sandbox "${sandboxId}" is ${sandbox.status}${
-					sandbox.error ? `: ${sandbox.error}` : ''
-				} (waited for "${target}").`,
-			});
+			throw terminalStatusError(this, sandbox, target);
 		}
 		if (Date.now() >= deadline) break;
 		// The hold returned early without the target (e.g. a lagging read): pause briefly.
 		if (Date.now() < deadline - 1000) await sleep(500);
 	}
 	throw new NodeApiError(this.getNode(), {
-		message: `Timed out after ${Math.round(timeoutMs / 1000)} s waiting for sandbox "${sandboxId}" to be ${target}. Last status: "${last?.status ?? 'unknown'}".`,
+		message: `Timed out after ${Math.round(timeoutMs / 1000)} s waiting for sandbox "${sandboxId}" to be ${target}. Last status: "${last?.status ?? 'unknown'}".${
+			last && UNPLACED_SANDBOX_STATUSES.includes(last.status)
+				? ' It still waits for capacity and starts when some frees up; delete it to cancel.'
+				: ''
+		}`,
 	});
+}
+
+/** An accepted start or resume to follow until it ends. */
+export interface Wake {
+	verb: string;
+	/**
+	 * The sandbox's version at acceptance: reads below it are from before the request.
+	 * Without one, only a start that was seen pending can be told to have ended.
+	 */
+	version?: number;
+}
+
+/**
+ * Wait until an accepted start or resume has the sandbox `running`. Without
+ * free capacity it waits on the server: `start_pending` stays true, whatever the
+ * status (`stopped` included). When none frees up in time, the sandbox is back
+ * at rest with `last_error: "QUEUE_TIMEOUT"`, which `wait_exact=running` alone
+ * would sit out.
+ */
+export async function waitForWake(
+	this: IExecuteFunctions,
+	sandboxId: string,
+	{ verb, version }: Wake,
+	{ timeoutMs }: WaitForStatusOptions,
+): Promise<Sandbox> {
+	const deadline = Date.now() + timeoutMs;
+	let pending = version !== undefined;
+	for (;;) {
+		const hold = Math.max(1, Math.min(deadline - Date.now(), WAKE_HOLD_MS));
+		let sandbox: Sandbox;
+		try {
+			sandbox = (await daytonaApiRequest.call(
+				this,
+				'GET',
+				API_ENDPOINTS.sandbox.get(sandboxId),
+				undefined,
+				{
+					qs: { wait: 'running', timeout_ms: hold },
+					retry: true,
+					deadline,
+					timeoutMs: holdTimeout(hold),
+				},
+			)) as Sandbox;
+		} catch (error) {
+			// A transient failure once the budget is spent ends as a timeout.
+			if (isTransientError(error) && Date.now() >= deadline - 1000) break;
+			throw toNodeApiError(this, error);
+		}
+		const atRest = sandbox.status === 'stopped' || sandbox.status === 'paused';
+		const fenced = version !== undefined && sandbox.version !== undefined;
+		if (!fenced || sandbox.version! >= version!) {
+			if (sandbox.status === 'running') return sandbox;
+			if (TERMINAL_SANDBOX_STATUSES.includes(sandbox.status)) {
+				throw terminalStatusError(this, sandbox, 'running');
+			}
+			// A read known to be from after the request, or after a pending one, settles it.
+			const conclusive = fenced || pending;
+			// A read that leaves the field out says nothing about it.
+			if (sandbox.start_pending !== undefined) pending = sandbox.start_pending === true;
+			if (atRest && !pending && conclusive) {
+				throw new NodeApiError(this.getNode(), {
+					message:
+						sandbox.last_error === 'QUEUE_TIMEOUT'
+							? `Sandbox "${sandboxId}" did not ${verb}: Daytona found no free capacity in time (QUEUE_TIMEOUT). It is ${sandbox.status} with its data kept; ${verb} it again later, or with a longer Queue Timeout.`
+							: `Sandbox "${sandboxId}" did not ${verb}: it is ${sandbox.status} again${sandbox.error ? ` (${sandbox.error})` : ''}.`,
+				});
+			}
+		}
+		const remaining = deadline - Date.now();
+		if (remaining <= 0) break;
+		await sleep(Math.min(remaining, atRest ? WAKE_PAUSE_MS : 500));
+	}
+	throw new NodeApiError(this.getNode(), {
+		message: `Timed out after ${Math.round(timeoutMs / 1000)} s waiting for sandbox "${sandboxId}" to be running.${
+			pending
+				? ' The request still stands: the sandbox starts when capacity frees up. Stop it to cancel.'
+				: ''
+		}`,
+	});
+}
+
+/** Reads that look for the start behind a 409, and the pause between them. */
+const PENDING_WAKE_READS = 3;
+const PENDING_WAKE_PAUSE_MS = 500;
+
+/**
+ * The start or resume `sandboxId` already has pending, if any. A read can lag
+ * behind it, so a sandbox that still reads at rest is read again. A lookup that
+ * fails finds none: the caller then reports the 409, which is the answer to the
+ * request that was made.
+ */
+export async function pendingWake(
+	this: IExecuteFunctions,
+	sandboxId: string,
+): Promise<Sandbox | undefined> {
+	try {
+		for (let read = 1; ; read++) {
+			const sandbox = (await daytonaApiRequest.call(
+				this,
+				'GET',
+				API_ENDPOINTS.sandbox.get(sandboxId),
+				undefined,
+				{ retry: true },
+			)) as Sandbox;
+			if (sandbox.start_pending) return sandbox;
+			const atRest = sandbox.status === 'stopped' || sandbox.status === 'paused';
+			if (!atRest || read >= PENDING_WAKE_READS) return undefined;
+			await sleep(PENDING_WAKE_PAUSE_MS);
+		}
+	} catch {
+		return undefined;
+	}
 }
 
 /**

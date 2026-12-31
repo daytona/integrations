@@ -82,6 +82,7 @@ export const description: INodeProperties[] = [
 					{ name: 'Building', value: 'building' },
 					{ name: 'Failed', value: 'failed' },
 					{ name: 'Pending', value: 'pending' },
+					{ name: 'Queued', value: 'queued' },
 					{ name: 'Ready', value: 'ready' },
 				],
 				description: 'Only images in one of these build statuses',
