@@ -17,7 +17,7 @@ This project demonstrates a fully autonomous coding agent capable of performing 
 ## Requirements
 
 - **Node.js:** Version 22.15 or higher is required.
-- **Daytona SDK:** `@daytona/sdk` 2.x (`^2.13.0`), using the Daytona **v2** API (`daytona.v2`).
+- **Daytona SDK:** `@daytona/sdk` 2.x (`^2.20.0`), using the Daytona **v2** API (`daytona.v2`).
 - **Daytona v0 API or self-hosted Daytona:** this app runs on the Daytona v2 API only, and the v2 API has no custom or self-hosted API URL. To stay on the v0 API, use the app at [`3bd4842`](https://github.com/daytona/integrations/tree/3bd48429d02d68d71bf1a335921298509c950143/apps/inngest-agentkit-coding-agent) (SDK 2.x, v0 namespace). The last version built on Daytona SDK 0.x, for a self-hosted Daytona, is the app at [`b69e306`](https://github.com/daytona/integrations/tree/b69e306b58fb2722acebd784c7c84f9ac8b7ede0/apps/inngest-agentkit-coding-agent).
 
 ## Environment Variables
