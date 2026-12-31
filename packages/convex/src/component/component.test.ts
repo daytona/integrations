@@ -784,6 +784,14 @@ describe("lifecycle actions", () => {
       }
     });
 
+    test("a null start_pending after the request means the start is over", async () => {
+      stubWake([
+        settled("stopped", 10),
+        sandbox("stopped", { version: 12, start_pending: null, last_error: "QUEUE_TIMEOUT" }),
+      ]);
+      await expect(start()).rejects.toThrow(/QUEUE_TIMEOUT/);
+    });
+
     test("a refused start joins the one that got there first; other refusals stand", async () => {
       const joined = stubWake(
         [settled("stopped", 10), pending("assigned"), settled("running", 12)],

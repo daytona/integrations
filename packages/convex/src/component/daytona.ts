@@ -465,7 +465,11 @@ export class DaytonaClient {
       if (sandbox.version === undefined || sandbox.version >= version) {
         if (state === "started") return sandbox;
         if (TERMINAL_STATES.has(state)) throw terminalStateError(sandbox);
-        if (atRest && sandbox.start_pending === false) {
+        // Without a version, only an explicit `false` says the start is over.
+        const over = sandbox.version === undefined
+          ? sandbox.start_pending === false
+          : !sandbox.start_pending;
+        if (atRest && over) {
           if (sandbox.last_error === "QUEUE_TIMEOUT") {
             throw new DaytonaApiError(
               `Sandbox "${sandboxId}" did not start: Daytona found no free capacity in time (QUEUE_TIMEOUT). It is ${state} with its data kept; start it again later.`,
