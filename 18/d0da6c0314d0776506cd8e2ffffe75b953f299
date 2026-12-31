@@ -1,0 +1,21 @@
+packages/claude-toolsets/typescript/src/sandbox.ts
+  s_b9b15bede04905::t_4663361cb9b06c 174-179,185,194
+packages/claude-toolsets/typescript/tests/sandbox.test.ts
+  s_b9b15bede04905::t_dad2d170beeff0 659-660,663-666,671
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "18d0da6c0314d0776506cd8e2ffffe75b953f299",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
