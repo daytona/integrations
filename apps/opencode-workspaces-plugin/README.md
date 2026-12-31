@@ -32,7 +32,7 @@ npm ci
 pwd   # note this path; it is used below
 ```
 
-`npm ci` installs the Daytona SDK (`@daytona/sdk` `^2.13.0`); sandboxes are managed through the Daytona v2 API (`daytona.v2`).
+`npm ci` installs the Daytona SDK (`@daytona/sdk` `^2.20.0`); sandboxes are managed through the Daytona v2 API (`daytona.v2`).
 
 Daytona v0 API / self-hosted Daytona: this plugin uses only the Daytona v2 API, which targets Daytona Cloud (there is no custom API URL). The last version on the Daytona v0 API is the plugin at [`513ae4b`](https://github.com/daytona/integrations/tree/513ae4bad859ab00c9bd78c5d9b8ccb0e46ff651/apps/opencode-workspaces-plugin). For a self-hosted Daytona, use the last version built on Daytona SDK 0.x, at [`8b6d46e`](https://github.com/daytona/integrations/tree/8b6d46e907b22f4cd3471dfb58a81236ff8e5d3f/apps/opencode-workspaces-plugin).
 
