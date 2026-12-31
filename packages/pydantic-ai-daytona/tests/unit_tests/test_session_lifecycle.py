@@ -9,7 +9,10 @@ from daytona import DaytonaError
 from daytona.v2 import (
     DISABLED,
     ConflictError,
+    InternalServerError,
     NotFoundError,
+    QueueTimeoutError,
+    RateLimitError,
     RequestTimeoutError,
     SandboxTerminalStateError,
 )
@@ -90,6 +93,132 @@ async def test_attach_reports_a_sandbox_lost_while_settling_a_refused_restart(
     with pytest.raises(DaytonaSandboxTerminalError):
         await DaytonaSandboxSession(sandbox_id=sdk.sandbox.id).__aenter__()
     assert sdk.closed
+
+
+@pytest.fixture
+def quick_polls(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("pydantic_ai_daytona._session._PENDING_START_POLL_SECONDS", 0.001)
+
+
+@pytest.mark.usefixtures("quick_polls")
+@pytest.mark.parametrize("state", ["stopped", "paused", "creating"])
+async def test_attach_waits_for_a_pending_start_instead_of_requesting_another(
+    sdk: FakeDaytona, state: str
+) -> None:
+    sdk.sandbox.state = state
+    sdk.sandbox.start_pending = True
+    sdk.sandbox.pending_ends = (3, "started", None)
+    async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
+        assert sdk.sandbox.state == "started"
+    assert (sdk.sandbox.starts, sdk.sandbox.resumes) == (0, 0)
+
+
+@pytest.mark.usefixtures("quick_polls")
+@pytest.mark.parametrize("state", ["stopped", "creating"])
+async def test_attach_reports_a_pending_start_that_found_no_capacity(
+    sdk: FakeDaytona, state: str
+) -> None:
+    sdk.sandbox.state = state
+    sdk.sandbox.start_pending = True
+    sdk.sandbox.pending_ends = (1, "stopped", "QUEUE_TIMEOUT")
+    with pytest.raises(DaytonaSandboxTerminalError, match="no capacity in time") as caught:
+        await DaytonaSandboxSession(sandbox_id=sdk.sandbox.id).__aenter__()
+    assert isinstance(caught.value.__cause__, QueueTimeoutError)
+    assert sdk.sandbox.starts == 0
+    assert sdk.closed
+
+
+@pytest.mark.usefixtures("quick_polls")
+async def test_attach_follows_a_pending_start_through_a_failed_read(
+    sdk: FakeDaytona, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sdk.sandbox.state = "stopped"
+    sdk.sandbox.start_pending = True
+    refresh, reads = sdk.sandbox.refresh_data, 0
+
+    async def flaky() -> None:
+        nonlocal reads
+        reads += 1
+        if reads == 1:
+            raise InternalServerError("bad gateway", status_code=502)
+        await refresh()
+
+    monkeypatch.setattr(sdk.sandbox, "refresh_data", flaky)
+    async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
+        assert reads == 2
+    assert sdk.sandbox.starts == 0
+
+
+async def test_attach_waits_as_long_as_daytona_asks_after_a_throttled_read(
+    sdk: FakeDaytona, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sdk.sandbox.state = "stopped"
+    sdk.sandbox.start_pending = True
+    pauses: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        pauses.append(seconds)
+
+    monkeypatch.setattr("pydantic_ai_daytona._session.asyncio.sleep", sleep)
+    refresh = sdk.sandbox.refresh_data
+    hints = [{"retry_after_seconds": 5}, {"retry_after_ms": 3500}, {"retry_after_seconds": 60}]
+
+    async def throttled() -> None:
+        if hints:
+            raise RateLimitError("slow down", status_code=429, code="RATE_LIMITED", **hints.pop(0))
+        await refresh()
+
+    monkeypatch.setattr(sdk.sandbox, "refresh_data", throttled)
+    async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
+        pass
+    assert pauses[:4] == [2.0, 5, 3.5, 10.0]
+
+
+@pytest.mark.usefixtures("quick_polls")
+async def test_attach_gives_up_on_a_read_that_never_answers_at_the_create_timeout(
+    sdk: FakeDaytona, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sdk.sandbox.state = "stopped"
+    sdk.sandbox.start_pending = True
+
+    async def stall() -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(sdk.sandbox, "refresh_data", stall)
+    with pytest.raises(DaytonaSandboxError, match="still waiting for capacity"):
+        await DaytonaSandboxSession(sandbox_id=sdk.sandbox.id, create_timeout=0.05).__aenter__()
+
+
+async def test_attach_starts_a_sandbox_whose_earlier_start_timed_out(sdk: FakeDaytona) -> None:
+    sdk.sandbox.state = "stopped"
+    sdk.sandbox.last_error = "QUEUE_TIMEOUT"
+    async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
+        assert sdk.sandbox.starts == 1
+
+
+@pytest.mark.usefixtures("quick_polls")
+async def test_attach_gives_up_on_a_pending_start_at_the_create_timeout(sdk: FakeDaytona) -> None:
+    sdk.sandbox.state = "stopped"
+    sdk.sandbox.start_pending = True
+    sdk.sandbox.pending_ends = (10**9, "started", None)
+    with pytest.raises(DaytonaSandboxError, match="still waiting for capacity"):
+        await DaytonaSandboxSession(sandbox_id=sdk.sandbox.id, create_timeout=0.02).__aenter__()
+    assert sdk.sandbox.starts == 0
+
+
+@pytest.mark.usefixtures("quick_polls")
+async def test_attach_joins_a_pending_start_after_its_own_is_refused(sdk: FakeDaytona) -> None:
+    sdk.sandbox.state = "stopped"
+    sdk.sandbox.pending_ends = (3, "started", None)
+
+    async def refuse(**kwargs: object) -> None:
+        sdk.sandbox.start_pending = True
+        raise ConflictError("sandbox start already in progress", status_code=409)
+
+    sdk.sandbox.start = refuse  # type: ignore[method-assign]
+    async with DaytonaSandboxSession(sandbox_id=sdk.sandbox.id):
+        assert sdk.sandbox.state == "started"
+    assert sdk.sandbox.refreshes == 3
 
 
 async def test_attach_does_not_wait_out_a_failed_restart(sdk: FakeDaytona) -> None:
@@ -316,3 +445,26 @@ def test_allow_list_cannot_be_combined_with_open_egress() -> None:
 async def test_unopened_session_refuses_relative_paths() -> None:
     with pytest.raises(DaytonaSandboxError, match="not open"):
         DaytonaSandboxSession()._resolve("notes.txt")
+
+
+@pytest.mark.parametrize("create_timeout", [-1, float("nan"), float("inf")])
+def test_a_create_timeout_that_is_no_budget_is_refused(create_timeout: float) -> None:
+    with pytest.raises(ValueError, match="create_timeout"):
+        DaytonaSandboxSession(create_timeout=create_timeout)
+
+
+async def test_attach_reads_the_outcome_once_more_at_the_create_timeout(
+    sdk: FakeDaytona, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sdk.sandbox.state = "stopped"
+    sdk.sandbox.start_pending = True
+    begin = asyncio.get_running_loop().time()
+
+    async def refresh() -> None:
+        if asyncio.get_running_loop().time() - begin >= 0.05:
+            sdk.sandbox.start_pending = False
+            sdk.sandbox.last_error = "QUEUE_TIMEOUT"
+
+    monkeypatch.setattr(sdk.sandbox, "refresh_data", refresh)
+    with pytest.raises(DaytonaSandboxTerminalError, match="no capacity in time"):
+        await DaytonaSandboxSession(sandbox_id=sdk.sandbox.id, create_timeout=0.05).__aenter__()

@@ -122,6 +122,10 @@ class FakeSandbox:
         self.root = root
         self.state = "started"
         self.error: str | None = None
+        self.start_pending = False
+        self.last_error: str | None = None
+        # How a pending start ends, and after how many reads: (reads, state, last error).
+        self.pending_ends: tuple[int, str, str | None] = (1, "started", None)
         self.process = FakeProcess()
         self.fs = FakeFileSystem()
         self.commands: list[str] = []
@@ -218,6 +222,10 @@ class FakeSandbox:
         if self.state in ("error", "destroying", "destroyed"):
             raise SandboxTerminalStateError(self.id, self.state, operation="wait")
         targets = [until] if isinstance(until, str) else list(until)
+        if self.start_pending:
+            self._end_pending()
+            assert self.state in targets
+            return self
         settled = {"stopping": "stopped", "pausing": "paused"}.get(self.state, "started")
         assert settled in targets
         self.state = settled
@@ -230,6 +238,12 @@ class FakeSandbox:
             raise self.refresh_error
         if self.refresh_states:
             self.state = self.refresh_states.pop(0)
+        if self.start_pending and self.refreshes >= self.pending_ends[0]:
+            self._end_pending()
+
+    def _end_pending(self) -> None:
+        self.start_pending = False
+        _, self.state, self.last_error = self.pending_ends
 
     async def delete(self, **kwargs: Any) -> None:
         conform(AsyncSandbox.delete, **kwargs)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import posixpath
@@ -23,6 +24,7 @@ from daytona.v2 import (
     LifecycleAction,
     LifecyclePolicyOptions,
     NetworkPolicyInput,
+    QueueTimeoutError,
     SandboxTerminalStateError,
 )
 from typing_extensions import Self
@@ -30,7 +32,14 @@ from typing_extensions import Self
 from ._asyncio import run_to_completion
 from ._errors import GONE_STATES
 from ._errors import DaytonaSandboxAuthError as DaytonaSandboxAuthError
-from ._errors import DaytonaSandboxError, DaytonaSandboxTerminalError, map_error, operation_error
+from ._errors import (
+    DaytonaSandboxError,
+    DaytonaSandboxTerminalError,
+    is_transient,
+    map_error,
+    operation_error,
+    retry_after,
+)
 from ._execution import CapturedCommand
 from ._execution import DaytonaSandboxExecResult as DaytonaSandboxExecResult
 from ._tool_output import DEFAULT_MAX_BYTES
@@ -47,6 +56,9 @@ DEFAULT_AUTO_STOP_INTERVAL = 15
 platform's auto-stop default, kept as the server-side backstop for orphaned sandboxes."""
 _HOUSEKEEPING_TIMEOUT = 30
 _CONFLICT_SETTLE_SECONDS = 15
+_PENDING_START_POLL_SECONDS = 2.0
+_MAX_RETRY_AFTER_SECONDS = 10.0
+_LAST_READ_SECONDS = 1.0
 
 
 def network_policy(
@@ -105,6 +117,8 @@ class DaytonaSandboxSession:
     ) -> None:
         if snapshot is not None and image is not None:
             raise ValueError("snapshot and image are mutually exclusive; pass at most one.")
+        if not (math.isfinite(create_timeout) and create_timeout >= 0):
+            raise ValueError("create_timeout must be a finite number of seconds, 0 or more.")
         self._snapshot = snapshot
         self._image = image
         self._attach_id = sandbox_id
@@ -171,10 +185,17 @@ class DaytonaSandboxSession:
 
     async def _resume(self, sandbox: AsyncSandbox) -> None:
         """Bring an attached sandbox to `started`, keeping a paused sandbox's memory."""
+        # One deadline for all of it. The SDK reads a timeout of 0 as no deadline; so does this.
+        deadline = math.inf
+        if self._create_timeout > 0:
+            deadline = asyncio.get_running_loop().time() + self._create_timeout
+        await self._follow_pending_start(sandbox, deadline)
         if sandbox.state in ("stopping", "pausing"):
             # The wait leaves the state it observed on the handle; a fresh read can still lag
             # behind it (a just-paused sandbox reads `pausing` for a moment, verified live).
-            await sandbox.wait(until=["stopped", "paused", "started"], timeout=self._create_timeout)
+            await sandbox.wait(
+                until=["stopped", "paused", "started"], timeout=self._left(sandbox, deadline)
+            )
         state = sandbox.state
         if state in GONE_STATES:
             raise DaytonaSandboxTerminalError("The sandbox is gone (it was deleted).")
@@ -185,10 +206,16 @@ class DaytonaSandboxSession:
         if state in ("stopped", "paused"):
             restart = sandbox.start if state == "stopped" else sandbox.resume
             try:
-                await restart(timeout=self._create_timeout)
+                await restart(timeout=self._left(sandbox, deadline))
             except DaytonaConflictError as conflict:
                 if isinstance(conflict, SandboxTerminalStateError):
                     raise
+                with contextlib.suppress(DaytonaError):  # the wait below reports a lost sandbox
+                    await self._reread(sandbox, deadline)
+                if sandbox.start_pending:
+                    await self._follow_pending_start(sandbox, deadline)
+                    if sandbox.state == "started":
+                        return
                 # The read can lag behind a start or resume someone else just made, and the
                 # API refuses to start a sandbox that is no longer stopped (or resume one no
                 # longer paused). Accept the sandbox if it comes up; if it does not come up in
@@ -199,7 +226,82 @@ class DaytonaSandboxSession:
                 except DaytonaTimeoutError:
                     raise conflict from None
         elif state != "started":
-            await sandbox.wait(until="started", timeout=self._create_timeout)
+            await sandbox.wait(until="started", timeout=self._left(sandbox, deadline))
+
+    @staticmethod
+    def _left(sandbox: AsyncSandbox, deadline: float) -> float:
+        """What is left until `deadline`, as an SDK timeout (0 is no deadline)."""
+        if deadline == math.inf:
+            return 0
+        left = deadline - asyncio.get_running_loop().time()
+        if left <= 0:
+            raise DaytonaSandboxError(
+                f"Sandbox {sandbox.id} is {sandbox.state} and did not start in time."
+            )
+        return left
+
+    @staticmethod
+    async def _reread(sandbox: AsyncSandbox, deadline: float) -> None:
+        """Read the sandbox again, at least once, repeating a transient failure until `deadline`
+        (past it, the handle keeps what it had). A throttled read waits as long as Daytona asks,
+        up to a cap."""
+        loop = asyncio.get_running_loop()
+        while True:
+            left = deadline - loop.time()
+            try:
+                await asyncio.wait_for(
+                    sandbox.refresh_data(),
+                    # The read at the deadline shows how the start ended: it gets a moment too.
+                    timeout=None if left == math.inf else max(left, _LAST_READ_SECONDS),
+                )
+                return
+            except asyncio.TimeoutError:
+                return
+            except DaytonaError as error:
+                if not is_transient(error):
+                    raise
+                pause = retry_after(error)
+            left = deadline - loop.time()
+            if left <= 0:
+                return
+            pause = max(_PENDING_START_POLL_SECONDS, pause)
+            await asyncio.sleep(min(pause, _MAX_RETRY_AFTER_SECONDS, left))
+
+    async def _follow_pending_start(self, sandbox: AsyncSandbox, deadline: float) -> None:
+        """Wait for a start or resume Daytona has already accepted, instead of requesting another.
+
+        Without capacity it waits on the server, and `start_pending` says so whatever `state`
+        reads (`stopped` included). A second start is refused, and `wait(until="started")` alone
+        does not notice the queue giving up, which puts the sandbox back to rest.
+        """
+        if not sandbox.start_pending:
+            # `last_error` is then an earlier start's: it says nothing against a new one.
+            return
+        loop = asyncio.get_running_loop()
+        while sandbox.start_pending:
+            left = deadline - loop.time()
+            if left <= 0:
+                raise DaytonaSandboxError(
+                    f"Sandbox {sandbox.id} is still waiting for capacity to start. It starts "
+                    "when capacity frees up; attach again later, or stop it to cancel the start."
+                )
+            if sandbox.state in ("stopped", "paused"):
+                await asyncio.sleep(min(_PENDING_START_POLL_SECONDS, left))
+                await self._reread(sandbox, deadline)
+                continue
+            try:
+                await sandbox.wait(
+                    until=["started", "stopped", "paused"], timeout=0 if left == math.inf else left
+                )
+            except DaytonaTimeoutError:
+                if loop.time() < deadline:
+                    raise
+        if sandbox.state in ("stopped", "paused") and sandbox.last_error == "QUEUE_TIMEOUT":
+            raise QueueTimeoutError(
+                sandbox.id,
+                sandbox.state,
+                operation="resume" if sandbox.state == "paused" else "start",
+            )
 
     async def _create(self, daytona: AsyncDaytona) -> AsyncSandbox:
         source = self._snapshot
