@@ -447,7 +447,24 @@ async def test_unopened_session_refuses_relative_paths() -> None:
         DaytonaSandboxSession()._resolve("notes.txt")
 
 
-@pytest.mark.parametrize("create_timeout", [-1, float("nan")])
+@pytest.mark.parametrize("create_timeout", [-1, float("nan"), float("inf")])
 def test_a_create_timeout_that_is_no_budget_is_refused(create_timeout: float) -> None:
     with pytest.raises(ValueError, match="create_timeout"):
         DaytonaSandboxSession(create_timeout=create_timeout)
+
+
+async def test_attach_reads_the_outcome_once_more_at_the_create_timeout(
+    sdk: FakeDaytona, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sdk.sandbox.state = "stopped"
+    sdk.sandbox.start_pending = True
+    begin = asyncio.get_running_loop().time()
+
+    async def refresh() -> None:
+        if asyncio.get_running_loop().time() - begin >= 0.05:
+            sdk.sandbox.start_pending = False
+            sdk.sandbox.last_error = "QUEUE_TIMEOUT"
+
+    monkeypatch.setattr(sdk.sandbox, "refresh_data", refresh)
+    with pytest.raises(DaytonaSandboxTerminalError, match="no capacity in time"):
+        await DaytonaSandboxSession(sandbox_id=sdk.sandbox.id, create_timeout=0.05).__aenter__()

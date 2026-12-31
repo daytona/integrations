@@ -58,6 +58,7 @@ _HOUSEKEEPING_TIMEOUT = 30
 _CONFLICT_SETTLE_SECONDS = 15
 _PENDING_START_POLL_SECONDS = 2.0
 _MAX_RETRY_AFTER_SECONDS = 10.0
+_LAST_READ_SECONDS = 1.0
 
 
 def network_policy(
@@ -116,8 +117,8 @@ class DaytonaSandboxSession:
     ) -> None:
         if snapshot is not None and image is not None:
             raise ValueError("snapshot and image are mutually exclusive; pass at most one.")
-        if not create_timeout >= 0:  # NaN too
-            raise ValueError("create_timeout must be a number of seconds, 0 or more.")
+        if not (math.isfinite(create_timeout) and create_timeout >= 0):
+            raise ValueError("create_timeout must be a finite number of seconds, 0 or more.")
         self._snapshot = snapshot
         self._image = image
         self._attach_id = sandbox_id
@@ -241,13 +242,17 @@ class DaytonaSandboxSession:
 
     @staticmethod
     async def _reread(sandbox: AsyncSandbox, deadline: float) -> None:
-        """Read the sandbox again, repeating a transient failure until `deadline` (past it, the
-        handle keeps what it had). A throttled read waits as long as Daytona asks, up to a cap."""
+        """Read the sandbox again, at least once, repeating a transient failure until `deadline`
+        (past it, the handle keeps what it had). A throttled read waits as long as Daytona asks,
+        up to a cap."""
         loop = asyncio.get_running_loop()
-        while (left := deadline - loop.time()) > 0:
+        while True:
+            left = deadline - loop.time()
             try:
                 await asyncio.wait_for(
-                    sandbox.refresh_data(), timeout=None if left == math.inf else left
+                    sandbox.refresh_data(),
+                    # The read at the deadline shows how the start ended: it gets a moment too.
+                    timeout=None if left == math.inf else max(left, _LAST_READ_SECONDS),
                 )
                 return
             except asyncio.TimeoutError:
@@ -256,8 +261,11 @@ class DaytonaSandboxSession:
                 if not is_transient(error):
                     raise
                 pause = retry_after(error)
-            pause = min(max(_PENDING_START_POLL_SECONDS, pause), _MAX_RETRY_AFTER_SECONDS)
-            await asyncio.sleep(max(0.0, min(pause, deadline - loop.time())))
+            left = deadline - loop.time()
+            if left <= 0:
+                return
+            pause = max(_PENDING_START_POLL_SECONDS, pause)
+            await asyncio.sleep(min(pause, _MAX_RETRY_AFTER_SECONDS, left))
 
     async def _follow_pending_start(self, sandbox: AsyncSandbox, deadline: float) -> None:
         """Wait for a start or resume Daytona has already accepted, instead of requesting another.
