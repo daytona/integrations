@@ -22,6 +22,7 @@ import {
   resolveApiUrl,
   type ApiSandbox,
   type ApiSandboxCreateOperation,
+  type ApiWakeOperation,
   type CreateSandboxRequest,
   type DaytonaConfig,
   type ExitResult,
@@ -65,6 +66,20 @@ const MAX_RETRY_AFTER_MS = 10_000;
 /** The longest a single `?wait=` long-poll may block on the server. */
 const MAX_SERVER_WAIT_MS = 60_000;
 const DEFAULT_WAIT_TIMEOUT_MS = 60_000;
+/**
+ * Reads that follow a start or resume (exported so tests can shorten them). The
+ * holds are short because the server doesn't end a `?wait=running` hold when a
+ * resume gives up and the sandbox is `paused` again; `pauseMs` spaces the reads
+ * of a sandbox that still rests while it waits for capacity.
+ */
+export const wakePolicy = { holdMs: 5_000, pauseMs: 2_000 };
+
+/** `error` codes of a sandbox whose create timed out (status `failed`). */
+const CREATE_TIMEOUT_REASONS: Record<string, string> = {
+  queue_timed_out: "Daytona found no free capacity for it in time",
+  boot_timed_out: "it was placed but did not finish booting in time",
+  image_build_timed_out: "the image build it waited for timed out",
+};
 
 function sleep(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -327,14 +342,18 @@ export class DaytonaClient {
    */
   async getSandbox(
     sandboxId: string,
-    wait?: { waitExact: string; timeoutMs: number },
+    wait?: { waitExact?: string; wait?: string; timeoutMs: number },
   ): Promise<ApiSandbox> {
     const sandbox = await this.api<ApiSandbox>(
       "GET",
       `/sandboxes/${encodeURIComponent(sandboxId)}`,
       {
         query: wait
-          ? { wait_exact: wait.waitExact, timeout_ms: wait.timeoutMs }
+          ? {
+              wait_exact: wait.waitExact,
+              wait: wait.wait,
+              timeout_ms: wait.timeoutMs,
+            }
           : undefined,
         retry: !wait,
       },
@@ -345,12 +364,19 @@ export class DaytonaClient {
     return sandbox;
   }
 
-  async startSandbox(sandboxId: string): Promise<void> {
-    await this.api("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/start`);
-  }
-
-  async resumeSandbox(sandboxId: string): Promise<void> {
-    await this.api("POST", `/sandboxes/${encodeURIComponent(sandboxId)}/resume`);
+  /** Request a start or resume. Without free capacity it's accepted and waits for some. */
+  async wakeSandbox(
+    sandboxId: string,
+    verb: "start" | "resume",
+    queueTimeoutSeconds?: number,
+  ): Promise<ApiWakeOperation> {
+    return await this.api<ApiWakeOperation>(
+      "POST",
+      `/sandboxes/${encodeURIComponent(sandboxId)}/${verb}`,
+      queueTimeoutSeconds !== undefined
+        ? { body: { queue_timeout_seconds: queueTimeoutSeconds } }
+        : undefined,
+    );
   }
 
   async stopSandbox(sandboxId: string): Promise<void> {
@@ -398,39 +424,120 @@ export class DaytonaClient {
       );
       const state = decodeStatus(last.status);
       if (targetSet.has(state)) return last;
-      if (TERMINAL_STATES.has(state)) {
-        throw new DaytonaApiError(
-          `Sandbox "${sandboxId}" entered ${state === "error" ? "failure" : "terminal"} state "${state}" (status "${last.status}")${last.error ? `: ${last.error}` : ""}`,
-        );
-      }
+      if (TERMINAL_STATES.has(state)) throw terminalStateError(last);
       if (Date.now() >= deadline) break;
     }
     throw new DaytonaApiError(
-      `Timed out after ${timeoutMs}ms waiting for sandbox "${sandboxId}" to reach [${targets.join(", ")}]. Last state: "${decodeStatus(last?.status)}".`,
+      `Timed out after ${timeoutMs}ms waiting for sandbox "${sandboxId}" to reach [${targets.join(", ")}]. Last state: "${decodeStatus(last?.status)}".${
+        last.status === "queued" || last.status === "pending"
+          ? " It still waits for capacity and starts when some frees up; delete it to cancel."
+          : ""
+      }`,
+    );
+  }
+
+  /**
+   * Wait until an accepted start or resume has the sandbox running. Without
+   * free capacity it waits on the server: `start_pending` stays true, whatever
+   * the status (`stopped` included). When none frees up in time, the sandbox is
+   * back at rest with `last_error: "QUEUE_TIMEOUT"`. Reads older than `version`
+   * are from before the request and decide nothing.
+   */
+  private async waitForWake(
+    sandboxId: string,
+    version: number,
+    options?: { timeoutMs?: number },
+  ): Promise<ApiSandbox> {
+    const timeoutMs = options?.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const sandbox = await this.untilDeadline(deadline, () =>
+        this.getSandbox(sandboxId, {
+          wait: "running",
+          timeoutMs: Math.max(
+            1,
+            Math.min(deadline - Date.now(), wakePolicy.holdMs),
+          ),
+        }),
+      );
+      const state = decodeStatus(sandbox.status);
+      const atRest = state === "stopped" || state === "paused";
+      if (sandbox.version === undefined || sandbox.version >= version) {
+        if (state === "started") return sandbox;
+        if (TERMINAL_STATES.has(state)) throw terminalStateError(sandbox);
+        // A read that leaves the field out says nothing; a null one counts
+        // only when its version places it after the request.
+        const over =
+          sandbox.start_pending === false ||
+          (sandbox.start_pending === null && sandbox.version !== undefined);
+        if (atRest && over) {
+          if (sandbox.last_error === "QUEUE_TIMEOUT") {
+            throw new DaytonaApiError(
+              `Sandbox "${sandboxId}" did not start: Daytona found no free capacity in time (QUEUE_TIMEOUT). It is ${state} with its data kept; start it again later.`,
+              undefined,
+              "QUEUE_TIMEOUT",
+            );
+          }
+          throw new DaytonaApiError(
+            `Sandbox "${sandboxId}" did not start: it is ${state} again${sandbox.error ? ` (${sandbox.error})` : ""}.`,
+          );
+        }
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      // A read below `version` can come back without having been held.
+      const pause = atRest ? wakePolicy.pauseMs : wakePolicy.pauseMs / 4;
+      await sleep(Math.min(remaining, pause));
+    }
+    throw new DaytonaApiError(
+      `Timed out after ${timeoutMs}ms waiting for sandbox "${sandboxId}" to start. The start still stands: the sandbox runs when capacity frees up. Stop it to cancel.`,
     );
   }
 
   /**
    * Bring a sandbox to `started`: start a stopped one, resume a paused one,
-   * wait out a transition in progress. No-op if it's already running.
+   * wait out a transition in progress. No-op if it's already running. A start
+   * that already waits for capacity is followed, not requested again: Daytona
+   * refuses a second one with a 409.
    */
   async ensureStarted(
     sandboxId: string,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; queueTimeoutSeconds?: number },
   ): Promise<ApiSandbox> {
-    const sandbox = await this.getSandbox(sandboxId);
+    let sandbox = await this.getSandbox(sandboxId);
     let state = decodeStatus(sandbox.status);
     if (state === "started") return sandbox;
-    if (state === "stopping" || state === "pausing") {
-      const settled = await this.waitForState(
+    if (!sandbox.start_pending && (state === "stopping" || state === "pausing")) {
+      sandbox = await this.waitForState(
         sandboxId,
         [state === "stopping" ? "stopped" : "paused"],
         options,
       );
-      state = decodeStatus(settled.status);
+      state = decodeStatus(sandbox.status);
     }
-    if (state === "stopped") await this.startSandbox(sandboxId);
-    else if (state === "paused") await this.resumeSandbox(sandboxId);
+    if (sandbox.start_pending) {
+      return await this.waitForWake(sandboxId, sandbox.version ?? 0, options);
+    }
+    if (state === "stopped" || state === "paused") {
+      let version: number | undefined;
+      try {
+        const accepted = await this.wakeSandbox(
+          sandboxId,
+          state === "stopped" ? "start" : "resume",
+          options?.queueTimeoutSeconds,
+        );
+        version = accepted.version;
+      } catch (error) {
+        if (!(error instanceof DaytonaApiError) || error.status !== 409) throw error;
+        // Another call's start got there first (functions often run in parallel).
+        const current = await this.getSandbox(sandboxId);
+        if (current.start_pending) version = current.version ?? 0;
+        else if (!COMING_UP.has(decodeStatus(current.status))) throw error;
+      }
+      if (version !== undefined) {
+        return await this.waitForWake(sandboxId, version, options);
+      }
+    }
     return await this.waitForState(sandboxId, ["started"], options);
   }
 
@@ -667,6 +774,27 @@ export class DaytonaClient {
     );
   }
 }
+
+/** The error for a sandbox in a state it can't leave. */
+function terminalStateError(sandbox: ApiSandbox): DaytonaApiError {
+  const { error, id, status } = sandbox;
+  const state = decodeStatus(status);
+  const explained = error ? CREATE_TIMEOUT_REASONS[error] : undefined;
+  const reason = explained
+    ? `${explained} (${error}). For an hour, a create with the same \`idempotencyKey\` returns this failed sandbox: use a new key, or delete it first`
+    : error;
+  return new DaytonaApiError(
+    `Sandbox "${id}" entered ${state === "error" ? "failure" : "terminal"} state "${state}" (status "${status}")${reason ? `: ${reason}` : ""}`,
+  );
+}
+
+/** States of a sandbox that's running or on its way there. */
+const COMING_UP: ReadonlySet<SandboxState> = new Set([
+  "queued",
+  "creating",
+  "starting",
+  "started",
+]);
 
 /** State name → the wire status a `?wait_exact=` long-poll waits for. */
 const WIRE_STATUS: Partial<Record<SandboxState, string>> = {

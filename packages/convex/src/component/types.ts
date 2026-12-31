@@ -110,7 +110,21 @@ export interface ApiSandbox {
   labels?: Record<string, string> | null;
   image?: { id: string; name?: string | null } | null;
   toolbox_proxy_url?: string | null;
+  /** Whether an accepted start, resume or restart has not reached `running` yet. */
+  start_pending?: boolean | null;
+  /** Why the last one ended without running the sandbox (`QUEUE_TIMEOUT`). */
+  last_error?: string | null;
+  /** Increases with every change to the sandbox. */
+  version?: number;
   [k: string]: unknown;
+}
+
+/** `POST /sandboxes/{id}/start` and `/resume` 202 body (the fields this component reads). */
+export interface ApiWakeOperation {
+  id: string;
+  status: string;
+  /** Reads of the sandbox with a lower `version` are from before the request. */
+  version?: number;
 }
 
 /** `POST /sandboxes` 202 body. */
@@ -151,6 +165,7 @@ export interface CreateSandboxRequest {
   }>;
   idempotency_key: string;
   wait_seconds: number;
+  create_timeout_seconds?: number;
 }
 
 /** One frame of a toolbox process log page. */

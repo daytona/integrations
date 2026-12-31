@@ -282,6 +282,21 @@ function isNotFound(error: unknown): boolean {
   return error instanceof DaytonaApiError && error.status === 404;
 }
 
+/** Longest time Daytona keeps a create or start waiting for capacity. */
+const MAX_QUEUE_TIMEOUT_SECONDS = 86_400;
+
+function queueTimeout(value: number | undefined): number | undefined {
+  if (
+    value !== undefined &&
+    !(Number.isInteger(value) && value >= 1 && value <= MAX_QUEUE_TIMEOUT_SECONDS)
+  ) {
+    throw new Error(
+      `\`queueTimeoutSeconds\` must be a whole number from 1 to ${MAX_QUEUE_TIMEOUT_SECONDS}, got ${value}`,
+    );
+  }
+  return value;
+}
+
 function newIdempotencyKey(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return `convex-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
@@ -378,6 +393,11 @@ export const create = action({
     /** Wait until the sandbox is started (default true). */
     wait: v.optional(v.boolean()),
     waitTimeoutMs: v.optional(v.number()),
+    /**
+     * Seconds Daytona may take to find capacity for the sandbox and boot it
+     * before the create fails (default: up to 24 hours).
+     */
+    queueTimeoutSeconds: v.optional(v.number()),
     /** How long to wait for an `imageRef` pull (default 10 minutes). */
     imageTimeoutMs: v.optional(v.number()),
     /**
@@ -412,6 +432,7 @@ export const create = action({
     const cpu = positive("cpu", args.cpu);
     const memory = positive("memory", args.memory);
     const disk = positive("disk", args.disk);
+    const createTimeoutSeconds = queueTimeout(args.queueTimeoutSeconds);
 
     const client = new DaytonaClient(args.config);
     const image = args.imageRef
@@ -440,6 +461,7 @@ export const create = action({
       })),
       idempotency_key: args.idempotencyKey ?? newIdempotencyKey(),
       wait_seconds: 0,
+      create_timeout_seconds: createTimeoutSeconds,
     });
     await ctx.runMutation(internal.sandboxes.upsertSandbox, {
       sandboxId: created.id,
@@ -485,13 +507,20 @@ export const start = action({
     config: configValidator,
     sandboxId: v.string(),
     waitTimeoutMs: v.optional(v.number()),
+    /**
+     * Seconds Daytona keeps the start waiting for capacity before it gives up
+     * and the sandbox is stopped (or paused) again (default: up to 24 hours).
+     */
+    queueTimeoutSeconds: v.optional(v.number()),
   },
   returns: sandboxSummary,
   handler: async (ctx, args) => {
+    const queueTimeoutSeconds = queueTimeout(args.queueTimeoutSeconds);
     const client = new DaytonaClient(args.config);
     try {
       const sandbox = await client.ensureStarted(args.sandboxId, {
         timeoutMs: args.waitTimeoutMs,
+        queueTimeoutSeconds,
       });
       await recordObserved(ctx, args.sandboxId, sandbox);
       return { sandboxId: args.sandboxId, state: decodeStatus(sandbox.status) };

@@ -79,7 +79,13 @@ export interface CreateSandboxArgs {
   userKey?: string;
   /** Wait until the sandbox is started (default true). */
   wait?: boolean;
+  /** How long this call waits (default 60 s). The create goes on after it. */
   waitTimeoutMs?: number;
+  /**
+   * Seconds Daytona may take to find capacity for the sandbox and boot it
+   * before the create fails, 1 to 86400 (default: up to 24 hours).
+   */
+  queueTimeoutSeconds?: number;
   /** How long to wait for an `imageRef` pull (default 10 minutes). */
   imageTimeoutMs?: number;
   /**
@@ -187,10 +193,19 @@ export class Daytona {
     });
   }
 
-  /** Start a stopped sandbox (or resume a paused one) and wait until it's running. */
+  /**
+   * Start a stopped sandbox (or resume a paused one) and wait until it's
+   * running. Without free capacity the start waits for it, for up to
+   * `queueTimeoutSeconds` (1 to 86400; default: up to 24 hours) and also after
+   * `waitTimeoutMs`, which only bounds this call. `stopSandbox` cancels it.
+   */
   async startSandbox(
     ctx: RunActionCtx,
-    args: { sandboxId: string; waitTimeoutMs?: number },
+    args: {
+      sandboxId: string;
+      waitTimeoutMs?: number;
+      queueTimeoutSeconds?: number;
+    },
   ) {
     return await ctx.runAction(this.component.sandboxes.start, {
       config: this.config,
