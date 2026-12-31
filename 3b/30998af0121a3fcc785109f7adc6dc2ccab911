@@ -1,0 +1,21 @@
+apps/dify-plugin/tests/test_tools.py
+  s_b9b15bede04905::t_528fa206c44f30 511-512,517,523
+apps/dify-plugin/tools/manage_sandbox.py
+  s_b9b15bede04905::t_7b92391e38a2ca 46-53,69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3b30998af0121a3fcc785109f7adc6dc2ccab911",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
