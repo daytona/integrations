@@ -1,0 +1,21 @@
+packages/pydantic-ai-daytona/pydantic_ai_daytona/_session.py
+  s_b9b15bede04905::t_ccf672519e60b6 59,184-188,192-194,205,210,212,225-257,259,279,282-284
+packages/pydantic-ai-daytona/tests/unit_tests/test_session_lifecycle.py
+  s_b9b15bede04905::t_abb3a9f8d746d1 15,152-195
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9837d13c97ffd4b033589ad7e78a766da9dc10bd",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
