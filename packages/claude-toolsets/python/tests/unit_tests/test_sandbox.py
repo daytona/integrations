@@ -575,12 +575,18 @@ def test_any_other_refused_start_is_raised() -> None:
 def test_a_throttled_read_waits_as_long_as_daytona_asks_up_to_a_cap(clock: Any) -> None:
     sandbox = resting(start_pending=True)
 
-    def throttled(seconds: int) -> RateLimitError:
-        return RateLimitError(
-            "slow down", status_code=429, code="RATE_LIMITED", retry_after_seconds=seconds
-        )
+    def throttled(**hint: int) -> RateLimitError:
+        return RateLimitError("slow down", status_code=429, code="RATE_LIMITED", **hint)
 
-    reads = iter([None, throttled(5), throttled(60), "started"])
+    reads = iter(
+        [
+            None,
+            throttled(retry_after_seconds=5),
+            throttled(retry_after_ms=3500),
+            throttled(retry_after_seconds=60),
+            "started",
+        ]
+    )
 
     def refresh() -> None:
         outcome = next(reads)
@@ -591,7 +597,7 @@ def test_a_throttled_read_waits_as_long_as_daytona_asks_up_to_a_cap(clock: Any) 
 
     sandbox.refresh_data.side_effect = refresh
     ensure_running(sandbox)
-    assert clock.sleeps == [2.0, 5, 10.0]
+    assert clock.sleeps == [2.0, 5, 3.5, 10.0]
 
 
 def test_a_timeout_of_zero_follows_a_pending_start_without_a_deadline(clock: Any) -> None:
@@ -648,3 +654,24 @@ def test_a_refused_start_reports_the_other_start_that_timed_out(
     with pytest.raises(raised) as caught:
         ensure_running(sandbox)
     assert type(caught.value) is raised
+
+
+@pytest.mark.parametrize("timeout", [-1, float("nan")])
+def test_a_timeout_that_is_no_budget_is_refused(timeout: float) -> None:
+    sandbox = resting()
+    with pytest.raises(ValueError, match="timeout"):
+        ensure_running(sandbox, timeout=timeout)
+    sandbox.start.assert_not_called()
+
+
+def test_nothing_is_read_once_a_refused_start_used_up_the_timeout(clock: Any) -> None:
+    sandbox = resting()
+
+    def refuse_late(**_: Any) -> None:
+        clock.now += 10
+        raise ConflictError("in progress", status_code=409, code="CONFLICT")
+
+    sandbox.start.side_effect = refuse_late
+    with pytest.raises(ConflictError):
+        ensure_running(sandbox, timeout=10)
+    assert sandbox.refresh_data.call_count == 1  # the read before the start

@@ -359,7 +359,9 @@ def ensure_running(sandbox: Sandbox, timeout: float = 120) -> None:
     requested again. When Daytona finds no capacity in time this raises `QueueTimeoutError`."""
     if is_running(sandbox):
         return
-    deadline = time.monotonic() + timeout if timeout > 0 else math.inf
+    if not timeout >= 0:  # NaN too
+        raise ValueError("timeout must be a number of seconds, 0 or more (0 is no deadline)")
+    deadline = time.monotonic() + timeout if timeout else math.inf
     try:
         sandbox.refresh_data()
     except DaytonaError as exc:
@@ -423,10 +425,18 @@ def _is_transient(error: DaytonaError) -> bool:
     return status >= 500 and status != 501
 
 
+def _retry_after(error: DaytonaError) -> float:
+    """The seconds Daytona asked to wait before the next request, or 0."""
+    milliseconds = getattr(error, "retry_after_ms", None)
+    if milliseconds is not None:
+        return float(milliseconds) / 1000
+    return float(getattr(error, "retry_after_seconds", None) or 0)
+
+
 def _reread(sandbox: Sandbox, deadline: float) -> None:
     """Read the sandbox again, repeating a transient failure until `deadline` (past it, the handle
     keeps what it had). A throttled read waits as long as Daytona asks, up to a cap."""
-    while True:
+    while time.monotonic() < deadline:
         try:
             sandbox.refresh_data()
             return
@@ -434,10 +444,8 @@ def _reread(sandbox: Sandbox, deadline: float) -> None:
             if not _is_transient(exc):
                 raise
             log.debug("could not read the sandbox state: %s", type(exc).__name__)
-            pause = max(PENDING_START_POLL_SECONDS, getattr(exc, "retry_after_seconds", None) or 0)
+            pause = max(PENDING_START_POLL_SECONDS, _retry_after(exc))
         time.sleep(max(0.0, min(pause, MAX_RETRY_AFTER_SECONDS, deadline - time.monotonic())))
-        if time.monotonic() >= deadline:
-            return
 
 
 def _follow_pending_start(sandbox: Sandbox, deadline: float) -> None:
