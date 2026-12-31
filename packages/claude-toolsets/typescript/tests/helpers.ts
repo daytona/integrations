@@ -56,7 +56,10 @@ export const mockSandbox = (width = 1280, height = 800) => {
   const raw = {
     id: "sbx-test",
     state: "started" as string,
+    startPending: false,
+    lastError: undefined as string | undefined,
     endpoints,
+    refreshData: vi.fn<Sandbox["refreshData"]>(async () => undefined),
     start: vi.fn<Sandbox["start"]>(async () => undefined),
     stop: vi.fn<Sandbox["stop"]>(async () => undefined),
     resume: vi.fn<Sandbox["resume"]>(async () => undefined),
