@@ -383,7 +383,7 @@ def _wake(sandbox: Sandbox, deadline: float) -> None:
         wake(timeout=_seconds_left(sandbox, deadline))
     except ConflictError as refused:
         # A 409 is also the answer when another caller's start got there first: join that one.
-        if isinstance(refused, SandboxTerminalStateError):
+        if isinstance(refused, SandboxTerminalStateError) or time.monotonic() >= deadline:
             raise
         _reread(sandbox, deadline)
         if sandbox.start_pending or str(sandbox.state) in COMING_UP:
@@ -434,9 +434,10 @@ def _retry_after(error: DaytonaError) -> float:
 
 
 def _reread(sandbox: Sandbox, deadline: float) -> None:
-    """Read the sandbox again, repeating a transient failure until `deadline` (past it, the handle
-    keeps what it had). A throttled read waits as long as Daytona asks, up to a cap."""
-    while time.monotonic() < deadline:
+    """Read the sandbox again, at least once, repeating a transient failure until `deadline` (past
+    it, the handle keeps what it had). A throttled read waits as long as Daytona asks, up to a cap.
+    """
+    while True:
         try:
             sandbox.refresh_data()
             return
@@ -445,7 +446,10 @@ def _reread(sandbox: Sandbox, deadline: float) -> None:
                 raise
             log.debug("could not read the sandbox state: %s", type(exc).__name__)
             pause = max(PENDING_START_POLL_SECONDS, _retry_after(exc))
-        time.sleep(max(0.0, min(pause, MAX_RETRY_AFTER_SECONDS, deadline - time.monotonic())))
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(pause, MAX_RETRY_AFTER_SECONDS, left))
 
 
 def _follow_pending_start(sandbox: Sandbox, deadline: float) -> None:

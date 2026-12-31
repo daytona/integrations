@@ -675,3 +675,16 @@ def test_nothing_is_read_once_a_refused_start_used_up_the_timeout(clock: Any) ->
     with pytest.raises(ConflictError):
         ensure_running(sandbox, timeout=10)
     assert sandbox.refresh_data.call_count == 1  # the read before the start
+
+
+def test_the_outcome_is_read_once_more_at_the_deadline(clock: Any) -> None:
+    sandbox = resting(start_pending=True)
+
+    def refresh() -> None:
+        if clock.now >= 1005:
+            sandbox.start_pending, sandbox.last_error = False, "QUEUE_TIMEOUT"
+
+    sandbox.refresh_data.side_effect = refresh
+    with pytest.raises(QueueTimeoutError):
+        ensure_running(sandbox, timeout=5)
+    assert clock.now == 1005
