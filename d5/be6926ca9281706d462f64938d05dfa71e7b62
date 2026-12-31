@@ -1,0 +1,21 @@
+packages/opencode-plugin/.opencode/plugin/daytona/core/session-manager.ts
+  s_b9b15bede04905::t_1da146f897f66b 51-54,129-147,448,461
+packages/opencode-plugin/test/v2-lifecycle.test.cjs
+  s_b9b15bede04905::t_05a03284d901be 22,228-257
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d5be6926ca9281706d462f64938d05dfa71e7b62",
+  "prompts": {},
+  "sessions": {
+    "s_b9b15bede04905": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3952c0ecffenXS3BnMqVk6HND",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Mislav Ivanda <mislavivanda454@gmail.com>"
+    }
+  }
+}
