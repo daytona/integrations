@@ -8,7 +8,7 @@
 pip install pydantic-ai-daytona
 ```
 
-Version 2 runs on the [Daytona v2 API](https://www.daytona.com/docs/migrate-from-v0.md) through the `daytona.v2` namespace of the Daytona SDK (`daytona>=2.13,<3`, no extras needed). Existing Daytona API keys work on v2.
+Version 2 runs on the [Daytona v2 API](https://www.daytona.com/docs/migrate-from-v0.md) through the `daytona.v2` namespace of the Daytona SDK (`daytona>=2.20,<3`, no extras needed). Existing Daytona API keys work on v2.
 
 Staying on Daytona v0: if you need the v0 API on Daytona Cloud, pin the previous major, which uses the SDK's `daytona.v0` namespace: `pip install "pydantic-ai-daytona<2"`. For a self-hosted Daytona, a custom API URL, or Daytona SDK 0.x, pin `"pydantic-ai-daytona<1"` (1.x already removed `api_url`). See [Migrating from 1.x](#migrating-from-1x) for the option changes.
 
@@ -87,7 +87,7 @@ DaytonaSandbox(network_block_all=True, labels={'app': 'support-agent'})
 DaytonaSandbox(domain_allow_list='pypi.org,files.pythonhosted.org')
 ```
 
-**Attached** — reuse a sandbox you manage elsewhere; a stopped sandbox is started, a paused one is resumed with its memory and processes, and none is ever deleted by this capability (their owner or Daytona may still delete them). Stopping, pausing, and startup transitions are awaited with a deadline; deleted and failed (`error`) sandboxes are rejected rather than restarted. Only persistent sandboxes can be stopped or paused, so attach is most useful with one created with `persistent=True`:
+**Attached** — reuse a sandbox you manage elsewhere; a stopped sandbox is started, a paused one is resumed with its memory and processes, and none is ever deleted by this capability (their owner or Daytona may still delete them). Stopping, pausing, and startup transitions are awaited with a deadline; a start already waiting for capacity is awaited too, not requested again, and opening the session raises `DaytonaSandboxTerminalError` when Daytona finds no capacity in time; deleted and failed (`error`) sandboxes are rejected rather than restarted. Only persistent sandboxes can be stopped or paused, so attach is most useful with one created with `persistent=True`:
 
 ```python
 DaytonaSandbox(sandbox_id='my-sandbox-id', env={'APP_MODE': 'agent'})
@@ -142,7 +142,7 @@ Version 2 moves from the Daytona v0 API to v2. Agent-facing tools and outputs ar
 
 | 1.x (Daytona v0) | 2.x (Daytona v2) |
 |---|---|
-| `daytona[v0-sdk]>=2,<3` | `daytona>=2.13,<3` (v2 namespace, no extras) |
+| `daytona[v0-sdk]>=2,<3` | `daytona>=2.20,<3` (v2 namespace, no extras) |
 | `snapshot='name'` | `snapshot='image-name'`: v0 snapshots are v2 images; pass an image name or `img_` id |
 | `image='python:3.12-slim'` (built per create) | Same value; imported as a project image once, then reused |
 | Default snapshot, user `daytona`, home `/home/daytona` | Default image `daytona-base`, user `root`, home `/root` (`os_user` still selects another user) |

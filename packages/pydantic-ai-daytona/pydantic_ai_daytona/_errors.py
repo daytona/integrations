@@ -4,10 +4,12 @@ import asyncio
 
 from daytona import (
     DaytonaAuthenticationError,
+    DaytonaConnectionError,
     DaytonaError,
     DaytonaForbiddenError,
     DaytonaGoneError,
     DaytonaNotFoundError,
+    DaytonaTimeoutError,
 )
 from daytona.v2 import (
     AsyncSandbox,
@@ -15,6 +17,7 @@ from daytona.v2 import (
     ImageNotFoundError,
     ProcessNotFoundError,
     ProtectedProcessError,
+    QueueTimeoutError,
     SandboxTerminalStateError,
     SessionEndedError,
     SessionNotFoundError,
@@ -52,6 +55,25 @@ class DaytonaSandboxAuthError(DaytonaSandboxTerminalError):
     """Daytona rejected the credentials."""
 
 
+def is_transient(error: DaytonaError) -> bool:
+    """A failed read worth repeating, by the rule the SDK's own waits follow: no answer, a 429
+    other than an exhausted quota, or a 5xx other than 501."""
+    if isinstance(error, (DaytonaConnectionError, DaytonaTimeoutError)):
+        return True
+    status = error.status_code or 0
+    if status == 429:
+        return error.code != "LIMIT_EXCEEDED"
+    return status >= 500 and status != 501
+
+
+def retry_after(error: DaytonaError) -> float:
+    """The seconds Daytona asked to wait before the next request, or 0."""
+    milliseconds = getattr(error, "retry_after_ms", None)
+    if milliseconds is not None:
+        return float(milliseconds) / 1000
+    return float(getattr(error, "retry_after_seconds", None) or 0)
+
+
 def map_error(error: DaytonaError, action: str) -> DaytonaSandboxError:
     if isinstance(error, _RETRYABLE_SUBCLASSES):
         return DaytonaSandboxError(f"Failed {action}: {error}")
@@ -60,6 +82,10 @@ def map_error(error: DaytonaError, action: str) -> DaytonaSandboxError:
     if isinstance(error, (DaytonaNotFoundError, DaytonaGoneError)):
         return DaytonaSandboxTerminalError(
             f"The sandbox is gone (it may have been deleted) while {action}: {error}"
+        )
+    if isinstance(error, QueueTimeoutError):
+        return DaytonaSandboxTerminalError(
+            f"Daytona found no capacity in time while {action}; try again later: {error}"
         )
     if isinstance(error, SandboxTerminalStateError):
         return DaytonaSandboxTerminalError(f"The sandbox is unusable while {action}: {error}")

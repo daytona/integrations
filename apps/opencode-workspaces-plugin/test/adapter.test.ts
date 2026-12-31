@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Daytona } from '@daytona/sdk'
-import { ImageNotFoundError, NameConflictError, NotFoundError, ProcessNotFoundError } from '@daytona/sdk/v2'
+import { ConflictError, ImageNotFoundError, NameConflictError, NotFoundError, ProcessNotFoundError, SandboxTerminalStateError } from '@daytona/sdk/v2'
 import type {
   CreateSandboxOptions,
   FindByNameOptions,
@@ -43,6 +43,11 @@ type Call = { method: string; args: unknown[] }
 // server process (started by process.start, healthy once its log says so).
 class FakeSandbox {
   state: SandboxState
+  startPending = false
+  lastError: string | undefined
+  startError: Error | undefined
+  // What each successive refreshData() or wait() reports.
+  reports: Partial<Pick<FakeSandbox, 'state' | 'startPending' | 'lastError'>>[] = []
   serverRunning = false
   serverProcessId: string | undefined
   readonly files = new Map<string, string>()
@@ -147,11 +152,22 @@ class FakeSandbox {
 
   async wait(options?: WaitOptions): Promise<this> {
     this.record('wait', options)
+    Object.assign(this, this.reports.shift())
+    // Like the SDK: a terminal state that is not the wait's target is an error.
+    if (['error', 'destroying', 'destroyed'].includes(this.state)) {
+      throw new SandboxTerminalStateError(this.id, this.state, { operation: 'wait' })
+    }
     return this
+  }
+
+  async refreshData(): Promise<void> {
+    this.record('refreshData')
+    Object.assign(this, this.reports.shift())
   }
 
   async start(options?: LifecycleWaitOptions): Promise<void> {
     this.record('start', options)
+    if (this.startError) throw this.startError
     this.state = 'started'
   }
 
@@ -424,6 +440,60 @@ describe('workspace adapter (fake Daytona v2 client)', () => {
     await adapter.target(workspace('delta'))
     expect(fake.callsTo('sandbox.resume').map((c) => c.args[0])).toEqual([paused.id])
     expect(fake.methods()).not.toContain('sandbox.start')
+  })
+
+  test('target waits for a start that is under way instead of requesting another', async () => {
+    const info = workspace('queued')
+    const sandbox = fake.seed('opencode-queued', { 'opencode-workspace': info.id }, 'creating')
+    sandbox.startPending = true
+    sandbox.reports = [{ state: 'started', startPending: false }]
+    expect((await adapter.target(info)).type).toBe('remote')
+    expect(fake.methods()).not.toContain('sandbox.start')
+  })
+
+  test('target reports a pending start that found no capacity', async () => {
+    const info = workspace('full')
+    const sandbox = fake.seed('opencode-full', { 'opencode-workspace': info.id }, 'creating')
+    sandbox.startPending = true
+    sandbox.reports = [{ state: 'stopped', startPending: false, lastError: 'QUEUE_TIMEOUT' }]
+    await expect(adapter.target(info)).rejects.toThrow(/timed out in the queue/)
+    expect(fake.methods()).not.toContain('sandbox.start')
+  })
+
+  test('target reports a start first seen as creating that found no capacity', async () => {
+    const info = workspace('creating')
+    const sandbox = fake.seed('opencode-creating', { 'opencode-workspace': info.id }, 'creating')
+    sandbox.reports = [{ state: 'stopped', lastError: 'QUEUE_TIMEOUT' }]
+    await expect(adapter.target(info)).rejects.toThrow(/timed out in the queue/)
+    expect(fake.methods()).not.toContain('sandbox.start')
+  })
+
+  test('target lets a stop finish, then starts the sandbox', async () => {
+    const info = workspace('stopping')
+    const sandbox = fake.seed('opencode-stopping', { 'opencode-workspace': info.id }, 'stopping')
+    // An earlier start's outcome says nothing against this one.
+    sandbox.reports = [{ state: 'stopped', lastError: 'QUEUE_TIMEOUT' }]
+    expect((await adapter.target(info)).type).toBe('remote')
+    expect(fake.callsTo('sandbox.start')).toHaveLength(1)
+  })
+
+  test('target joins the start that made its own a conflict, and raises any other refusal', async () => {
+    const info = workspace('raced')
+    const sandbox = fake.seed('opencode-raced', { 'opencode-workspace': info.id }, 'stopped')
+    const conflict = new ConflictError('sandbox start already in progress', { statusCode: 409, code: 'CONFLICT' })
+    sandbox.startError = conflict
+    sandbox.reports = [{ state: 'creating' }, { state: 'started' }]
+    expect((await adapter.target(info)).type).toBe('remote')
+    expect(fake.callsTo('sandbox.start')).toHaveLength(1)
+
+    const refusedInfo = workspace('refused')
+    const refused = fake.seed('opencode-refused', { 'opencode-workspace': refusedInfo.id }, 'stopped')
+    refused.startError = conflict
+    await expect(adapter.target(refusedInfo)).rejects.toBe(conflict)
+
+    // The other start ran out of time in the queue before the read.
+    refused.reports = [{ lastError: 'QUEUE_TIMEOUT' }]
+    await expect(adapter.target(refusedInfo)).rejects.toThrow(/timed out in the queue/)
   })
 
   test('target joins a server process that is already running under its name', async () => {
