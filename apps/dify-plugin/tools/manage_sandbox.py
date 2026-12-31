@@ -43,6 +43,14 @@ def is_transient(error: DaytonaError) -> bool:
     return status >= 500 and status != 501
 
 
+def retry_after(error: DaytonaError) -> float:
+    """The seconds Daytona asked to wait before the next request, or 0."""
+    milliseconds = getattr(error, "retry_after_ms", None)
+    if milliseconds is not None:
+        return milliseconds / 1000
+    return getattr(error, "retry_after_seconds", None) or 0
+
+
 async def reread(sandbox: Any, deadline: Deadline) -> None:
     """Read the sandbox again, repeating a transient failure while the budget lasts.
 
@@ -58,8 +66,7 @@ async def reread(sandbox: Any, deadline: Deadline) -> None:
         except DaytonaError as e:
             if not is_transient(e):
                 raise
-            pause = max(pause, getattr(e, "retry_after_seconds", None) or 0)
-            pause = min(pause, MAX_RETRY_AFTER_SECONDS)
+            pause = min(max(pause, retry_after(e)), MAX_RETRY_AFTER_SECONDS)
             if deadline.left() <= pause:
                 raise DaytonaTimeoutError("the sandbox could not be read in time") from e
         await asyncio.sleep(pause)

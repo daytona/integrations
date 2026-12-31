@@ -508,21 +508,19 @@ def test_manage_sandbox_waits_as_long_as_daytona_asks_after_a_throttled_read(
     monkeypatch.setattr("tools.manage_sandbox.asyncio.sleep", record)
     sandbox = sandbox_of(client)
     pending_start(sandbox, state="stopped", ends="started")
-    end, hints = sandbox.refresh_data.side_effect, [5, 60]
+    end = sandbox.refresh_data.side_effect
+    hints = [{"retry_after_seconds": 5}, {"retry_after_ms": 3500}, {"retry_after_seconds": 60}]
 
     async def throttled() -> None:
         if hints:
             raise RateLimitError(
-                "slow down",
-                status_code=429,
-                code="RATE_LIMITED",
-                retry_after_seconds=hints.pop(0),
+                "slow down", status_code=429, code="RATE_LIMITED", **hints.pop(0)
             )
         await end()
 
     sandbox.refresh_data.side_effect = throttled
     invoke(ManageSandboxTool, {"sandbox_id": "sbx_test", "action": "start"})
-    assert pauses[:3] == [2, 5, 10]
+    assert pauses[:4] == [2, 5, 3.5, 10]
 
 
 def test_manage_sandbox_says_a_start_still_waits_when_the_budget_runs_out(
